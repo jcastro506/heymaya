@@ -127,6 +127,8 @@ import type * as core_unseen from "../core/unseen.js";
 import type * as crons from "../crons.js";
 import type * as engage_links from "../engage/links.js";
 import type * as engage_round from "../engage/round.js";
+import type * as eval_annoyance from "../eval/annoyance.js";
+import type * as eval_backtest from "../eval/backtest.js";
 import type * as eval_burstLive from "../eval/burstLive.js";
 import type * as eval_checks from "../eval/checks.js";
 import type * as eval_converse from "../eval/converse.js";
@@ -396,6 +398,8 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   "engage/links": typeof engage_links;
   "engage/round": typeof engage_round;
+  "eval/annoyance": typeof eval_annoyance;
+  "eval/backtest": typeof eval_backtest;
   "eval/burstLive": typeof eval_burstLive;
   "eval/checks": typeof eval_checks;
   "eval/converse": typeof eval_converse;

@@ -76,7 +76,7 @@ export function pickIdeas(ideas: IdeaLite[], slots: number, experiment: string |
   // One hook once (sim, 2026-11-23: day one's seeding wrote "Okay, I'm freaking out.." beside the opening's
   // "Okay, I'm freaking out." and the week had it twice).
   const seen = new Set<string>();
-  const sameHook = (h: string) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const sameHook = (h: string) => h.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   const pool = ideas.filter((i) => rank(i) < 9 && (i.skippedPlans ?? 0) < PLAN_SKIPS_MAX).sort((a, b) => rank(a) - rank(b) || (a.due && b.due ? a.due.localeCompare(b.due) : 0) || (b.savedAt ?? b.sentAt ?? 0) - (a.savedAt ?? a.sentAt ?? 0));
   const unique = pool.filter((i) => { const k = sameHook(i.hook); if (seen.has(k)) return false; seen.add(k); return true; });
   const n = experiment ? Math.max(0, slots - 1) : slots;
