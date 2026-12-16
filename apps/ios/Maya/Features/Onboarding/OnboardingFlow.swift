@@ -4,6 +4,7 @@ import SwiftUI
 /// says it's done (the plan lands from payment, an account from the connect, pairing from their text).
 struct OnboardingGate: View {
   @State private var model: OnboardingModel
+  @State private var attempt = 0
 
   init(preview: OnboardingStep? = nil) {
     _model = State(initialValue: OnboardingModel(preview: preview))
@@ -11,7 +12,16 @@ struct OnboardingGate: View {
 
   var body: some View {
     Group {
-      if !model.loaded {
+      if model.loadFailed {
+        ContentUnavailableView {
+          Label("Couldn’t load your account", systemImage: "wifi.exclamationmark")
+        } description: {
+          Text("Check your connection and try again.")
+        } actions: {
+          Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
+          Button("Sign out") { Task { await SessionActions.signOut() } }
+        }
+      } else if !model.loaded {
         LaunchView()
       } else if model.step == .done && !model.celebrate {
         MainTabs()
@@ -20,7 +30,7 @@ struct OnboardingGate: View {
       }
     }
     .animation(.smooth(duration: 0.3), value: model.step)
-    .task { await model.run() }
+    .task(id: attempt) { await model.run() }
     // "You're in" once, only for someone who went through the steps here (not a returning user), and
     // only if they skipped texting her: when their START lands they're in Messages, and coming back
     // to the app should land on Home with nothing left to tap.
@@ -38,7 +48,8 @@ struct OnboardingFlow: View {
       Palette.ground.ignoresSafeArea()
       Group { switch model.step {
       case .name: NameStep(model: model)
-      case .plan: PlanStep(model: model)
+      case .plan:
+        if model.pilot { InviteStep(model: model) } else { PlanStep(model: model) }
       case .connect: ConnectStep(model: model)
       case .watch: WatchStep(model: model)
       case .calendar: CalendarStep(model: model)
@@ -73,15 +84,15 @@ private struct StepFrame<Content: View, Footer: View>: View {
           .accessibilityLabel("Back")
         }
         HStack(spacing: 6) {
-          ForEach(1...OnboardingStep.count, id: \.self) { i in
-            Capsule().fill(i <= step.index ? Palette.purple : Palette.line).frame(height: 4)
+          ForEach(1...model.totalSteps, id: \.self) { i in
+            Capsule().fill(i <= model.stepNumber ? Palette.purple : Palette.line).frame(height: 4)
           }
         }
       }
       .frame(minHeight: 32)
       .padding(.horizontal, 24)
       .padding(.top, 12)
-      .accessibilityLabel("Step \(step.index) of \(OnboardingStep.count)")
+      .accessibilityLabel("Step \(model.stepNumber) of \(model.totalSteps)")
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
@@ -181,6 +192,103 @@ private struct NameStep: View {
   }
 }
 
+private struct InviteStep: View {
+  let model: OnboardingModel
+  @State private var code = ""
+  @State private var adult = false
+  @State private var busy = false
+  @State private var problem: String?
+
+  var body: some View {
+    let paused = model.progress?.enrollment == "closed"
+    StepFrame(step: .plan, kicker: "Creator pilot", title: "Your invitation",
+      subtitle: paused ? "New spots are paused. Please try again later." : "Your invitation covers the pilot. No card, no charge and no automatic renewal.") {
+      if !paused {
+        TextField("Invitation code", text: $code)
+          .textInputAutocapitalization(.characters).autocorrectionDisabled()
+          .textFieldStyle(.roundedBorder).font(.body.monospaced())
+        Toggle("I’m 18 or older", isOn: $adult)
+        Text("Maya is a software assistant. She can make mistakes. You decide what to share and post.")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+        HStack(spacing: 18) {
+          Link("Privacy", destination: URL(string: "https://hey-maya.ai/privacy")!)
+          Link("Terms", destination: URL(string: "https://hey-maya.ai/terms")!)
+        }
+        Problem(text: problem)
+      }
+    } footer: {
+      if !paused {
+        PrimaryButton(title: "Join the pilot", busy: busy, disabled: !adult || code.isEmpty) {
+          Task { busy = true; problem = await model.redeem(code: code, adult: adult); busy = false }
+        }
+      }
+      Button("Sign out") { Task { await SessionActions.signOut() } }
+    }
+  }
+}
+
+private struct StarterStep: View {
+  let model: OnboardingModel
+  var back: () -> Void
+  @State private var format = "change"
+  @State private var subject = ""
+  @State private var camera = "hands"
+  @State private var minutes = 10.0
+  @State private var problem: String?
+  @State private var busy = false
+  private var example: String {
+    switch format {
+    case "pick": return "my two favorite sneakers"
+    case "routine": return "my morning coffee routine"
+    default: return "my desk setup"
+    }
+  }
+
+  var body: some View {
+    StepFrame(step: .connect, kicker: "A first shoot", title: "Make one small video.",
+      subtitle: "Pick something already in front of you. You’ll get a three-shot plan you can try in ten minutes.") {
+      Picker("What to film", selection: $format) {
+        Text("A change").tag("change")
+        Text("A routine").tag("routine")
+        Text("A choice").tag("pick")
+      }.pickerStyle(.segmented)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(format == "pick" ? "What two things are you choosing between?" : format == "routine" ? "Which routine?" : "What would you change?")
+          .font(MayaFont.headline)
+        TextField("For example, " + example, text: $subject, axis: .vertical)
+          .lineLimit(1...3).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
+        Text("Leave out names, addresses and private details.").font(MayaFont.caption).foregroundStyle(Palette.muted)
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("How would you like to film?").font(MayaFont.headline)
+        Picker("How to film", selection: $camera) {
+          Text("Hands only").tag("hands")
+          Text("Voiceover").tag("voice")
+          Text("On camera").tag("face")
+        }.pickerStyle(.segmented)
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Time you usually have").font(MayaFont.headline)
+        Picker("Available time", selection: $minutes) {
+          Text("10 min").tag(10.0)
+          Text("30 min").tag(30.0)
+          Text("1 hour").tag(60.0)
+        }.pickerStyle(.segmented)
+      }
+      Problem(text: problem)
+    } footer: {
+      PrimaryButton(title: "Save my shoot", busy: busy, disabled: subject.trimmingCharacters(in: .whitespacesAndNewlines).count < 2) {
+        Task {
+          busy = true
+          problem = await model.firstShoot(subject: subject, format: format, camera: camera, minutes: minutes)
+          busy = false
+        }
+      }
+      Button("Go back", action: back).disabled(busy)
+    }
+  }
+}
+
 private struct PlanStep: View {
   let model: OnboardingModel
   @State private var plans = Live<Plans?>("ui:plans")
@@ -276,13 +384,37 @@ private struct ConnectStep: View {
   @State private var busy: String?
   @State private var problem: String?
 
+  @State private var first = false
+
   /// Their TikTok, connected and readable (TikTok only, 2026-11-13).
   private var account: SocialStatus.Account? {
     model.social?.accounts.first { !$0.needsReconnect && $0.platform == "tiktok" }
   }
 
   var body: some View {
-    StepFrame(step: .connect, kicker: "Your account", title: ConnectWords.title, subtitle: ConnectWords.subtitle) {
+    if first {
+      StarterStep(model: model) { first = false }
+    } else {
+      options
+    }
+  }
+
+  private var options: some View {
+    StepFrame(step: .connect, kicker: "Your first video", title: model.pilot ? "Where do we start?" : ConnectWords.title,
+      subtitle: model.pilot ? "Use the posts you’ve already made or start with something you can film today." : ConnectWords.subtitle) {
+      if model.pilot || model.progress?.enrollment != nil {
+        Button { first = true } label: {
+          HStack(spacing: 14) {
+            Image(systemName: "camera.fill").frame(width: 44, height: 44).background(Palette.panel, in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Plan my first video").font(MayaFont.headline)
+              Text("Three shots. No TikTok needed.").font(MayaFont.caption).foregroundStyle(Palette.muted)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+          }.padding(16).background(Palette.wash, in: RoundedRectangle(cornerRadius: 18))
+        }.buttonStyle(.plain)
+      }
       VStack(spacing: 12) {
         HStack(spacing: 14) {
           Image(systemName: "music.note")
@@ -321,10 +453,12 @@ private struct ConnectStep: View {
         .disabled(busy != nil)
       }
     } footer: {
-      PrimaryButton(title: ConnectWords.button(connected: account != nil), disabled: account == nil) {
-        model.connectSeen = true
+      if account != nil {
+        PrimaryButton(title: "Continue with TikTok") { model.connectSeen = true }
+      } else {
+        Text("Maya never posts for you. You can connect later in Settings.")
+          .font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
-      .disabled(account == nil)
     }
   }
 }
@@ -341,7 +475,8 @@ private struct MeetStep: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    StepFrame(step: .meet, kicker: "Meet Maya", title: "Maya lives in your text.", subtitle: "Text her like a friend. Say hey, tell her what you're working on, or ask for an idea.") {
+    StepFrame(step: .meet, kicker: "Meet Maya", title: model.progress?.firstShot == nil ? "Meet Maya in Messages." : "Your first shot is ready.",
+      subtitle: model.progress?.firstShot ?? "Send the prefilled message to pair your phone. You can share a draft, a link or a question.") {
       VStack(alignment: .leading, spacing: 14) {
         // The moment they're about to have: their "hey" goes out, she types, her real first reply lands by name.
         HStack {
@@ -356,7 +491,7 @@ private struct MeetStep: View {
         .opacity(sent ? 1 : 0)
         .offset(y: sent ? 0 : 12)
         .accessibilityLabel("Example text message from you: hey")
-        if sent { MayaTexts(messages: [MayaExamples.meet(name: model.progress?.firstName)]) }
+        if sent { MayaTexts(messages: [model.progress?.firstShot != nil ? "I saved your shot list in Today. Send me the rough cut when you like." : MayaExamples.meet(name: model.progress?.firstName)]) }
         if waiting {
           HStack(spacing: 10) {
             ProgressView()
@@ -377,7 +512,12 @@ private struct MeetStep: View {
           let r = await model.meet()
           busy = false
           problem = r.problem
-          if let link = r.link { waiting = true; openURL(link) } else if model.preview { waiting = true }
+          if let link = r.link {
+            waiting = true
+            openURL(link) { opened in
+              if !opened { waiting = false; problem = "Messages couldn’t open. Try on an iPhone with texting turned on." }
+            }
+          } else if model.preview { waiting = true }
         }
       }
       Text("By texting Maya you agree to get texts from her. Message and data rates may apply. Reply STOP anytime.")

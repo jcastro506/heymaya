@@ -12,6 +12,8 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { addTracked } from "../agent/manage";
 import { cleanNamePart, namesFromIdentity } from "../lib/personName";
+import { creatorForIdentity } from "../core/identity";
+import { enrollment, needsInvite } from "./access";
 import { mintPairing } from "../core/pairing";
 import { readingOf, stillReading, type Reading } from "./reading";
 
@@ -73,6 +75,7 @@ export const start = mutation({
   handler: async (ctx, args): Promise<{ ok: boolean; creatorId?: string; error?: string }> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { ok: false, error: "sign in first" };
+    if (await needsInvite(ctx, await creatorForIdentity(ctx))) return { ok: false, error: "enter your invitation in the app first" };
     return await startCreator(ctx, { subject: identity.subject, email: identity.email ?? "", handles: args.handles, timezone: args.timezone });
   },
 });
@@ -210,6 +213,7 @@ export const setPhone = mutation({
     if (!identity) return { ok: false, error: "sign in first" };
     const creator = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
     if (!creator) return { ok: false, error: "tell me about your posts first" };
+    if (await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
     const phone = normalizePhone(args.phone);
     if (!phone) return { ok: false, error: "that doesn't look like a phone number (try +1 555 123 4567)" };
     const taken = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", phone)).first()) as Doc<"creators"> | null;
@@ -230,6 +234,7 @@ export const chooseTelegram = mutation({
     if (!identity) return { ok: false, error: "sign in first" };
     const creator = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
     if (!creator) return { ok: false, error: "tell me about your posts first" };
+    if (await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
     if (creator.channel.paired && creator.channel.kind === "imessage") return { ok: false, error: "you're already paired by text; say 'talk to a person' in the chat to switch" };
     await ctx.db.patch(creator._id, { channel: { paired: false, kind: "telegram" }, updatedAt: Date.now() });
     return { ok: true };
@@ -256,7 +261,7 @@ export const setName = mutation({
 
 export const progress = query({
   args: {},
-  handler: async (ctx): Promise<{ state: "none" | "reading" | "read" | "paired"; posts: number; transcripts: number; dossier: boolean; paired: boolean; ingest: string | null; firstRead: string | null; timezone: string; quietHours: { start: string; end: string }; channelKind: "telegram" | "imessage"; phone: string | null; planStatus: string; tier: "solo" | "duo" | "partner" | null; firstName: string | null; nameConfirmed: boolean; instagramEnabled: boolean; account: string; calendarConnected: boolean } | null> => {
+  handler: async (ctx): Promise<{ state: "none" | "reading" | "read" | "paired"; posts: number; transcripts: number; dossier: boolean; paired: boolean; ingest: string | null; firstRead: string | null; timezone: string; quietHours: { start: string; end: string }; channelKind: "telegram" | "imessage"; phone: string | null; planStatus: string; tier: "solo" | "duo" | "partner" | null; firstName: string | null; nameConfirmed: boolean; instagramEnabled: boolean; account: string; calendarConnected: boolean; enrollment: string; beta: boolean; starter: boolean; firstShot: string | null } | null> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return null;
     const creator = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
@@ -273,7 +278,10 @@ export const progress = query({
     const google = await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", creator._id).eq("provider", "google_calendar")).first();
     const calendarConnected = (google?.status === "connected") || creator.deviceCalendar?.status === "granted";
     // instagramEnabled stays false: app builds before 2026-11-13 show Instagram when the key is missing.
-    return { state: paired ? "paired" : dossier ? "read" : posts.length ? "reading" : "none", posts: posts.length, transcripts, dossier, paired, ingest: ingest?.status ?? null, firstRead: firstRead?.status ?? null, timezone: creator.timezone, quietHours: creator.quietHours, channelKind: creator.channel.kind ?? "imessage", phone: creator.phone ?? null, planStatus: creator.plan.status, tier: creator.plan.tier ?? null, firstName: creator.firstName ?? null, nameConfirmed: Boolean(creator.nameConfirmedAt), instagramEnabled: false, account: String(creator._id), calendarConnected };
+    const starter = creator.starterIdea ? await ctx.db.get(creator.starterIdea) : null;
+    const firstShot = starter?.creatorId === creator._id && starter.project?.stage === "planned" && starter.status === "hearted"
+      ? starter.shotList?.split("\n")[0] ?? null : null;
+    return { enrollment: await enrollment(ctx), beta: Boolean(creator.beta), starter: Boolean(creator.starterIdea), firstShot, state: paired ? "paired" : dossier ? "read" : posts.length ? "reading" : "none", posts: posts.length, transcripts, dossier, paired, ingest: ingest?.status ?? null, firstRead: firstRead?.status ?? null, timezone: creator.timezone, quietHours: creator.quietHours, channelKind: creator.channel.kind ?? "imessage", phone: creator.phone ?? null, planStatus: creator.plan.status, tier: creator.plan.tier ?? null, firstName: creator.firstName ?? null, nameConfirmed: Boolean(creator.nameConfirmedAt), instagramEnabled: false, account: String(creator._id), calendarConnected };
   },
 });
 
@@ -288,6 +296,7 @@ export const reading = query({
     if (!identity) return null;
     const c = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
     if (!c) return null;
+    if (!c.handles.tiktok || (c.starterIdea && !c.dossier)) return null;
     return await readingOf(ctx, c);
   },
 });

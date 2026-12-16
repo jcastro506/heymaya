@@ -136,6 +136,7 @@ export const run = internalAction({
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives } = gathered;
 
+    if (creator.starterIdea && !creator.handles.tiktok) return { ok: true, reason: "first shoot without account" };
     if (!creator.dossier) {
       if (args.dryRun) return { ok: false, reason: "no dossier" };
       await ctx.runMutation(internal.core.jobs.enqueue, {

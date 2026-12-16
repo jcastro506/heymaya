@@ -247,6 +247,7 @@ export function textingSection(c: Doc<"creators">): string {
 }
 
 export function planSection(c: Doc<"creators">): string {
+  if (c.beta) return "# Their plan\nInvitation-only pilot. No card, no fee and no automatic conversion to a paid plan. Never direct them to checkout.";
   const p = c.plan as { status: string; founding?: boolean; trialEndsAt?: number };
   const trial = p.trialEndsAt ? ` Trial ends ${new Intl.DateTimeFormat("en-US", { timeZone: c.timezone, month: "short", day: "numeric" }).format(p.trialEndsAt)}.` : "";
   return `# Their plan (the only money facts you may state)\nStatus: ${p.status}${p.founding ? " (founding seat)" : ""}.${trial} Price: ${planLineFor(entitlementsFor(p).tier)}`;

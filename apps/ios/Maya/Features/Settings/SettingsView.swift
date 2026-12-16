@@ -9,6 +9,8 @@ struct SettingsView: View {
   @State private var confirmDelete = false
   @State private var deleting = false
   @State private var deleteProblem: String?
+  @State private var connecting = false
+  @State private var connectProblem: String?
 
   var body: some View {
     List {
@@ -18,7 +20,19 @@ struct SettingsView: View {
         row("Time zone", settings.timezone.replacingOccurrences(of: "_", with: " "))
       }
       Section("Your accounts") {
-        if let tiktok = settings.handles.tiktok { row("TikTok", "@\(tiktok)") }
+        if let tiktok = settings.handles.tiktok {
+          row("TikTok", "@\(tiktok)")
+        } else {
+          Button("Connect TikTok") {
+            Task {
+              connecting = true
+              defer { connecting = false }
+              connectProblem = await OnboardingModel().connect(platform: "tiktok")
+            }
+          }
+          .disabled(connecting || Fixtures.enabled)
+          if let connectProblem { Text(connectProblem).font(MayaFont.caption).foregroundStyle(Palette.err) }
+        }
       }
       Section {
         CalendarRow()

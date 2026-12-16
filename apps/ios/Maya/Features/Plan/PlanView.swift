@@ -15,6 +15,12 @@ struct PlanView: View {
       case .loading: Section { ProgressView() }
       case .failed(let m): Section { Text(m).foregroundStyle(Palette.muted) }
       case .value(nil): Section { Text("Sign in to see your plan.").foregroundStyle(Palette.muted) }
+      case .value(let p?) where p.current.beta == true:
+        Section("Your invitation") {
+          Text("Creator pilot").font(MayaFont.title)
+          Text("Your invitation covers the pilot. There’s no charge and no automatic renewal.")
+            .foregroundStyle(Palette.muted)
+        }
       case .value(let p?):
         Section {
           VStack(alignment: .leading, spacing: 6) {
@@ -105,7 +111,7 @@ private struct PlanRow: View {
 }
 
 struct Plans: Decodable, Equatable {
-  struct Current: Decodable, Equatable { let tier: String; let status: String; let trialEndsAt: Double?; let renewsAt: Double?; let subscribed: Bool; let partnershipsOpen: Bool }
+  struct Current: Decodable, Equatable { let tier: String; let status: String; let trialEndsAt: Double?; let renewsAt: Double?; let subscribed: Bool; let partnershipsOpen: Bool; var beta: Bool? = nil }
   struct Tier: Decodable, Identifiable, Equatable { let tier: String; let label: String; let blurb: String; let monthly: String; let annual: String; let accounts: Int; let partnerships: Bool; var id: String { tier } }
   let current: Current
   let tiers: [Tier]

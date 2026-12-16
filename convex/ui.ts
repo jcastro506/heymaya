@@ -56,6 +56,8 @@ export const today = query({
     const block = blocks.find((b) => b.status === "confirmed" || b.status === "moved") ?? blocks.find((b) => b.status === "proposed") ?? null;
     const statusLine = !c.channel.paired
       ? "Not connected to Messages yet. Tap Text Maya in setup to finish."
+      : c.starterIdea && !posts.length
+        ? "Your first shoot is here. You can send Maya a rough cut in Messages."
       : !c.dossier
         ? `Watching your posts now (${posts.length} so far).`
         : `Watching ${active.length} account${active.length === 1 ? "" : "s"}.${lastSample ? ` Last look ${Math.round((now - lastSample) / 3_600_000)}h ago.` : ""}${running.length ? ` Working on ${running.length} thing${running.length === 1 ? "" : "s"}.` : ""}`;
@@ -349,7 +351,7 @@ export const plans = query({
     if (!c) return null;
     const mine = entitlementsFor(c.plan);
     return {
-      current: { tier: mine.tier, status: c.plan.status, trialEndsAt: c.plan.trialEndsAt ?? null, renewsAt: c.plan.currentPeriodEnd ?? null, subscribed: Boolean(c.plan.stripeSubscriptionId), partnershipsOpen: partnershipsOpen(c) }, // the same door Deals and her tools read
+      current: { beta: Boolean(c.beta), tier: mine.tier, status: c.plan.status, trialEndsAt: c.plan.trialEndsAt ?? null, renewsAt: c.plan.currentPeriodEnd ?? null, subscribed: Boolean(c.plan.stripeSubscriptionId), partnershipsOpen: partnershipsOpen(c) }, // the same door Deals and her tools read
       // Only the plans on offer now (TikTok only: Maya and Maya + Deals), in their current words.
       tiers: offeredTiers().map((t) => ({ tier: t, label: tierCopy(t).label, blurb: tierCopy(t).blurb, monthly: price(TIERS[t].priceUsd), annual: price(TIERS[t].annualUsd), accounts: TIERS[t].accounts, partnerships: TIERS[t].partnerships.researchPerMonth > 0 })),
     };

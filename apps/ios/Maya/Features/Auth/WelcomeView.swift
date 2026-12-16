@@ -15,6 +15,9 @@ struct WelcomeView: View {
         Text("Meet Maya")
           .font(MayaFont.display)
           .foregroundStyle(Palette.ink)
+        Text("Turn an everyday moment into a TikTok. Plan it here, then text Maya your rough cut.")
+          .font(MayaFont.body).foregroundStyle(Palette.muted)
+          .multilineTextAlignment(.center).padding(.horizontal, 36).padding(.top, 10)
         Spacer()
         Button {
           Haptics.tap()

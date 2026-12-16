@@ -8,6 +8,24 @@ final class OnboardingTests: XCTestCase {
     OnboardingStep.decide(.init(planStatus: plan, connectedAccounts: accounts, connectSeen: connectSeen, paired: paired, watchSeen: watchSeen, nameConfirmed: nameConfirmed, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watching))
   }
 
+  func testBeginnerKeepsTheirFirstShootAcrossInstallAndPairing() {
+    var facts = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: 0, connectSeen: false,
+      paired: false, watchSeen: false, calendarSeen: false, nearbySeen: false, starter: true, beta: true)
+    XCTAssertEqual(OnboardingStep.decide(facts), .plan)
+    facts.planStatus = "comped"
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet)
+    facts.paired = true
+    XCTAssertEqual(OnboardingStep.decide(facts), .done)
+    facts.starter = false
+    XCTAssertEqual(OnboardingStep.decide(facts), .done)
+    facts.paired = false
+    XCTAssertEqual(OnboardingStep.decide(facts), .connect)
+    facts.connectedAccounts = 1
+    facts.connectSeen = true
+    facts.watchSeen = true
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet)
+  }
+
   func testTheOrder() {
     XCTAssertEqual(step(), .plan, "a brand-new account (no row yet) starts at the plan")
     XCTAssertEqual(step(plan: "onboarding"), .plan)

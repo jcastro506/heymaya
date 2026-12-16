@@ -14,9 +14,28 @@ const produced = v.object({
 });
 
 export default defineSchema({
+  // No identity, phone or plain code in the invitation ledger. Used slots stay spent after account deletion.
+  betaInvites: defineTable({
+    slot: v.number(),
+    digest: v.optional(v.string()),
+    issuedAt: v.number(),
+    expiresAt: v.number(),
+    redeemedAt: v.optional(v.number()),
+    revokedAt: v.optional(v.number()),
+    tier: v.union(v.literal("solo"), v.literal("partner")),
+  }).index("by_slot", ["slot"]).index("by_digest", ["digest"]),
+
   // ---------------------------------------------------------------- creators
   creators: defineTable({
     clerkUserId: v.string(),
+    beta: v.optional(v.object({ slot: v.number(), joinedAt: v.number(), adultConfirmedAt: v.number() })),
+    betaAttempts: v.optional(v.object({ since: v.number(), count: v.number() })),
+    starterIdea: v.optional(v.id("ideas")),
+    creativePrefs: v.optional(v.object({
+      camera: v.union(v.literal("hands"), v.literal("voice"), v.literal("face")),
+      minutes: v.union(v.literal(10), v.literal(30), v.literal(60)),
+      updatedAt: v.number(),
+    })),
     /** B4: after a distress message, no proactive texts until this time (ms). Replies still flow. */
     careUntil: v.optional(v.number()),
     /** M5: the share extension's token, stored hashed; the app mints it, a new one replaces the old. */
@@ -507,6 +526,19 @@ export default defineSchema({
     /** Sprint 4c: the outcome has been folded into taste, once, ever. */
     outcomeLearnedAt: v.optional(v.number()),
     outcomeMultiple: v.optional(v.number()), // the swipe file (§11.3 save): kept, filterable, never expires
+    // Work the creator actually chose to make. Saving is independent.
+    project: v.optional(v.object({
+      stage: v.union(v.literal("planned"), v.literal("filmed"), v.literal("editing"), v.literal("ready"), v.literal("parked")),
+      blocker: v.optional(v.string()),
+      startedAt: v.number(),
+      changedAt: v.number(),
+      filmedAt: v.optional(v.number()),
+      readyAt: v.optional(v.number()),
+    })),
+    effort: v.optional(v.object({
+      minutes: v.number(), camera: v.union(v.literal("hands"), v.literal("voice"), v.literal("face")),
+      atHome: v.optional(v.boolean()),
+    })),
     /** 2026-09-09: the shot list she wrote for it, once produced, so the calendar event can carry it. */
     shotList: v.optional(v.string()),
     // §22 Sprint 4g: the idea drawn as two to four frames, once; re-sent from here for free.

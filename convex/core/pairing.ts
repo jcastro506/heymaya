@@ -20,6 +20,7 @@
  */
 
 import { cleanNamePart } from "../lib/personName";
+import { needsInvite } from "../onboarding/access";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { type MutationCtx } from "../_generated/server";
@@ -135,6 +136,7 @@ export const createPairingLink = mutation({
 
 /** The token the done screen mints, as one function the form and a rehearsal both call. */
 export async function mintPairing(ctx: MutationCtx, creator: Doc<"creators">): Promise<{ ok: true; token: string; deepLink: string; botUsername: string; expiresAt: number; kind: "telegram" | "imessage"; lineNumber?: string } | { ok: false; error: string }> {
+  if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
   const now0 = Date.now();
   // §23: a creator who gave a phone number pairs by texting the line; the token rides in the first text.
   if (creator.channel.kind === "imessage") {
@@ -184,13 +186,14 @@ export const claimPairingByPhone = internalMutation({
       if (!creator) return { paired: false, reason: "I don't know that number" };
       if (creator.channel.kind !== "imessage") return { paired: false, reason: "this account is on Telegram" };
     }
+    if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     const others = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", args.phone)).collect()) as Doc<"creators">[];
     for (const other of others) {
       if (other._id === creator._id) continue;
       console.warn(`[pairing] phone moved from creator ${other._id} to ${creator._id}`);
       await ctx.db.patch(other._id, { phone: undefined, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
     }
-    await ctx.db.patch(creator._id, { phone: args.phone, phoneVerifiedAt: now, channel: { paired: true, pairedAt: now, kind: "imessage" }, pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now });
+    await ctx.db.patch(creator._id, { phone: args.phone, phoneVerifiedAt: now, messageConsentAt: now, channel: { paired: true, pairedAt: now, kind: "imessage", line: creator.channel.line }, pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now });
     const firstRead = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", creator._id).eq("dedupeKey", `first_read:${creator._id}`)).first();
     await ctx.db.patch(creator._id, { conversationalOnboardingAt: creator.conversationalOnboardingAt ?? now });
     if (await openWithRead(ctx, creator, firstRead, "imessage")) {
@@ -205,7 +208,7 @@ export const claimPairingByPhone = internalMutation({
       await ctx.scheduler.runAfter(HELLO_PACE.typingAfterMs, internal.core.imessage.typing, { creatorId: creator._id });
       await ctx.scheduler.runAfter(HELLO_PACE.baseMs + Math.floor(Math.random() * HELLO_PACE.jitterMs), internal.onboarding.hello.send, { creatorId: creator._id });
     }
-    await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
+    if (creator.handles.tiktok || !creator.starterIdea) await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
     await ctx.runMutation(internal.core.jobs.wakeDeliveries, { creatorId: creator._id });
     await ctx.scheduler.runAfter(0, internal.core.scheduler.drainJobs, { kinds: ["deliver_message"] });
     return { paired: true, creatorId: creator._id };
@@ -237,6 +240,7 @@ export const claimPairing = internalMutation({
       .first()) as Doc<"creators"> | null;
 
     if (!creator) return { paired: false, reason: "that link isn't valid" };
+    if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     if (!creator.pairingExpiresAt || creator.pairingExpiresAt <= now) {
       // Clear the dead token so a stale link can't linger as a live row.
       await ctx.db.patch(creator._id, {

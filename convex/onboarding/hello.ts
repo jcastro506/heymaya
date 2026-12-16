@@ -11,6 +11,7 @@ import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
+import { firstTip } from "./starter";
 import { introBody, saveContactLine } from "./conversation";
 import { partnershipsOpen } from "../partnerships/store";
 import { cleanNamePart } from "../lib/personName";
@@ -74,11 +75,13 @@ export function helloParts(greeting: string, partnerships: boolean, readDone = f
 
 export const inputs = internalQuery({
   args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<{ name: string | null; partnerships: boolean; paired: boolean; sent: boolean; hasAccount: boolean } | null> => {
+  handler: async (ctx, a): Promise<{ name: string | null; partnerships: boolean; paired: boolean; sent: boolean; hasAccount: boolean; tip: string | null } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
     const sent = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", c._id).eq("dedupeKey", `hello:${c._id}`)).first();
-    return { name: cleanNamePart(c.firstName), partnerships: partnershipsOpen(c), paired: c.channel.paired === true, sent: Boolean(sent), hasAccount: Boolean(c.handles?.tiktok) };
+    const idea = c.starterIdea ? await ctx.db.get(c.starterIdea) : null;
+    const tip = idea && idea.creatorId === c._id && idea.status === "hearted" && idea.project?.stage === "planned" ? firstTip(idea) : null;
+    return { tip, name: cleanNamePart(c.firstName), partnerships: partnershipsOpen(c), paired: c.channel.paired === true, sent: Boolean(sent), hasAccount: Boolean(c.handles?.tiktok) };
   },
 });
 
@@ -118,7 +121,7 @@ export const send = internalAction({
     }
     const text = r?.ok ? r.content.trim().replace(/^["“]|["”]$/g, "") : "";
     if (text && greetingOk(text, i.name)) { greeting = text; fromModel = true; }
-    const res = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "imessage", body: helloParts(greeting, i.partnerships, false, i.hasAccount).join("\n---\n"), dedupeKey: `hello:${a.creatorId}`, proactive: true, kind: "hello", awaitingAnswer: false });
+    const res = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "imessage", body: (i.tip ? [greeting, i.tip] : helloParts(greeting, i.partnerships, false, i.hasAccount)).join("\n---\n"), dedupeKey: `hello:${a.creatorId}`, proactive: true, kind: "hello", awaitingAnswer: false });
     // They just texted START and are watching the screen: deliver now. Pairing's own drain ran before this
     // hello existed, so it waited for the minute cron (2026-11-23: written in 18 seconds, delivered 51 later).
     if (res.sent) await ctx.scheduler.runAfter(0, internal.core.scheduler.drainJobs, { kinds: ["deliver_message"] });
