@@ -6,7 +6,8 @@ import { internalMutation, mutation } from "../lib/functions";
 import { creatorForIdentity } from "../core/identity";
 import { CAPACITY, ENROLLMENT_KEY, enrollment } from "./access";
 
-const tier = v.union(v.literal("solo"), v.literal("partner"));
+// One invitation unlocks the complete feature set. This is an entitlement, never a paid SKU.
+const PILOT_ACCESS = "partner" as const;
 const day = 86_400_000;
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 async function hash(code: string) {
@@ -26,7 +27,7 @@ export const configure = internalMutation({
 
 // At most 50 seats for this cohort, even after deletion. Expired or revoked unclaimed seats can be reissued.
 export const reserve = internalMutation({
-  args: { digest: v.string(), tier, days: v.number() },
+  args: { digest: v.string(), days: v.number() },
   handler: async (ctx, a): Promise<number | null> => {
     if (!/^[a-f0-9]{64}$/.test(a.digest) || !Number.isInteger(a.days) || a.days < 1 || a.days > 60) return null;
     if (await enrollment(ctx) !== "open") return null;
@@ -36,7 +37,7 @@ export const reserve = internalMutation({
     const free = rows.find(r => r.redeemedAt === undefined && (r.revokedAt !== undefined || r.expiresAt <= now));
     if (!free && rows.length >= CAPACITY) return null;
     const slot = free?.slot ?? rows.length + 1;
-    const data = { slot, tier: a.tier, issuedAt: now, expiresAt: now + a.days * day, digest: a.digest };
+    const data = { slot, tier: PILOT_ACCESS, issuedAt: now, expiresAt: now + a.days * day, digest: a.digest };
     if (free) await ctx.db.replace(free._id, data);
     else await ctx.db.insert("betaInvites", data);
     return slot;
@@ -45,11 +46,11 @@ export const reserve = internalMutation({
 
 // Entropy belongs in an action. The plaintext is returned to the operator only once.
 export const issue = internalAction({
-  args: { tier: v.optional(tier), days: v.optional(v.number()) },
+  args: { days: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ slot: number; code: string } | null> => {
     const code = hex(crypto.getRandomValues(new Uint8Array(12)));
     const slot = await ctx.runMutation(internal.onboarding.beta.reserve, {
-      digest: await hash(code), tier: a.tier ?? "solo", days: a.days ?? 14,
+      digest: await hash(code), days: a.days ?? 14,
     });
     return slot ? { slot, code: code.match(/.{6}/g)!.join("-").toUpperCase() } : null;
   },
@@ -90,7 +91,7 @@ export const redeem = mutation({
     await ctx.db.patch(invite._id, { redeemedAt: now, digest: undefined });
     await ctx.db.patch(c._id, {
       beta: { slot: invite.slot, joinedAt: now, adultConfirmedAt: now },
-      betaAttempts: undefined, plan: { status: "comped", tier: invite.tier, founding: false }, updatedAt: now,
+      betaAttempts: undefined, plan: { status: "comped", tier: PILOT_ACCESS, founding: false }, updatedAt: now,
     });
     return { ok: true };
   },

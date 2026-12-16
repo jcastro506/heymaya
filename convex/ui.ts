@@ -180,7 +180,7 @@ export const settings = query({
       founding: c.plan.founding,
       tier: entitlementsFor(c.plan).tier,
       /** What to call their plan (the tier id is internal). */
-      tierLabel: tierCopy(entitlementsFor(c.plan).tier).label,
+      tierLabel: c.beta ? "Maya" : tierCopy(entitlementsFor(c.plan).tier).label,
       accountCap: entitlementsFor(c.plan).accounts,
       /** Always false (TikTok only). Kept: app builds before 2026-11-13 show Instagram when the key is missing. */
       instagramEnabled: false,
@@ -379,7 +379,7 @@ export const plans = query({
     return {
       current: { beta: Boolean(c.beta), tier: mine.tier, status: c.plan.status, trialEndsAt: c.plan.trialEndsAt ?? null, renewsAt: c.plan.currentPeriodEnd ?? null, subscribed: Boolean(c.plan.stripeSubscriptionId), partnershipsOpen: partnershipsOpen(c) }, // the same door Deals and her tools read
       // Only the plans on offer now (TikTok only: Maya and Maya + Deals), in their current words.
-      tiers: offeredTiers().map((t) => ({ tier: t, label: tierCopy(t).label, blurb: tierCopy(t).blurb, monthly: price(TIERS[t].priceUsd), annual: price(TIERS[t].annualUsd), accounts: TIERS[t].accounts, partnerships: TIERS[t].partnerships.researchPerMonth > 0 })),
+      tiers: c.beta ? [] : offeredTiers().map((t) => ({ tier: t, label: tierCopy(t).label, blurb: tierCopy(t).blurb, monthly: price(TIERS[t].priceUsd), annual: price(TIERS[t].annualUsd), accounts: TIERS[t].accounts, partnerships: TIERS[t].partnerships.researchPerMonth > 0 })),
     };
   },
 });

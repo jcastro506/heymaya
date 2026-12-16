@@ -89,7 +89,8 @@ export const offerInputs = internalQuery({
     const rows = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"partnershipOpportunities">[];
     const prof = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).unique()) as Doc<"partnershipProfiles"> | null;
     const p = Profile.parse(prof?.data ?? {});
-    return { open: partnershipsOpen(c) && !p.paused, known: rows.map((r) => ({ brandDomain: r.brandDomain, brand: (r.data as { brand?: string }).brand })), excluded: p.excludedBrands, timezone: c.timezone };
+    // Don't spend on a weekly lead sweep until a pilot member actually asks about brand work.
+    return { open: partnershipsOpen(c) && !p.paused && (!c.beta || Boolean(prof || c.dealPipeline)), known: rows.map((r) => ({ brandDomain: r.brandDomain, brand: (r.data as { brand?: string }).brand })), excluded: p.excludedBrands, timezone: c.timezone };
   },
 });
 

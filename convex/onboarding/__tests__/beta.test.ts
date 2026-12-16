@@ -3,6 +3,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { modules } from "../../../tests/_modules";
 import { api, internal } from "../../_generated/api";
 import schema from "../../schema";
+import { emailSendEnabled } from "../../partnerships/providerConfig";
 import { firstShoot, cleanSubject } from "../starter";
 import { callModel } from "../../core/llm";
 
@@ -39,7 +40,15 @@ describe("private invitation and first shoot", () => {
     expect((await a.mutation(redeem, pass)).ok).toBe(true);
     expect((await a.mutation(redeem, pass)).ok).toBe(true);
     expect((await b.mutation(redeem, pass)).ok).toBe(false);
-    expect((await a.query(start.progress, {}))).toMatchObject({ planStatus: "comped", beta: true, tier: "solo" });
+    expect((await a.query(start.progress, {}))).toMatchObject({ planStatus: "comped", beta: true, tier: "partner" });
+    expect(await a.query(api.ui.plans, {})).toMatchObject({ current: { beta: true, subscribed: false, partnershipsOpen: true }, tiers: [] });
+    expect(await a.query(api.ui.settings, {})).toMatchObject({ tierLabel: "Maya", beta: true, paused: false, attentionPace: "few" });
+    expect(await a.query(api.ui.kit, {})).toMatchObject({ link: null });
+    expect(await b.query(api.ui.kit, {})).toBeNull();
+    const invited = await t.run(async ctx => (await ctx.db.query("creators").collect()).find(c => c.beta)!);
+    expect(emailSendEnabled(invited, { PARTNERSHIP_EMAIL_SEND_ENABLED: "true" })).toBe(false);
+    expect((await t.query(internal.partnerships.kit.offerInputs, { creatorId: invited._id }))?.open).toBe(false);
+    expect((await a.action(api.billing.checkout.openPortal, {})).ok).toBe(false);
     expect((await b.query(start.progress, {}))).toMatchObject({ planStatus: "onboarding", beta: false });
     const other = await t.action(ops.issue, {});
     await t.mutation(ops.configure, { mode: "closed" });

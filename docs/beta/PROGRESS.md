@@ -35,3 +35,7 @@ The 20-case development run expert-1797394764277 completed. Existing rubric 18/2
 - A phone STOP now changes permissions in the same write as inbound deduplication. An ordinary reply, reaction, attachment, new connection, billing change or request to the model cannot reinstate it. Invalidate queued work even if the creator resumes before dispatch. Check the phone and Telegram targets before each part, including albums. A request already accepted by a transport cannot be recalled.
 - 59 native tests passed without skips. Tested 28-day replay at hourly intervals in five time zones and four preferences, duplicate jobs, stale queues, changes between message parts with fake Linq HTTP, invalid time settings, a 400-day gap, no unsolicited schedule, pause and explicit resumption. These are simulated clocks and recipients.
 - Full regression at this stage passed 1,719 tests across 215 files, with two existing skips.
+
+## Single membership · scope update
+
+Every new pilot pass now unlocks all tools, using the existing full entitlement internally. Invited creators see one complimentary Maya membership with no upgrade or checkout. The media kit begins private. Brand discovery waits for interest. Pilot email sending is off even when a paid deployment enables it. No change to legacy subscriptions or prices. The 215 focused onboarding, payments and partnership tests passed. Paid economics will be reported separately.

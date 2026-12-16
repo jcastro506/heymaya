@@ -205,7 +205,7 @@ private struct InviteStep: View {
   var body: some View {
     let paused = model.progress?.enrollment == "closed"
     StepFrame(step: .plan, kicker: "Creator pilot", title: "Your invitation",
-      subtitle: paused ? "New spots are paused. Please try again later." : "Your invitation covers the pilot. No card, no charge and no automatic renewal.") {
+      subtitle: paused ? "New spots are paused. Please try again later." : "Your invitation includes all of Maya, from a first shoot to brand pitches. No card, no charge and no automatic renewal.") {
       if !paused {
         TextField("Invitation code", text: $code)
           .textInputAutocapitalization(.characters).autocorrectionDisabled()

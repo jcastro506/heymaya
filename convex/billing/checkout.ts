@@ -78,6 +78,7 @@ export const openPortal = action({
   handler: async (ctx, a): Promise<{ ok: true; url: string } | { ok: false; reason: string }> => {
     const me = await ctx.runQuery(internal.billing.checkout.meForBilling, {});
     if (!me) return { ok: false, reason: "no account" };
+    if (me.pilot && !me.plan.stripeCustomerId) return { ok: false, reason: "the pilot does not use checkout" };
     if (!me.plan.stripeCustomerId) return { ok: false, reason: "no billing yet" };
     const appUrl = process.env.APP_URL ?? "http://localhost:3000";
     const stripe = getStripe();
@@ -98,6 +99,7 @@ export const changePlan = action({
   handler: async (ctx, a): Promise<{ ok: true; url: string } | { ok: false; reason: string }> => {
     const me = await ctx.runQuery(internal.billing.checkout.meForBilling, {});
     if (!me) return { ok: false, reason: "no account" };
+    if (me.pilot) return { ok: false, reason: "the pilot does not use checkout" };
     const step = planChange({ tier: me.plan.tier, status: me.plan.status, subscriptionId: me.plan.stripeSubscriptionId }, a.tier);
     if (step.kind === "same") return { ok: false, reason: "you're already on that plan" };
     const appUrl = process.env.APP_URL ?? "http://localhost:3000";
