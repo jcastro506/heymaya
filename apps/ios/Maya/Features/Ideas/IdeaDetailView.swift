@@ -17,12 +17,14 @@ struct IdeaDetailView: View {
     _saved = State(initialValue: idea.saved)
   }
 
+  private var showHero: Bool { !idea.evidenceLinks.isEmpty && idea.effort == nil }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 26) {
-        if !idea.evidenceLinks.isEmpty { hero }
+        if showHero { hero }
         VStack(alignment: .leading, spacing: 22) {
-          if idea.evidenceLinks.isEmpty {
+          if !showHero {
             VStack(alignment: .leading, spacing: 10) {
               Label(idea.version?.from == "starter" ? "Your first shoot" : "Your video", systemImage: "video")
                 .font(MayaFont.headline).foregroundStyle(Palette.purple)
@@ -30,12 +32,28 @@ struct IdeaDetailView: View {
               if let effort = idea.effort { Text(effort.summary).font(MayaFont.callout).foregroundStyle(Palette.muted) }
             }.padding(.top, 12)
           }
+          if !showHero, let link = idea.evidenceLinks.first, let url = URL(string: link) {
+            Button { openURL(url) } label: {
+              HStack(spacing: 14) {
+                PostCover(url: link, stored: idea.firstCover, cornerRadius: 12)
+                  .frame(width: 54, height: 70).clipped()
+                VStack(alignment: .leading, spacing: 5) {
+                  Text(idea.version?.from == "first_read" || idea.version?.from == "week"
+                    ? "Your original post" : "The reference")
+                    .font(MayaFont.headline).foregroundStyle(Palette.ink)
+                  Label("Watch on TikTok", systemImage: "arrow.up.right")
+                    .font(MayaFont.callout).foregroundStyle(Palette.purple)
+                }
+                Spacer()
+              }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+          }
           if idea.isOpen && outcome == nil { ProjectControls(idea: idea) }
           if let list = idea.shotList, !list.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
               SectionHeader(text: "Shot list")
               ForEach(Array(list.split(separator: "\n").enumerated()), id: \.offset) { index, shot in
-                let tip = idea.version?.from == "starter" && index == 3
+                let tip = idea.effort != nil && index >= 3
                 HStack(alignment: .top, spacing: 12) {
                   if tip { Image(systemName: "lightbulb").foregroundStyle(Palette.purple).frame(width: 28) }
                   else {
@@ -58,7 +76,7 @@ struct IdeaDetailView: View {
       .padding(.bottom, 120)
     }
     .background(Palette.ground.ignoresSafeArea())
-    .ignoresSafeArea(edges: idea.evidenceLinks.isEmpty ? [] : .top)
+    .ignoresSafeArea(edges: showHero ? .top : [])
     .toolbar(.hidden, for: .tabBar)
     .navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom) { actionBar }

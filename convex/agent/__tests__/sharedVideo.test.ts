@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from "vitest";
+import { asksToAdapt, sharedVideo } from "../sharedVideo";
+import { parseLink } from "../inbound";
+import { metadataFor, watchedCard, missingEvidence } from "../opinion";
+import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
+
+describe("sharing a TikTok from a phone", () => {
+  const short = parseLink("this! https://vm.tiktok.com/ZMabc123/?private=stuff")!;
+  it("expands a bounded chain, strips referrals, and does not fetch an already complete link",async () => {
+    const req = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.redirect("https://www.tiktok.com/t/Another1?token=x"))
+      .mockResolvedValueOnce(Response.redirect("https://www.tiktok.com/@SomeOne/video/71717171/?token=abc"));
+    const link = await sharedVideo(short,req);
+    expect(link).toEqual({platform:"tiktok",handle:"someone",postId:"71717171",url:"https://www.tiktok.com/@someone/video/71717171"});
+    expect((await sharedVideo(link!,req))?.url).toBe(link?.url);
+    expect(req.mock.calls.map(c=>c[0])).toEqual([short.url,"https://www.tiktok.com/t/Another1"]);
+    expect(req.mock.calls[0][1]).toMatchObject({redirect:"manual",credentials:"omit"});
+  });
+  it("does not leave the supported hosts, follow loops, or leak an upstream error", async () => {
+    for(const destination of ["https://example.org/@someone/video/77","https://www.tiktok.com.example.org/t/again",
+      "https://www.tiktok.com:8000/t/again","http://www.tiktok.com/t/again",short.url,"https://www.tiktok.com/login/verify"]) {
+      const req = vi.fn<typeof fetch>().mockResolvedValue(Response.redirect(destination));
+      expect(await sharedVideo(short,req)).toBeNull();
+      expect(req).toHaveBeenCalledTimes(1);
+    }
+    expect(await sharedVideo(short,async()=>{throw Error("timeout");})).toBeNull();
+  });
+  it("distinguishes an adaptation from a simple opinion and an unavailable source", () => {
+    for (const ask of ["I want to do this","how would i make this?","can i try that?","give me my own spin","adapt this"])
+      expect(asksToAdapt(ask + " " + short.url)).toBe(true);
+    expect(asksToAdapt("did you see this? " + short.url)).toBe(false);
+    expect(watchedCard("{}")).toBeNull();
+    expect(watchedCard('{"firstSecond":123,"caption":"hello"}')).toBeNull();
+    expect(watchedCard('{"firstSecond":"running shoe"}')?.firstSecond).toBe("running shoe");
+    expect(missingEvidence("i watched it!",false)).toBe(true);
+    expect(missingEvidence("your first frame is great",false)).toBe(true);
+    expect(missingEvidence("the transcript starts mid-thought",false)).toBe(false);
+    const snapshot = {postId:"1234",metrics:{viewCount:523},caption:"runner",authorHandle:"someone"} as NormalizedPost;
+    expect(metadataFor(snapshot,"1234")).toMatchObject({views:523,caption:"runner"});
+    expect(metadataFor(snapshot,"123")).toBeNull();
+    expect(metadataFor(null)).toBeNull();
+  });
+});

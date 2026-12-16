@@ -6,6 +6,7 @@ import { pausedByThem } from "../core/paused";
  * across two consecutive turns.
  */
 
+import { CREATIVE_RULES } from "./filmable";
 import { currentProjects, workSection } from "../core/projects";
 import { platformOn } from "../config/platforms";
 import { describe as describeRoutine } from "../core/routines";
@@ -80,9 +81,9 @@ export const gather = internalQuery({
     // N1: new ideas that only live in the app so far; she may mention them once, when it's light.
     // Re-engagement: they're back after a gap, so this turn opens with a welcome and what changed. It carries
     // the same ideas the note below would, so it replaces it (two instructions to mention them would fight).
-    const welcome = await welcomeBackFor(ctx, creator, target);
+    const welcome = creator.beta ? "" : await welcomeBackFor(ctx, creator, target);
     const work = workSection(await currentProjects(ctx, creator._id));
-    const newIdeas = welcome || work ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
+    const newIdeas = creator.beta || welcome || work ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
     const history = [historySection(h), growth, callbacks, personalHistory, partnershipHistory, appActions, work, work ? "" : welcome, newIdeas].filter(Boolean).join("\n\n");
     // Answering them while her first read still runs: every reply path (chat, opinions, moments, profiles,
     // care) builds from here, so all of them know, not only the main chat (2026-10-01). Proactive paths
@@ -90,9 +91,9 @@ export const gather = internalQuery({
     const reading = args.messageId ? await stillReading(ctx, creator) : null;
     // What they've told her about themselves goes everywhere (ideas need "no face" most); what's still
     // worth asking only where she's answering them (onboarding/knowThem).
-    const knowThem = knowThemSection(await knownAbout(ctx, creator._id), Date.now(), Boolean(args.messageId));
+    const knowThem = knowThemSection(await knownAbout(ctx, creator._id), Date.now(), Boolean(args.messageId && !creator.beta));
     // First week: one thing they haven't found yet, offered to a reply that has room for it (onboarding/lessons).
-    const lesson = args.messageId && !welcome && !work ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
+    const lesson = args.messageId && !creator.beta && !welcome && !work ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
     const historyNow = [history, knowThem, reading ? stillReadingSection(reading) : "", lessonSection(lesson)].filter(Boolean).join("\n\n");
     return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
   },
@@ -196,13 +197,14 @@ export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"
     textingSection(c),
     `# Current messaging settings (authoritative)\nQuiet hours: ${c.quietHours.start}–${c.quietHours.end} on their clock (${c.timezone}). If an older remembered rule differs, this current setting wins. Never infer or round these hours.`,
     ...(c.creativePrefs ? ["# Their own filming limits. Prefer these over inferred habits unless they explicitly change them. " +
-      ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover, no face required.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] +
+      ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover only, keep their face out of frame.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] +
       " Usually " + c.creativePrefs.minutes + " minutes to make it. One phone, no extra gear assumed."] : []),
     tasteSection(c),
     ...(input.voice ? [input.voice] : []),
     `# House rules, verbatim (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,
     `# Things they told you (${notes.length})\n${notes.map((n) => `- ${n.text}`).join("\n") || "- nothing yet"}`,
     CONTINUITY,
+    ...(c.beta ? [CREATIVE_RULES] : []),
   ];
   const live = [
     `# Skill\n${input.skill}`,
@@ -255,7 +257,7 @@ export function textingSection(c: Doc<"creators">): string {
 }
 
 export function planSection(c: Doc<"creators">): string {
-  if (c.beta) return "# Their plan\nInvitation-only pilot. No card, no fee and no automatic conversion to a paid plan. Never direct them to checkout.";
+  if (c.beta) return "# Their plan\nInvitation-only pilot. No card, no fee and no automatic conversion to a paid plan. Never direct them to checkout. They can use Deals if they ask. Pitches are drafts only. Only the creator can send emails.";
   const p = c.plan as { status: string; founding?: boolean; trialEndsAt?: number };
   const trial = p.trialEndsAt ? ` Trial ends ${new Intl.DateTimeFormat("en-US", { timeZone: c.timezone, month: "short", day: "numeric" }).format(p.trialEndsAt)}.` : "";
   return `# Their plan (the only money facts you may state)\nStatus: ${p.status}${p.founding ? " (founding seat)" : ""}.${trial} Price: ${planLineFor(entitlementsFor(p).tier)}`;

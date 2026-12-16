@@ -5,14 +5,14 @@
  */
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { claimsUnsupportedAction } from "../../agent/critic";
 import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
 import { cleanBusy, DEVICE } from "../device";
 import { changesLine } from "../sync";
-import { blockedNoGoogle, bookedNoGoogle } from "../../agent/converse";
+import { blockedNoGoogle, bookedNoGoogle, repairReply } from "../../agent/converse";
 import type { Id } from "../../_generated/dataModel";
 
 const H = 3_600_000;
@@ -156,10 +156,17 @@ describe("asking first: quiet hours and their own plans", () => {
     expect((await add(`${day}T09:15`)).reason).toMatch(/overlaps something private on their calendar/);
   });
 
-  it("a rewrite never replaces an honest draft with an action no tool took", () => {
-    const src = readFileSync(new URL("../../agent/converse.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/claimsUnsupportedAction\(rewritten, inv\.trace\) && !unsupportedAction/);
-    expect(src).toMatch(/Never say you changed, booked, moved or removed anything your tools didn't actually change/);
+  it("a rewrite never replaces an honest draft with an action no tool took", async () => {
+    const draft = "what time is dinner? i can move it then.";
+    const attempts: string[] = [];
+    const reply = await repairReply(draft, {pass:false,problems:["off_voice"], note:"rewrite"}, async text => {
+      attempts.push(text);
+      return claimsUnsupportedAction(text, [{tool:"idea_add",ok:true}, {tool:"block_move",ok:false}])
+        ? {pass:false,problems:["false_action"],note:"unconfirmed"}
+        : {pass:true,problems:[],note:""};
+    }, async () => "i moved it to thursday at noon.");
+    expect(attempts).toHaveLength(2);
+    expect(reply.text).toBe(draft);
   });
 });
 

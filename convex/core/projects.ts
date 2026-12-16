@@ -36,11 +36,12 @@ export async function ideaInventory(ctx: QueryCtx, creatorId: Id<"creators">, li
 }
 
 export function projectView(i: Doc<"ideas">) {
-  const shot = i.version?.shotList ?? i.shotList;
+  const raw: unknown = i.version?.shotList ?? i.shotList;
+  const shot = Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string").join("\n") : raw;
   return {
     project: active(i) ? i.project ?? null : null,
     effort: i.effort ?? null,
-    shotList: typeof shot === "string" ? clip(shot, 1800) : null,
+    shotList: typeof shot === "string" && shot.trim() ? clip(shot, 1800) : null,
   };
 }
 

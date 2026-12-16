@@ -51,7 +51,7 @@ export const inputsFor = internalQuery({
     const tz = creator.timezone;
     const dossier = creator.dossier as { cadence?: { postsPerWeek?: number; filmingDays?: string[]; bestHoursLocal?: number[] }; fingerprint?: { medianCutSeconds?: number | "unknown" } } | undefined;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
-    const model = buildPostTimeModel(posts.map((p) => ({ createTime: p.createTime, multiple: p.reachMultiple ?? p.multiple ?? null })), tz);
+    const model = buildPostTimeModel(posts.filter(p => p.promotedAt === undefined).map((p) => ({ createTime: p.createTime, multiple: p.reachMultiple ?? p.multiple ?? null })), tz);
     const horizon = a.now + 9 * 86_400_000;
     const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now - 86_400_000).lte("start", horizon)).take(200)) as Doc<"calendarEvents">[];
     const blocks = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now - 86_400_000)).take(200)) as Doc<"calendarBlocks">[];
@@ -93,7 +93,7 @@ export const inputsFor = internalQuery({
         ...deviceBusyOf(creator),
       ],
       model,
-      ideas: [...hearted, ...ideas].map((i) => ({
+      ideas: [...hearted, ...ideas].filter(i => !i.project || i.project.stage === "planned").map((i) => ({
         ideaId: String(i._id),
         hook: clipWords((i.version as { hook?: string } | undefined)?.hook ?? i.messageText, 90),
         // The why: a seeded idea carries it in its version; a scout idea carries it as fitWhy (live 2026-09-07: the plan line had none).
@@ -230,7 +230,7 @@ export const draft = internalAction({
     // Fresh ideas first (scout/stock): a plan built only from what's left repeats itself (season sim, 2026-11-12).
     let inpNow = inp;
     // Day one has its own tuned seeding (calendar/firstIdeas) below.
-    if (a.horizon !== "first") try {
+    if (!g.creator.beta && a.horizon !== "first") try {
       const up = await ctx.runAction(internal.scout.stock.topUp, { creatorId: a.creatorId, now });
       if (up.added > 0) inpNow = (await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now })) ?? inp;
     } catch (e) {
@@ -238,10 +238,14 @@ export const draft = internalAction({
     }
     let picked = pickIdeas(inpNow.ideas, Math.max(1, Math.min(5, Math.round(inpNow.postsPerWeek) || 1)), inpNow.experiment);
     const want = Math.max(1, Math.min(5, Math.round(inp.postsPerWeek) || 1));
-    if (picked.filter((x) => !x.experiment).length < want && a.horizon === "first") {
+    if (picked.filter((x) => !x.experiment).length < want && (a.horizon === "first" || g.creator.beta)) {
       // Day one: the opening's idea leads (it's the newest sent), and the rest of the week is seeded from their own
       // posts (2026-11-23: with only the opening idea, the first week would have had one post).
-      const seeded = await ctx.runAction(internal.calendar.firstIdeas.seed, { creatorId: a.creatorId, n: want - picked.filter((x) => !x.experiment).length, avoid: picked.filter((x) => !x.experiment).map((x) => x.hook) });
+      const selection = picked.filter(x => !x.experiment);
+      const request = { creatorId: a.creatorId, n: want - selection.length, avoid: selection.map(x => x.hook) };
+      const seeded = g.creator.beta
+        ? await ctx.runAction(internal.calendar.creatorBriefs.generate, { ...request, opening: false })
+        : await ctx.runAction(internal.calendar.firstIdeas.seed, request);
       if (seeded.seeded > 0) {
         const again = await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now });
         if (again) picked = pickIdeas(again.ideas, Math.max(1, Math.min(5, Math.round(again.postsPerWeek) || 1)), again.experiment);

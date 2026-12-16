@@ -379,6 +379,8 @@ export default defineSchema({
     postId: v.string(),
     url: v.string(),
     crossPostOf: v.optional(v.id("ownPosts")),
+    /** Creator marked this post as promoted. Never treat its views as organic proof. */
+    promotedAt: v.optional(v.number()),
     createTime: v.number(),
     contentType: v.union(v.literal("video"), v.literal("carousel"), v.literal("photo")),
     durationSec: v.optional(v.number()),

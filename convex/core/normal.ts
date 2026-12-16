@@ -14,7 +14,7 @@ export const SETTLED_HOURS = 48;
 export const NORMAL_WINDOW = 20; // the last 20 settled posts on that platform
 export const NORMAL_MIN_POSTS = 5; // fewer settled posts than this and there is no normal yet
 
-export interface PostLike { platform: string; createTime: number; metrics: { views: number } }
+export interface PostLike { promotedAt?: number; platform: string; createTime: number; metrics: { views: number } }
 
 export function ageHours(p: Pick<PostLike, "createTime">, now: number): number {
   return (now - p.createTime) / 3_600_000;
@@ -33,7 +33,7 @@ function median(xs: number[]): number | null {
 /** Their normal views on one platform, from the last settled posts; null until there are enough. */
 export function normalViews(posts: PostLike[], platform: string, now: number): { value: number; n: number } | null {
   const pool = posts
-    .filter((p) => p.platform === platform && settled(p, now) && p.metrics.views > 0)
+    .filter((p) => p.promotedAt === undefined && p.platform === platform && settled(p, now) && p.metrics.views > 0)
     .sort((a, b) => b.createTime - a.createTime)
     .slice(0, NORMAL_WINDOW)
     .map((p) => p.metrics.views);
@@ -44,6 +44,7 @@ export function normalViews(posts: PostLike[], platform: string, now: number): {
 
 /** views ÷ normal on the post's own platform, 2 dp; a lower bound while the post is fresh. */
 export function multipleFor(p: PostLike, normals: Map<string, { value: number } | null>): number | undefined {
+  if (p.promotedAt !== undefined) return undefined;
   const n = normals.get(p.platform);
   return n ? Number((p.metrics.views / n.value).toFixed(2)) : undefined;
 }

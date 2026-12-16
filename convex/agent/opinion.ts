@@ -8,6 +8,9 @@
  */
 
 import { v } from "convex/values";
+import { asksToAdapt } from "./sharedVideo";
+import { BRIEF_SKILL, parseBriefs } from "./filmable";
+import type { NormalizedPost } from "../integrations/scrapeCreators/schemas";
 import { normalViews } from "../core/normal";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -45,7 +48,7 @@ The judgment: rank up to three causes, most likely first. Each cause cites the p
 Asking: when your top two causes can't be told apart from the evidence, or the likely cause is something only they'd know, end with ONE question that names them ("was this the night of the concert, or did someone big share it?"). Otherwise don't ask.
 After a hit (well above their normal): the one thing to do in the next day or two while the audience is warm, tied to THIS post (the part two people are asking for, a reply to the top comment, the same format again).
 Under 48 hours old the numbers aren't done moving: say what it's at so far and when you'll know.
-What you can't see, you don't state: TikTok shows nobody watch time, loops or retention, so a short length makes looping LIKELY ("at 5 seconds it probably looped"), never a fact ("it looped before anyone scrolled") and never near-certain ("it almost certainly looped"): "probably" is as far as you can go.
+What you can't see, you don't state: Public views and duration cannot tell you about loops, watch time or retention. Only mention those when the creator gave that exact analytics measure. Even then, separate observation from hypothesis. A paid promotion belongs outside an organic comparison.
 On a public view count you cannot tell "the platform didn't show it" from "people scrolled past it": never say TikTok "didn't push it", "buried it" or "pushed it to everyone" unless you were given reach. Say what the number is and what's likely, with what points to it.
 Message: short, in your voice, the moment or the number first, then the likely cause with what points to it, then the one thing to do or the one question. Never a metric you weren't given.
 Output ONLY JSON: {"message": "≤600 chars", "hypotheses": [{"cause": "≤160", "evidence": ["pack key or lookup name"], "confidence": "likely|possible"}], "question": "≤160 or ''", "biggest": "≤200", "second": "≤200", "fine": "≤120", "confidence": "strong|solid|fine|weak|broken", "citations": [{"stat": "", "value": "", "sampleSize": 0}], "cannotKnow": "≤160"}` + LOOKUPS.explainPost;
@@ -55,15 +58,15 @@ const SCREENSHOT_PROMPT = `This is a screenshot from a creator's phone: analytic
 const TRANSCRIBE_PROMPT = `Transcribe this voice note verbatim. Output only the words spoken, no labels.`;
 
 interface Card { firstSecond?: string; firstThree?: string; [k: string]: unknown }
-type OwnPost = { id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string };
+type OwnPost = { id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string; promoted?: boolean };
 
 export const ownHistory = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ posts: Array<{ url: string; views: number; multiple: number | null; caption: string; createTime: number }>; normal: number | null; predictions: Array<{ confidence: string; outcome: number | null }> }> => {
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
-    const withMultiple = posts.filter((p) => p.multiple !== undefined);
+    const withMultiple = posts.filter((p) => p.promotedAt === undefined && p.multiple !== undefined);
     const top = [...withMultiple].sort((x, y) => (y.multiple ?? 0) - (x.multiple ?? 0)).slice(0, 5);
-    const recent = posts.slice(0, 5);
+    const recent = posts.filter(p => p.promotedAt === undefined).slice(0, 5);
     const pick = new Map<string, Doc<"ownPosts">>();
     for (const p of [...top, ...recent]) pick.set(p._id, p);
     // The one definition (core/normal.ts): settled posts, their main platform.
@@ -82,10 +85,10 @@ export const ownHistory = internalQuery({
 
 export const ownPostByUrl = internalQuery({
   args: { creatorId: v.id("creators"), postId: v.string() },
-  handler: async (ctx, a): Promise<{ id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string } | null> => {
+  handler: async (ctx, a): Promise<{ id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string; promoted?: boolean } | null> => {
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"ownPosts">[];
-    const p = posts.find((x) => x.postId === a.postId || x.url.includes(a.postId));
-    return p ? { id: p._id, url: p.url, views: p.metrics.views, multiple: p.multiple ?? null, metricsAsOf: p.metricsAsOf, createTime: p.createTime, caption: (p.caption ?? "").slice(0, 200) } : null;
+    const p = posts.find(x => x.postId === a.postId || x.url.split(/[/?#]/).includes(a.postId));
+    return p ? { id: p._id, url: p.url, views: p.metrics.views, promoted: p.promotedAt !== undefined, multiple: p.promotedAt !== undefined ? null : p.multiple ?? null, metricsAsOf: p.metricsAsOf, createTime: p.createTime, caption: (p.caption ?? "").slice(0, 200) } : null;
   },
 });
 
@@ -99,7 +102,7 @@ export const ownCraft = internalQuery({
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
     const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"ownPostReads">[];
     const cardOf = new Map(reads.filter((r) => r.depth === "watch").map((r) => [String(r.ownPostId), r.card as WatchCard]));
-    const rows = posts.filter((p) => p.multiple !== undefined && cardOf.has(String(p._id))).map((p) => {
+    const rows = posts.filter((p) => p.promotedAt === undefined && p.multiple !== undefined && cardOf.has(String(p._id))).map((p) => {
       const c = cardOf.get(String(p._id))!;
       return { multiple: Math.round((p.multiple ?? 0) * 100) / 100, caption: clip(p.caption.split("\n")[0], 80), firstSecond: clip(c.firstSecond ?? "", 140), secondsToHook: typeof c.hook?.secondsToHook === "number" ? c.hook.secondsToHook : null, lengthSec: typeof c.pacing?.lengthSec === "number" ? c.pacing.lengthSec : (p.durationSec ?? null), textTiming: c.textOverlay?.timing ?? null, sound: c.sound?.type ?? null };
     });
@@ -116,9 +119,9 @@ export const packFor = internalQuery({
   handler: async (ctx, a): Promise<EvidencePack | null> => {
     const post = (await ctx.db.get(a.ownPostId)) as Doc<"ownPosts"> | null;
     const creator = await ctx.db.get(a.creatorId);
-    if (!post || !creator || post.creatorId !== a.creatorId) return null;
+    if (!post || !creator || post.creatorId !== a.creatorId || post.promotedAt !== undefined) return null;
     const others = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPosts">[];
-    return buildEvidencePack(post, others.filter((o) => o._id !== post._id), creator.timezone ?? "UTC", Date.now());
+    return buildEvidencePack(post, others.filter((o) => o.promotedAt === undefined && o._id !== post._id), creator.timezone ?? "UTC", Date.now());
   },
 });
 
@@ -131,7 +134,7 @@ export const packForPostId = internalQuery({
     const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPosts">[];
     // By id OR by the id in its URL: Instagram rows store a numeric id, links carry the /p/ code.
     const post = rows.find((r) => r.postId === a.postId || r.url.includes(`/${a.postId}`));
-    return post ? buildEvidencePack(post, rows.filter((o) => o._id !== post._id), creator.timezone, Date.now()) : null;
+    return post && post.promotedAt === undefined ? buildEvidencePack(post, rows.filter((o) => o.promotedAt === undefined && o._id !== post._id), creator.timezone, Date.now()) : null;
   },
 });
 
@@ -203,6 +206,26 @@ export function parseJson<T>(text: string): T | null {
   }
 }
 
+/** ScrapeCreators returns metrics.viewCount, not stats. Keep public observations separate from a watch. */
+export function metadataFor(value: NormalizedPost | null, id?: string | null) {
+  if (!value || (id && value.postId !== id)) return null;
+  const views = value.metrics?.viewCount;
+  const caption = typeof value.caption === "string" ? value.caption.slice(0, 350) : null;
+  const duration = value.videoDurationSec ?? null;
+  if (!caption && typeof views !== "number" && !duration) return null;
+  return { caption, duration, views: typeof views === "number" && views >= 0 ? views : null,
+    author: value.authorHandle, metrics: value.metrics };
+}
+
+export function watchedCard(text: string | null) {
+  const row = text ? parseJson<Card>(text) : null;
+  return row && [row.firstSecond, row.firstThree].some(x => typeof x === "string" && x.trim().length >= 3) ? row : null;
+}
+
+export function missingEvidence(text: string, watched: boolean): boolean {
+  return !watched && /\b(i (?:just )?(?:watched|saw)|you (?:open|start|opened|started) (?:with|on|by)|opening (?:shot|frame)|on screen (?:you|they)|i can see (?:you|them)|your (?:first|last) (?:shot|frame))\b/i.test(text);
+}
+
 /** The whole path for a link or a file: evidence → the read → the row → the message. */
 export const run = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), mode: v.union(v.literal("link"), v.literal("own"), v.literal("video"), v.literal("image"), v.literal("audio")), link: v.optional(v.object({ platform: v.union(v.literal("tiktok"), v.literal("instagram")), url: v.string(), handle: v.union(v.string(), v.null()), postId: v.union(v.string(), v.null()) })) },
@@ -211,7 +234,7 @@ export const run = internalAction({
     if (!g || !g.target) return { ok: false, reason: "message not found" };
     const { creator, directives, target } = g;
     const reply = async (body: string, extra: { produced?: ReturnType<typeof producedStamp>; criticSkipped?: boolean } = {}) => {
-      await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `opinion:${a.messageId}`, proactive: false, kind: a.mode === "own" ? "explain" : "opinion", ...extra });
+      await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `opinion:${a.messageId}`, proactive: false, kind: a.mode === "own" ? "explain" : "opinion", answering: target._id, ...extra });
       await deliverNow(ctx as never);
     };
 
@@ -221,6 +244,7 @@ export const run = internalAction({
     let subject: { ownPostId?: Id<"ownPosts">; draftFileId?: Id<"_storage">; url?: string } = {};
     let cannotWatch: string | null = null;
     let own: OwnPost | null = null;
+    let metadata: ReturnType<typeof metadataFor> = null;
 
     if (a.mode === "audio") {
       const file = target.fileId ? await storedMedia(ctx, target.fileId, target.fileMime ?? "application/octet-stream") : null;
@@ -254,7 +278,7 @@ export const run = internalAction({
       await ctx.runAction(internal.core.telegram.react, { creatorId: creator._id, messageId: target._id, emoji: "👀" }).catch(() => undefined); // §21.5: she's looking
       subject = { draftFileId: target.fileId ?? undefined };
       const w = await watchBytes(ctx, creator._id, "watch_draft", file, target.fileMime ?? "video/mp4", WATCH_PROMPT);
-      card = w.text ? parseJson<Card>(w.text) : null;
+      card = watchedCard(w.text);
       if (!card) cannotWatch = w.reason ?? "the watch failed";
     } else {
       const link = a.link!;
@@ -265,22 +289,23 @@ export const run = internalAction({
       }
       try {
         const info = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: link.platform, url: link.url }, creatorId: creator._id });
-        const value = info.value as { videoUrl?: string | null; caption?: string; stats?: unknown } | null;
-        if (value?.videoUrl) {
+        const value = info.value as NormalizedPost | null;
+        metadata = metadataFor(value, link.postId);
+        if (value?.videoUrl && (!link.postId || !value.postId || value.postId === link.postId)) {
           const media = await fetchMedia(value.videoUrl);
           if (media.ok) {
             const w = await watchBytes(ctx, creator._id, "watch_link", media.bytes, media.mimeType, WATCH_PROMPT);
-            card = w.text ? parseJson<Card>(w.text) : null;
+            card = watchedCard(w.text);
             // Said in the evidence (`card: {unavailable}`), so a read from the transcript never sounds like she watched it.
             if (!card) cannotWatch = w.reason ?? "the watch failed";
             if (card && value.caption) card.caption = value.caption;
-            if (card && value.stats) card.stats = value.stats;
+            if (card && value.metrics) card.stats = value.metrics;
           } else cannotWatch = media.reason;
         } else cannotWatch = "no playable url";
       } catch (e) {
         cannotWatch = e instanceof Error ? clip(e.message, 80) : "read failed";
       }
-      try {
+      if (!card) try {
         const t = await ctx.runAction(internal.reads.read.read, { kind: "post.transcript", params: { platform: link.platform, url: link.url }, creatorId: creator._id });
         transcript = ((t.value as { transcript?: string | null } | null)?.transcript ?? null)?.slice(0, 1500) ?? null;
       } catch {
@@ -288,21 +313,62 @@ export const run = internalAction({
       }
     }
 
-    if (!card && !transcript && !own) {
+    if (!card && !transcript && !own && !metadata) {
       await reply(a.mode === "video" ? (isOurSide(cannotWatch) ? WATCH_OUR_SIDE : `couldn't watch that one (${cannotWatch ?? "the file didn't open"}). try a smaller export, under 20 MB, or a link once it's up.`) : isOurSide(cannotWatch) ? LINK_OUR_SIDE : LINK_UNOPENABLE);
       return { ok: true, reason: `no evidence: ${cannotWatch ?? "none"}` };
     }
 
     // ── the read ─────────────────────────────────────────────────────────
+    if (own?.promoted) {
+      await reply("you marked this one as promoted. i’d keep it out of your usual view count. if you have the organic and paid split, send a screenshot and we can look at each separately.");
+      return { ok: true, reason: "promotion" };
+    }
+    if (a.mode === "link" && !card && !transcript) {
+      await reply("i can see the post details but couldn’t play the video. can you send a screen recording or tell me the part you want to borrow?");
+      return { ok: true, reason: "metadata only" };
+    }
+    if (creator.beta && a.mode === "link" && a.link && asksToAdapt(target.body) && card) {
+      const model = REGISTRY.writer.primary;
+      const prefix = buildPrefix({ creator, directives, voice:g.voice, history:g.history, skill:BRIEF_SKILL });
+      const evidence = { source:1, author:a.link.handle, watched:card, request:target.body, prefs:creator.creativePrefs };
+      const proposal = await callModel(ctx, {
+        creatorId: creator._id, purpose: "adapt_reference", model, temperature: .5, maxTokens: 800, timeoutMs: 30_000,
+        apiKey: process.env.OPENROUTER_API_KEY ?? "", messages: [
+          { role:"system", content:prefix },
+          { role:"user", content:"Write one doable adaptation. Source 1 is someone else’s video, never their own. Borrow only the storytelling move. Use the creator’s own subject and words. Explain the move in why, no praise or direct copying. JSON only.\n" + JSON.stringify(evidence) },
+        ],
+      });
+      const b = proposal.ok && parseBriefs(proposal.content, 1, 1, creator.creativePrefs)[0];
+      if (b) {
+        const { hook, why, first, next, payoff, skip, camera, minutes, atHome } = b;
+        const credit = a.link.handle ? "from @" + a.link.handle + ", i’d borrow the structure. " : "";
+        const body = credit + why + "\n---\n" + (camera === "hands" ? "on screen" : camera === "voice" ? "voiceover" : "to camera") + " “" + hook + "” " + first + " " + next + " " + payoff;
+        const check = await critique(ctx, { creatorId:creator._id, kind:"opinion", text:body + "\nOptional cut: " + skip,
+          evidence, voice:g.voice, directives:directives.map(d => d.verbatim) });
+        if (check.pass && !check.skipped) {
+          const saved = await ctx.runMutation(internal.agent.moment.writeChatIdea, { creatorId:creator._id,
+            hook, why, link:a.link.url, messageId:a.messageId, shoot:{first,next,payoff,skip,camera,minutes,atHome} });
+          await reply(body + (saved.ok ? "\n\nThe shots and original are in Ideas." : ""), { produced:producedStamp(model) });
+          return { ok:true, reason:"adapted" };
+        }
+      }
+      await reply("what part would you keep from this one, the opening or the way it ends? i want to make the rest yours.");
+      return { ok:true, reason:"adaptation needs context" };
+    }
     const history = await ctx.runQuery(internal.agent.opinion.ownHistory, { creatorId: creator._id });
-    const skill = a.mode === "own" ? EXPLAIN_POST_SKILL : OPINION_SKILL;
+    const skill = a.mode === "own" ? EXPLAIN_POST_SKILL + "\n" + [
+      "Use the given ownPost or public metadata, and compare views with their usual only if both values exist. Label a cached count as a snapshot.",
+      "A big spike with unknown external distribution needs one short question about promotion or a reshare. A dip needs one change based on a stronger comparable post and a plain admission that views alone can’t separate distribution from scrolling.",
+      "Name a concrete observation and a possible explanation, never a certainty. If a question is needed, include it in message as well as question.",
+    ].join("\n") : OPINION_SKILL;
     const prefix = buildPrefix({ creator, directives, skill, personal: g.personal, voice: g.voice, history: g.history });
     const spec = REGISTRY.writer;
     const pack = own ? await ctx.runQuery(internal.agent.opinion.packFor, { creatorId: creator._id, ownPostId: own.id }) : null;
     const evidence = {
       what: a.mode === "own" ? "their own post" : a.mode === "video" ? "a draft they sent as a file" : "a link they sent",
       theirWords: clip(target.body, 400),
-      card: card ?? (cannotWatch ? { unavailable: cannotWatch } : null),
+      card: card ?? { unavailable: "No playable footage. Never describe frames, cuts or visuals." },
+      publicSnapshot: metadata,
       transcript,
       // Sprint 4e: the labelled numbers and the four-way read, or what the platform hides.
       ownPost: own ? { ...own, hoursOld: Math.round((Date.now() - own.createTime) / 3_600_000), metricsHoursOld: Math.round((Date.now() - own.metricsAsOf) / 3_600_000), numbers: await ctx.runQuery(internal.connections.numbers.forPost, { ownPostId: own.id }) } : null,
@@ -328,14 +394,16 @@ export const run = internalAction({
     }
     let out = r.ok ? parseJson<Out>(r.content) : null;
     // B2: a cause survives only if it cites a pack key or a lookup that actually ran.
-    const citable = [...(pack?.keys ?? []), ...investigation.filter((t) => t.ok).map((t) => t.tool), "card", "transcript", "theirWords", "ownPost", "theirHistory"];
-    const causesOk = (o: Out | null) => a.mode !== "own" || supportedHypotheses(o?.hypotheses, citable).length > 0 || Boolean(o?.question?.trim());
-    if (!out || !Array.isArray(out.citations) || out.citations.length === 0 || !out.message?.trim() || !causesOk(out)) {
+    const citable = [...(pack?.keys ?? []), ...investigation.filter(t => t.ok).map(t => t.tool),
+      ...(card ? ["card"] : []), ...(transcript ? ["transcript"] : []), ...(metadata ? ["publicSnapshot"] : []),
+      ...(own ? ["ownPost"] : []), ...(history.posts.length ? ["theirHistory"] : []), "theirWords"];
+    const causesOk = (o: Out | null) => a.mode !== "own" || supportedHypotheses(o?.hypotheses, citable).length > 0 || (typeof o?.question === "string" && Boolean(o.question.trim()) && typeof o?.message === "string" && o.message.includes("?"));
+    if (!out || !Array.isArray(out.citations) || out.citations.length === 0 || typeof out.message !== "string" || !out.message.trim() || !causesOk(out)) {
       const retry = await ask("opinion_retry", "\n\nYour previous answer had no citation, no message, or no cause backed by evidence. Cite at least one number from the evidence; every cause must list pack keys or lookups that support it, and if none can, ask them the one question instead. Output the JSON only.");
       r = retry.ok ? { ok: true, content: retry.content } : { ok: false, content: "", reason: retry.reason };
       out = r.ok ? parseJson<Out>(r.content) : null;
     }
-    if (!out || !out.citations?.length || !out.message?.trim()) {
+    if (!out || !Array.isArray(out.citations) || !out.citations.length || typeof out.message !== "string" || !out.message.trim() || !causesOk(out)) {
       await reply(!r.ok ? READ_WRITER_DOWN : `${card ? "i watched it" : "i looked at it"} but i can't give you a read i'd stand behind right now. give me an hour and send it again?`);
       return { ok: true, reason: `no grounded opinion: ${r.ok ? `raw=${clip(r.content, 300).replace(/\s+/g, " ")}` : r.reason}` };
     }
@@ -345,11 +413,15 @@ export const run = internalAction({
     // ── the critic ladder: read → rewrite → cautious → floor; never silent (B2) ──
     const dossierVoice = creator.dossier as { voice?: unknown; persona?: unknown } | undefined;
     const causes = a.mode === "own" ? supportedHypotheses(out.hypotheses, citable) : [];
-    const judgedEvidence = causes.length ? { ...evidence, causesWithEvidence: causes } : evidence;
-    const judge = async (text: string) => (tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "over the length cap" } : await critique(ctx, { creatorId: creator._id, kind: a.mode === "own" ? "explain" : "opinion", text, evidence: judgedEvidence, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directives.map((d) => d.verbatim), causesEvidenced: causes.length > 0 }));
+    const judgedEvidence = { ...evidence, toolTrace:investigation, causesWithEvidence:causes };
+    const judge = async (text: string) => (missingEvidence(text, Boolean(card)) ? { pass:false, problems:["unsupported_claim" as const], note:"Footage unavailable. Use only accessible evidence." } : tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "over the length cap" } : await critique(ctx, { creatorId: creator._id, kind: a.mode === "own" ? "explain" : "opinion", text, evidence: judgedEvidence, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directives.map((d) => d.verbatim), causesEvidenced: false }));
     const plain = async (purpose: string, extra: string) => {
       const rw = await ask(purpose, extra);
-      return rw.ok && rw.content.trim() ? rw.content.trim() : null;
+      if (!rw.ok || !rw.content.trim()) return null;
+      const text = rw.content.trim();
+      if (!/^[\[{]/.test(text)) return text;
+      const message = parseJson<{message?:unknown}>(text)?.message;
+      return typeof message === "string" && message.trim() ? message.trim() : null;
     };
     const judged = await judgeLadder({
       first: out.message,
@@ -358,10 +430,12 @@ export const run = internalAction({
       cautious: (v) => plain("opinion_cautious", CAUTIOUS_ASK(v.problems, v.note)),
       floor: ownPostFloor(own ? { views: own.views, multiple: own.multiple, hoursOld: Math.round((Date.now() - own.createTime) / 3_600_000) } : null),
     });
-    const text = judged.text;
+    const text = !card && judged.rung !== "floor"
+      ? (transcript ? "i could read the transcript but couldn’t play the clip. " : "i could check the numbers but couldn’t play the clip. ") + judged.text
+      : judged.text;
     const criticSkipped = judged.criticSkipped;
 
-    const predictionId = (a.mode === "own" && !own) || judged.rung === "floor" ? null : await ctx.runMutation(internal.agent.opinion.writePrediction, { creatorId: creator._id, subject, confidence, opinion: { biggest: out.biggest, second: out.second, fine: out.fine, citations: out.citations, cannotKnow: out.cannotKnow, mode: a.mode, investigation, hypotheses: causes, question: out.question ?? "", rung: judged.rung, watched: card ? Object.fromEntries(Object.entries(card).filter(([k]) => k !== "stats").map(([k, val]) => [k, typeof val === "string" ? val.slice(0, 300) : val])) : null }, produced });
+    const predictionId = !card || (a.mode === "own" && !own) || judged.rung === "floor" ? null : await ctx.runMutation(internal.agent.opinion.writePrediction, { creatorId: creator._id, subject, confidence, opinion: { biggest: out.biggest, second: out.second, fine: out.fine, citations: out.citations, cannotKnow: out.cannotKnow, mode: a.mode, investigation, hypotheses: causes, question: out.question ?? "", rung: judged.rung, watched: card ? Object.fromEntries(Object.entries(card).filter(([k]) => k !== "stats").map(([k, val]) => [k, typeof val === "string" ? val.slice(0, 300) : val])) : null }, produced });
     // The floor has no model in it, so it carries no produced stamp and makes no prediction claim.
     await reply(text, judged.rung === "floor" ? { criticSkipped } : { produced, criticSkipped });
     return { ok: true, reason: `${judged.rung}${judged.problems.length ? ` (${judged.problems.join(",")})` : ""}; ${predictionId ? `prediction ${predictionId}` : "explained"}; causes ${causes.length}` };

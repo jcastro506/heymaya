@@ -10,7 +10,7 @@
 
 import { v } from "convex/values";
 import { normalViews } from "../core/normal";
-import { internalAction, internalQuery, query } from "../_generated/server";
+import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -262,17 +262,20 @@ function cloneKey(c: ExpertCase): string {
 
 /** Eval clones only: the partner tier, comped, so partnership tools are on her belt. Never a real creator. */
 export const makePartner = internalMutation({
-  args: { creatorId: v.id("creators") },
+  args: { creatorId: v.id("creators"), pilot: v.optional(v.boolean()) },
   handler: async (ctx, a): Promise<void> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c?.clerkUserId.startsWith("eval-run:")) throw new Error("only a bench clone can be made partner");
-    await ctx.db.patch(a.creatorId, { plan: { ...c.plan, status: "comped", tier: "partner" } });
+    if (a.pilot && (c.channel.paired || c.phone || process.env.ENVIRONMENT_NAME !== "local" || process.env.EVAL_FAKES !== "1"))
+      throw Error("pilot benchmark requires unpaired development clones");
+    await ctx.db.patch(a.creatorId, { plan: { ...c.plan, status: "comped", tier: "partner" },
+      ...(a.pilot ? { beta: { slot: 0, joinedAt: Date.now(), adultConfirmedAt: Date.now() } } : {}) });
   },
 });
 
 /** Start a run: one fresh clone of the persona, then one scheduled step per case. */
 export const start = internalAction({
-  args: { ids: v.optional(v.array(v.string())), beatMs: v.optional(v.number()) },
+  args: { ids: v.optional(v.array(v.string())), beatMs: v.optional(v.number()), pilot: v.optional(v.boolean()) },
   handler: async (ctx, a): Promise<{ runId: string; cases: number }> => {
     const runId = `expert-${Date.now()}`;
     const cases = a.ids?.length ? EXPERT_CASES.filter((c) => a.ids!.includes(c.id)) : EXPERT_CASES;
@@ -283,7 +286,7 @@ export const start = internalAction({
       const source = await ctx.runQuery(internal.eval.expertBench.personaSource, { clerkUserId: persona });
       if (!source) throw new Error(`scenario persona ${persona} is missing`);
       creators[key] = await ctx.runMutation(internal.eval.scenarios.cloneForRun, { sourceId: source, runId: partner ? `${runId}:partner` : runId });
-      if (partner) await ctx.runMutation(internal.eval.expertBench.makePartner, { creatorId: creators[key] });
+      if (partner || a.pilot) await ctx.runMutation(internal.eval.expertBench.makePartner, { creatorId: creators[key], pilot:a.pilot });
     }
     await ctx.scheduler.runAfter(0, internal.eval.expertBench.step, { runId, creators, ids: cases.map((c) => c.id), index: 0, beatMs: a.beatMs });
     return { runId, cases: cases.length };
@@ -332,7 +335,7 @@ export const traceFor = internalQuery({
 });
 
 /** The scorecard for a run (the latest by default): per case and per situation. */
-export const scorecard = query({
+export const scorecard = internalQuery({
   args: { runId: v.optional(v.string()) },
   handler: async (ctx, a) => {
     const rows = (await ctx.db.query("evalRuns").withIndex("by_suite_at", (q) => q.eq("suite", "expert")).order("desc").take(400)) as Doc<"evalRuns">[];

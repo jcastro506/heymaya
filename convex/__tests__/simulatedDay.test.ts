@@ -12,6 +12,17 @@ import { modules } from "../../tests/_modules";
 import { seedCreator } from "../../tests/lib/creatorRow";
 import type { Id } from "../_generated/dataModel";
 
+// The spec post id must match the actual fixture so a transcript for a different post
+// cannot accidentally stand in for footage. Keep media on this test runner.
+vi.mock("../integrations/gemini/client", async orig => ({
+  ...(await orig<typeof import("../integrations/gemini/client")>()),
+  fetchMedia: async () => ({ ok:true, bytes:new ArrayBuffer(4), mimeType:"video/mp4" }),
+  watchMedia: async () => ({
+    ok:true, text: JSON.stringify({firstSecond:"Laces pulled tight",firstThree:"The first stride on the trail"}),
+    usage:{promptTokens:10,outputTokens:10,costUsd:0},
+  }),
+}));
+
 beforeAll(() => {
   process.env.MODEL_FAKE = "1";
   process.env.SCRAPE_FIXTURES = "spec";
@@ -85,13 +96,13 @@ describe("a simulated day", () => {
 
   it("a link from them → the opinion skill → a prediction on the record and a reply, no proactive row", async () => {
     const { t, creatorId } = await scenario();
-    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "telegram", body: "what do you think https://www.tiktok.com/@runwithcarly/video/7395965676629888274" });
+    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "telegram", body: "what do you think https://www.tiktok.com/@runwithcarly/video/7517114944362499342" });
     const c = await t.action(internal.agent.converse.run, { creatorId, messageId });
     expect(c.ok, c.reason ?? "").toBe(true);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const preds = await t.run((ctx) => ctx.db.query("predictions").collect());
     expect(preds).toHaveLength(1);
-    expect(preds[0].subject.url).toContain("7395965676629888274");
+    expect(preds[0].subject.url).toContain("7517114944362499342");
     expect(preds[0].confidence).toBe("solid");
     expect(preds[0].expectedMultiple).toBeGreaterThan(0);
     const out = (await t.run((ctx) => ctx.db.query("messages").collect())).filter((m) => m.direction === "out");

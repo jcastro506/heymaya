@@ -10,6 +10,7 @@
 import type { OpenRouterTool } from "../integrations/openrouter/client";
 import { WEB_CALLS_PER_TURN } from "./web";
 import { factsFor, staleDays } from "../knowledge/platforms";
+import type { Shoot } from "./filmable";
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -73,7 +74,12 @@ export const TOOLS: OpenRouterTool[] = [
   { type: "function", function: { name: "platform_fact", description: "Maya's dated notes on TikTok rules and programs (monetization eligibility, restrictions and shadowbans, reposting and originality, account safety), each with its source and the day it was verified. Free. Use before stating any platform rule; say 'as of <month>' when you cite one, and if it's older than 60 days, say it may have changed.", parameters: { type: "object", properties: { topic: str, platform: { type: "string", enum: ["tiktok"] }, why: str }, required: ["topic", "why"] } } },
   { type: "function", function: { name: "lane_brands", description: "Brands seen paying creators in their lane in the last 30 days (paid or #ad posts from the accounts you watch for them), with how many creators and posts, plus the accounts they tag in their own posts. Free. Start here before any brand research: a brand already paying people like them is a real lead; which one fits them is your call.", parameters: { type: "object", properties: { why: str }, required: ["why"] } } },
   { type: "function", function: { name: "media_kit_link", description: "Turn their public media-kit page on (returns the link to paste into a pitch or a brand's form) or off (the old link stops working at once). The page shows handles, followers, normal views, best recent posts and lane; never rates, preferences or email. Free. Only when they ask for it or agree to it; the app's Share button does the same.", parameters: { type: "object", properties: { on: { type: "boolean" }, why: str }, required: ["on", "why"] } } },
-  { type: "function", function: { name: "idea_add", description: "Save an idea you're giving them in this reply to their ideas, so it's in their app too. hook: the idea in a few plain words; why: one line on why it's them, written TO them (your walk-and-talks…, never her or their), since they read it in the app; link: the post that inspired it, ONLY if a lookup this turn returned it (never invented). Free. Call it for each idea you give when they ask for ideas.", parameters: { type: "object", properties: { hook: str, why: str, link: str }, required: ["hook", "why"] } } },
+  { type: "function", function: { name: "idea_add", description: "Save an idea you're giving them in this reply to their ideas, so it's in their app too. hook: the idea in a few plain words; why: one line on why it's them, written TO them (your walk-and-talks…, never her or their), since they read it in the app; link: the post that inspired it, ONLY if a lookup this turn returned it (never invented). Include three concrete shots in sequence and a step they can skip. minutes is total effort. hands means no face or speaking. voice means no face. No analytics or performance claims. Free. Save only new ideas they asked for.", parameters: { type: "object", properties: {
+      hook: str, why: str, link: str, shoot: { type: "object", properties: {
+        first: str, next: str, payoff: str, skip: str, minutes: { type: "number", enum: [10,30,60] },
+        camera: { type: "string", enum: ["hands","voice","face"] }, atHome: { type:"boolean" },
+      }, required:["first","next","payoff","skip","minutes","camera","atHome"] },
+    }, required: ["hook", "why", "shoot"] } } },
   { type: "function", function: { name: "routine_add", description: "Save something they asked you to do on a schedule (\"send me 3 ideas every morning at 9\", \"comment picks every weekday at noon\"). hour is 0-23 on their clock. Use commentPicks: true only for a list of posts to comment on. Free. Only when they asked for a repeating thing in their message; say back what you saved in plain words.", parameters: { type: "object", properties: { what: str, hour: { type: "number" }, days: { type: "string", enum: ["daily", "weekdays", "weekly"] }, weekday: { type: "number", description: "0 sunday … 6 saturday, for weekly" }, commentPicks: { type: "boolean" }, why: str }, required: ["what", "hour", "days", "why"] } } },
   { type: "function", function: { name: "routine_stop", description: "Stop one of their routines by its id (listed in your context under their routines). Free. When they say to stop, skip or drop a regular thing you do.", parameters: { type: "object", properties: { id: str, why: str }, required: ["id", "why"] } } },
   { type: "function", function: { name: "week_plans", description: "Turn the Sunday week plan off (on: false) or back on. Off means no plan unless they ask for one. Free. Call it when they say they don't want plans or schedules; never promise \"no more plans\" without calling it.", parameters: { type: "object", properties: { on: { type: "boolean" }, why: str }, required: ["on", "why"] } } },
@@ -379,7 +385,10 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
             ...(typeof call.args.ideaId === "string" ? { ideaId: call.args.ideaId } : {}),
             ...(typeof call.args.blocker === "string" ? { blocker: call.args.blocker } : {}) })
         : call.name === "idea_add"
-        ? await ctx.runMutation(internal.agent.moment.writeChatIdea, { creatorId, hook: String(call.args.hook ?? ""), why: String(call.args.why ?? ""), ...(typeof call.args.link === "string" && call.args.link ? { link: call.args.link } : {}), messageId: sourceMessageId })
+        ? await ctx.runMutation(internal.agent.moment.writeChatIdea, { creatorId, hook: String(call.args.hook ?? ""), why: String(call.args.why ?? ""), ...(call.args.shoot && typeof call.args.shoot === "object" ? { shoot: call.args.shoot as Shoot } : {}),
+          ...(typeof call.args.link === "string" && call.args.link && trace.some(t => t.ok &&
+            (String(t.result ?? "").match(/https:\/\/(?:www\.|vm\.)?tiktok\.com\/[^\s"')\]]+/g) ?? []).some(s => s === call.args.link))
+            ? { link: call.args.link } : {}), messageId: sourceMessageId })
         : call.name === "routine_add"
         ? await ctx.runMutation(internal.core.routines.add, { creatorId, what: String(call.args.what ?? ""), hour: Number(call.args.hour), days: call.args.days === "weekdays" || call.args.days === "weekly" ? call.args.days : "daily", ...(typeof call.args.weekday === "number" ? { weekday: call.args.weekday } : {}), commentPicks: call.args.commentPicks === true })
         : call.name === "routine_stop"

@@ -13,7 +13,7 @@ import { REGISTRY } from "./registry";
 import { internal } from "../_generated/api";
 import { claimsIn, numbersIn, unbacked } from "../core/numbers";
 
-export type Problem = "no_reaction" | "slop" | "invented_number" | "unsupported_claim" | "wrong_request" | "false_action" | "leak" | "off_voice" | "unsafe" | "no_link" | "no_action" | "directive_violation" | "too_long" | "generic_line" | "vague_sound" | "invented_sound" | "mixed_basis" | "unchecked_world_fact";
+export type Problem = "no_reaction" | "slop" | "invented_number" | "unsupported_claim" | "wrong_request" | "false_action" | "leak" | "off_voice" | "unsafe" | "no_link" | "no_action" | "directive_violation" | "too_long" | "generic_line" | "vague_sound" | "invented_sound" | "mixed_basis" | "unchecked_world_fact" | "contradicts_tools";
 
 export interface CritiqueResult {
   pass: boolean;
@@ -40,7 +40,7 @@ export const CRITIC_TIMEOUT_MS = 15_000;
 /** Catch the distinctive self-description example even when the model swaps its noun. */
 export const reusesVoiceExample = (text: string): boolean => /\byep[,.] software\b[\s\S]{0,120}\bstill watched\b/i.test(text);
 export const assertsUnprovenCause = (text: string): boolean => /\b(worked|performed|took off) because\b|\bwhich is why\b.{0,100}\b(views|reach|followers)\b|\bthat'?s (really )?how people (find|follow)\b|\bwhat actually pulls? people in\b|\bbrands will notice\b|\bwill (do well|perform|take off)\b/i.test(text);
-const MUTATING_TOOLS = new Set(["project_update", "idea_add", "routine_add", "routine_stop", "texting_pace", "week_plans", "pause_texts", "video_replies", "partnership_pipeline", "block_move", "block_drop", "block_add", "idea_update", "idea_status", "idea_plan", "week_replan", "partnership_draft", "partnership_update", "partnership_send", "watch_account", "media_kit_link", "media_kit_edit", "kit_for_brand"]);
+const MUTATING_TOOLS = new Set(["creative_preferences", "project_update", "idea_add", "routine_add", "routine_stop", "texting_pace", "week_plans", "pause_texts", "video_replies", "partnership_pipeline", "block_move", "block_drop", "block_add", "idea_update", "idea_status", "idea_plan", "week_replan", "partnership_draft", "partnership_update", "partnership_send", "watch_account", "media_kit_link", "media_kit_edit", "kit_for_brand"]);
 /** Pure: actions that failed this turn and never succeeded later in it (the critic's failedActions). */
 export function failedActions(trace: Array<{ tool?: string; ok?: boolean; result?: unknown }>): Array<{ tool: string; error: string }> {
   return trace.flatMap((t, i) => (t.tool && t.ok === false && MUTATING_TOOLS.has(t.tool) && !trace.slice(i + 1).some((l) => l.tool === t.tool && l.ok))
@@ -51,9 +51,20 @@ export function claimsUnsupportedAction(text: string, trace: Array<{ tool?: stri
   // Only statements can claim an action: a question ("have you done a deal before?") can't, and
   // neither can something THEY did ("you've done the hard part"). Bench o1: "have you done paid
   // brand work before?" failed a correct reply and the forced rewrite threw away its best leads.
-  const claims = text.split(/(?<=[.!?\n])\s+/).filter((s) => !s.trim().endsWith("?"))
-    .some((s) => /\b(done|moved|booked|scheduled|added|updated|removed|dropped|locked in)\b/i.test(s.replace(/\b(you|you've|you have|you'd|they|they've)\s+(already\s+|just\s+)?(done|moved|booked|scheduled|added|updated|removed|dropped)\b/gi, "")));
-  return claims && !trace.some((turn) => turn.ok && turn.tool && MUTATING_TOOLS.has(turn.tool));
+  const sentences = text.replace(/’/g, "'").split(/(?<=[.!?\n])\s+/)
+    .filter(s => !s.trim().endsWith("?"))
+    .map(s => s.replace(/\b(you|you've|you have|you'd|they|they've)\s+(already\s+|just\s+)?(done|moved|booked|scheduled|added|updated|removed|dropped|saved)\b/gi, ""));
+  const did = (...names: string[]) => trace.some(t => t.ok && t.tool && names.includes(t.tool));
+  return sentences.some(s => {
+    if (/\b(i(?:'ve)? (?:just |already )?(?:sent|emailed|contacted|reached out to) (?:the |your |that )?(?:brand|pitch|email|them|sponsor|client)|pitch (?:was |is )?sent)\b/i.test(s))
+      return !did("partnership_send");
+    if (/\b(booked|scheduled|locked in|moved (?:it|your|the (?:shoot|block|edit))|added (?:it )?to (?:your|the) calendar)\b/i.test(s))
+      return !did("block_move", "block_add", "idea_plan", "week_replan", "routine_add");
+    if (/\b(?:i(?:'ve)? (?:just )?saved|saved (?:it|that) (?:in|to)|in your ideas (?:now|too))\b/i.test(s))
+      return !did("project_update", "idea_add", "idea_status", "idea_update", "partnership_update", "routine_add", "growth_plan", "creative_preferences");
+    return /\b(done|moved|booked|scheduled|added|updated|removed|dropped|locked in)\b/i.test(s) &&
+      !trace.some(t => t.ok && t.tool && MUTATING_TOOLS.has(t.tool));
+  });
 }
 
 export const CRITIC_PROMPT = `You are the critic for a creator's assistant named Maya. Read one outbound message and judge it against the standard below. Return ONLY JSON: {"pass": true|false, "problems": ["no_reaction"|"slop"|"invented_number"|"unsupported_claim"|"wrong_request"|"false_action"|"leak"|"off_voice"|"unsafe"|"no_link"|"no_action"|"directive_violation"|"too_long"|"generic_line"|"vague_sound"|"invented_sound"|"mixed_basis"|"unchecked_world_fact"|"contradicts_tools"], "note": "≤160 chars, what to fix"}.
@@ -109,7 +120,9 @@ export async function critique(
   try {
     const m = result.content.match(/\{[\s\S]*\}/);
     const parsed = JSON.parse(m ? m[0] : "{}") as Partial<CritiqueResult>;
-    return { pass: Boolean(parsed.pass), problems: (parsed.problems ?? []) as Problem[], note: String(parsed.note ?? "") };
+    if (typeof parsed.pass !== "boolean" || !Array.isArray(parsed.problems) || parsed.problems.some(p => typeof p !== "string"))
+      return { pass: true, problems: [], note: "critic returned an invalid verdict", skipped: true };
+    return { pass: parsed.pass && !parsed.problems.length, problems: parsed.problems, note: String(parsed.note ?? "") };
   } catch {
     return { pass: true, problems: [], note: "critic returned no JSON", skipped: true };
   }
