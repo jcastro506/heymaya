@@ -22,13 +22,14 @@ enum Actions {
   }
 
   /// Ask Maya (§7.4): she'll know what they tapped for ten minutes; Messages opens with a draft.
-  static func askMaya(kind: String, id: String) async {
+  @discardableResult
+  static func askMaya(kind: String, id: String) async -> Bool {
     Haptics.tap()
-    guard !Fixtures.enabled else { return }
+    guard !Fixtures.enabled else { return false }
     struct R: Decodable { let ok: Bool; let url: String? }
     guard let r: R = try? await convex.mutation("share:askMaya", with: ["kind": kind, "id": id]), r.ok,
-          let s = r.url, let url = URL(string: s) else { return }
-    await UIApplication.shared.open(url)
+          let s = r.url, let url = URL(string: s) else { return false }
+    return await UIApplication.shared.open(url)
   }
 
   /// B6: "I submitted it" on an application (the same record as telling her in Messages).

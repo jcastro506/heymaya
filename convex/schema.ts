@@ -550,6 +550,7 @@ export default defineSchema({
   })
     .index("by_creator", ["creatorId", "createdAt"])
     .index("by_creator_status", ["creatorId", "status"])
+    .index("by_project", ["creatorId", "status", "project.changedAt"])
     // S0 #5: the nightly ignore-expiry reads stale sent ideas by range, not by scanning every idea ever written.
     .index("by_status_created", ["status", "createdAt"]),
 

@@ -4,6 +4,7 @@
  * across two consecutive turns.
  */
 
+import { currentProjects, workSection } from "../core/projects";
 import { platformOn } from "../config/platforms";
 import { describe as describeRoutine } from "../core/routines";
 import { CACHE_BREAK } from "../integrations/openrouter/client";
@@ -78,8 +79,9 @@ export const gather = internalQuery({
     // Re-engagement: they're back after a gap, so this turn opens with a welcome and what changed. It carries
     // the same ideas the note below would, so it replaces it (two instructions to mention them would fight).
     const welcome = await welcomeBackFor(ctx, creator, target);
-    const newIdeas = welcome ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
-    const history = [historySection(h), growth, callbacks, personalHistory, partnershipHistory, appActions, welcome, newIdeas].filter(Boolean).join("\n\n");
+    const work = workSection(await currentProjects(ctx, creator._id));
+    const newIdeas = welcome || work ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
+    const history = [historySection(h), growth, callbacks, personalHistory, partnershipHistory, appActions, work, work ? "" : welcome, newIdeas].filter(Boolean).join("\n\n");
     // Answering them while her first read still runs: every reply path (chat, opinions, moments, profiles,
     // care) builds from here, so all of them know, not only the main chat (2026-10-01). Proactive paths
     // and the read itself pass no message and never see it.
@@ -88,7 +90,7 @@ export const gather = internalQuery({
     // worth asking only where she's answering them (onboarding/knowThem).
     const knowThem = knowThemSection(await knownAbout(ctx, creator._id), Date.now(), Boolean(args.messageId));
     // First week: one thing they haven't found yet, offered to a reply that has room for it (onboarding/lessons).
-    const lesson = args.messageId && !welcome ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
+    const lesson = args.messageId && !welcome && !work ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
     const historyNow = [history, knowThem, reading ? stillReadingSection(reading) : "", lessonSection(lesson)].filter(Boolean).join("\n\n");
     return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
   },
@@ -177,7 +179,7 @@ You work with TikTok only. Never suggest Instagram, Reels, cross-posting or repo
 export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"directives">[]; skill: string; personal?: string; voice?: string; history?: string }): string {
   const c = input.creator;
   const notes = (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint > Date.now()));
-  const dossier = c.dossier ? JSON.stringify(c.dossier) : `{"mode":"newCreator","note":"no dossier yet — the catalogue read has not finished"}`;
+  const dossier = c.dossier ? JSON.stringify(c.dossier) : !c.handles.tiktok ? "No account connected. Work with their words and footage. Never claim to be watching their posts or assume they have an audience." : `{"mode":"newCreator","note":"no dossier yet — the catalogue read has not finished"}`;
   // Stable for this person first, then what changes every turn (2026-10-01, prompt caching): the first
   // part is cached across turns and across every path (reply, scout, opinion), so it must not move.
   // The task (skill), their recent history and right-now facts (time, free windows, plan rows) go last.
@@ -191,6 +193,9 @@ export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"
     planSection(c),
     textingSection(c),
     `# Current messaging settings (authoritative)\nQuiet hours: ${c.quietHours.start}–${c.quietHours.end} on their clock (${c.timezone}). If an older remembered rule differs, this current setting wins. Never infer or round these hours.`,
+    ...(c.creativePrefs ? ["# Their own filming limits. Prefer these over inferred habits unless they explicitly change them. " +
+      ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover, no face required.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] +
+      " Usually " + c.creativePrefs.minutes + " minutes to make it. One phone, no extra gear assumed."] : []),
     tasteSection(c),
     ...(input.voice ? [input.voice] : []),
     `# House rules, verbatim (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,

@@ -6,6 +6,8 @@ import Foundation
 
 struct Today: Decodable, Equatable {
   let statusLine: String
+  var starter: Bool? = nil
+  var linked: Bool? = nil
   let paired: Bool
   let dossier: Bool
   let sentToday: [SentMessage]
@@ -58,6 +60,9 @@ struct Idea: Decodable, Equatable, Identifiable {
   let sentAt: Double?
   let postedAt: Double?
   var evidenceCovers: [String?]? = nil
+  var project: ProjectState? = nil
+  var effort: ShootEffort? = nil
+  var shotList: String? = nil
 
   var hook: String? { version?.hook }
   /// The stored cover for the idea's first proof post, when the server kept one.
@@ -108,6 +113,8 @@ struct IdeaFeatures: Decodable, Equatable {
 }
 
 struct IdeaVersion: Decodable, Equatable {
+  var from: String? = nil
+  var why: String? = nil
   let hook: String?
   let onScreenText: String?
   let lengthSec: Double?

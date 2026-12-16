@@ -296,7 +296,7 @@ export const reading = query({
     if (!identity) return null;
     const c = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
     if (!c) return null;
-    if (!c.handles.tiktok || (c.starterIdea && !c.dossier)) return null;
+    if (!c.handles.tiktok) return null;
     return await readingOf(ctx, c);
   },
 });
@@ -308,7 +308,11 @@ export const retryReading = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { ok: false, error: "sign in first" };
     const c = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", identity.subject)).first()) as Doc<"creators"> | null;
-    if (!c || c.plan.status === "deleting") return { ok: false, error: "account unavailable" };
+    if (!c || !["trialing", "active", "comped"].includes(c.plan.status)) return { ok: false, error: "account unavailable" };
+    const recent = await ctx.db.query("jobs").withIndex("by_creator_and_createdAt", q =>
+      q.eq("creatorId", c._id).gt("createdAt", Date.now() - 3_600_000)).order("desc").take(100);
+    if (recent.filter(j => j.kind === "ingest_catalogue").length >= 3)
+      return { ok: false, error: "Several attempts already. Please try again in an hour." };
     if (!c.handles.tiktok && !c.handles.instagram) return { ok: false, error: "connect an account first" };
     await ctx.runMutation(internal.core.jobs.enqueue, {
       kind: "ingest_catalogue",

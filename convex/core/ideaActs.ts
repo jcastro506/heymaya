@@ -52,15 +52,18 @@ export async function applyIdeaAct(
     return { ok: true, hook, changed: true };
   }
   if (act === "pass") {
+    if (idea.status === "posted") return { ok: false, reason: "already posted" };
     if (idea.status === "passed") return { ok: true, hook, changed: false };
     await ctx.db.patch(ideaId, { status: "passed" });
-    await ctx.scheduler.runAfter(0, internal.taste.events.record, { creatorId, kind: "notme", ideaId });
+    await retireMootFor(ctx, creatorId, ideaId);
+    // Keep the taste event in this transaction. A delayed write could otherwise undo a restore.
+    await ctx.runMutation(internal.taste.events.record, { creatorId, kind: "notme", ideaId });
     await aware("idea.pass", "passed on");
     return { ok: true, hook, changed: true };
   }
   if (act === "restore") {
     if (idea.status !== "passed" && idea.status !== "expired") return { ok: true, hook, changed: false };
-    await ctx.db.patch(ideaId, { status: "sent" });
+    await ctx.db.patch(ideaId, { status: "sent", project: undefined });
     await aware("idea.restore", "brought back");
     return { ok: true, hook, changed: true };
   }

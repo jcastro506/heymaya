@@ -138,11 +138,16 @@ export const askMaya = mutation({
   handler: async (ctx, a): Promise<{ ok: boolean; url?: string | null; draft?: string }> => {
     const c = await creatorForIdentity(ctx);
     if (!c) return { ok: false };
-    let label = "";
+    let label = "", next = "";
     if (a.kind === "idea") {
       const id = ctx.db.normalizeId("ideas", a.id);
       const i = id ? ((await ctx.db.get(id)) as Doc<"ideas"> | null) : null;
       if (!i || i.creatorId !== c._id) return { ok: false };
+      if (i.project && ["hearted", "sent"].includes(i.status)) {
+        const stuck = i.project.blocker;
+        next = stuck ? "I’m stuck on " + ({ clips: "choosing clips", camera: "how to film it", confidence: "feeling ready to post", opening: "the opening", caption: "the caption", time: "finding time" } as Record<string,string>)[stuck] + ". What’s one thing I could try?"
+          : i.project.stage === "planned" ? "What should I film first?" : i.project.stage === "ready" ? "Can you check my final cut?" : "Can you help me edit the clips I have?";
+      }
       label = `the "${clip((i.version as { hook?: string } | undefined)?.hook ?? i.messageText, 60)}" idea`;
     } else {
       const id = ctx.db.normalizeId("ownPosts", a.id);
@@ -151,7 +156,7 @@ export const askMaya = mutation({
       label = `your ${p.platform === "instagram" ? "reel" : "tiktok"} "${p.caption.split("\n")[0].slice(0, 50)}"`;
     }
     await recordAction(ctx, { creatorId: c._id, kind: "ask", objectId: `${a.kind}:${a.id}`, summary: `tapped Ask Maya on ${label}; if their next message says "this" or "it", they mean that` });
-    const draft = `about ${label.replace(/^your /, "my ")}: `;
+    const draft = `about ${label.replace(/^your /, "my ")}: ${next}`;
     const { line, stale } = herLine(c.channel.line, configuredLines());
     if (stale && line) await ctx.db.patch(c._id, { channel: { ...c.channel, line }, updatedAt: Date.now() });
     const url = conversationLink(c.channel.kind === "imessage" ? "imessage" : "telegram", draft, { lineNumber: line ?? undefined, botUsername: process.env.TELEGRAM_BOT_USERNAME });

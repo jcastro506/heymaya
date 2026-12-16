@@ -111,6 +111,7 @@ import type * as core_pairing from "../core/pairing.js";
 import type * as core_paused from "../core/paused.js";
 import type * as core_phoneRail from "../core/phoneRail.js";
 import type * as core_plainLanguage from "../core/plainLanguage.js";
+import type * as core_projects from "../core/projects.js";
 import type * as core_quality from "../core/quality.js";
 import type * as core_reachOut from "../core/reachOut.js";
 import type * as core_reconcile from "../core/reconcile.js";
@@ -385,6 +386,7 @@ declare const fullApi: ApiFromModules<{
   "core/paused": typeof core_paused;
   "core/phoneRail": typeof core_phoneRail;
   "core/plainLanguage": typeof core_plainLanguage;
+  "core/projects": typeof core_projects;
   "core/quality": typeof core_quality;
   "core/reachOut": typeof core_reachOut;
   "core/reconcile": typeof core_reconcile;

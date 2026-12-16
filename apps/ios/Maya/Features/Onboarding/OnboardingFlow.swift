@@ -71,28 +71,31 @@ private struct StepFrame<Content: View, Footer: View>: View {
   let kicker: String
   let title: String
   let subtitle: String
+  var showSteps = true
   @ViewBuilder var content: Content
   @ViewBuilder var footer: Footer
 
   var body: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        if model.canGoBack {
-          Button { Haptics.tap(); model.back() } label: {
-            Image(systemName: "chevron.left").font(.headline).foregroundStyle(Palette.ink).frame(width: 32, height: 32)
+      if showSteps {
+        HStack(spacing: 10) {
+          if model.canGoBack {
+            Button { Haptics.tap(); model.back() } label: {
+              Image(systemName: "chevron.left").font(.headline).foregroundStyle(Palette.ink).frame(width: 32, height: 32)
+            }
+            .accessibilityLabel("Back")
           }
-          .accessibilityLabel("Back")
-        }
-        HStack(spacing: 6) {
-          ForEach(1...model.totalSteps, id: \.self) { i in
-            Capsule().fill(i <= model.stepNumber ? Palette.purple : Palette.line).frame(height: 4)
+          HStack(spacing: 6) {
+            ForEach(1...model.totalSteps, id: \.self) { i in
+              Capsule().fill(i <= model.stepNumber ? Palette.purple : Palette.line).frame(height: 4)
+            }
           }
         }
+        .frame(minHeight: 32)
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .accessibilityLabel("Step \(model.stepNumber) of \(model.totalSteps)")
       }
-      .frame(minHeight: 32)
-      .padding(.horizontal, 24)
-      .padding(.top, 12)
-      .accessibilityLabel("Step \(model.stepNumber) of \(model.totalSteps)")
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
@@ -227,8 +230,9 @@ private struct InviteStep: View {
   }
 }
 
-private struct StarterStep: View {
+struct StarterStep: View {
   let model: OnboardingModel
+  var fromToday = false
   var back: () -> Void
   @State private var format = "change"
   @State private var subject = ""
@@ -246,7 +250,7 @@ private struct StarterStep: View {
 
   var body: some View {
     StepFrame(step: .connect, kicker: "A first shoot", title: "Make one small video.",
-      subtitle: "Pick something already in front of you. You’ll get a three-shot plan you can try in ten minutes.") {
+      subtitle: "Pick something already in front of you. You’ll get a three-shot plan you can try in ten minutes.", showSteps: !fromToday) {
       Picker("What to film", selection: $format) {
         Text("A change").tag("change")
         Text("A routine").tag("routine")
@@ -282,6 +286,7 @@ private struct StarterStep: View {
           busy = true
           problem = await model.firstShoot(subject: subject, format: format, camera: camera, minutes: minutes)
           busy = false
+          if fromToday && problem == nil { back() }
         }
       }
       Button("Go back", action: back).disabled(busy)

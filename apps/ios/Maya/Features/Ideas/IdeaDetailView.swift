@@ -8,6 +8,7 @@ struct IdeaDetailView: View {
   @State private var outcome: Outcome?
   @State private var saved: Bool
   @State private var showMessage = false
+  @State private var problem: String?
 
   enum Outcome { case posted, passed, restored }
 
@@ -19,11 +20,37 @@ struct IdeaDetailView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 26) {
-        hero
-        VStack(alignment: .leading, spacing: 26) {
-          if let text = idea.version?.onScreenText, !text.isEmpty { onScreen(text) }
-          whyYou
-          herMessage
+        if !idea.evidenceLinks.isEmpty { hero }
+        VStack(alignment: .leading, spacing: 22) {
+          if idea.evidenceLinks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+              Label(idea.version?.from == "starter" ? "Your first shoot" : "Your video", systemImage: "video")
+                .font(MayaFont.headline).foregroundStyle(Palette.purple)
+              Text(idea.hook ?? idea.messageText).font(MayaFont.title).foregroundStyle(Palette.ink)
+              if let effort = idea.effort { Text(effort.summary).font(MayaFont.callout).foregroundStyle(Palette.muted) }
+            }.padding(.top, 12)
+          }
+          if idea.isOpen && outcome == nil { ProjectControls(idea: idea) }
+          if let list = idea.shotList, !list.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+              SectionHeader(text: "Shot list")
+              ForEach(Array(list.split(separator: "\n").enumerated()), id: \.offset) { index, shot in
+                let tip = idea.version?.from == "starter" && index == 3
+                HStack(alignment: .top, spacing: 12) {
+                  if tip { Image(systemName: "lightbulb").foregroundStyle(Palette.purple).frame(width: 28) }
+                  else {
+                    Text(String(index + 1)).font(MayaFont.headline).foregroundStyle(Palette.purple)
+                      .frame(width: 28, height: 28).background(Palette.wash, in: Circle())
+                  }
+                  Text(String(shot)).font(tip ? MayaFont.callout : MayaFont.body)
+                    .foregroundStyle(tip ? Palette.muted : Palette.ink).fixedSize(horizontal: false, vertical: true)
+                }
+              }
+            }
+          }
+          if let text = idea.version?.onScreenText, !text.isEmpty, text != idea.hook { onScreen(text) }
+          if idea.version?.from != "creator" { whyYou }
+          if !idea.messageText.isEmpty && idea.version?.from != "starter" { herMessage }
           if idea.evidenceLinks.count > 1 { moreProof }
         }
         .padding(.horizontal, 20)
@@ -31,10 +58,12 @@ struct IdeaDetailView: View {
       .padding(.bottom, 120)
     }
     .background(Palette.ground.ignoresSafeArea())
-    .ignoresSafeArea(edges: .top)
+    .ignoresSafeArea(edges: idea.evidenceLinks.isEmpty ? [] : .top)
     .toolbar(.hidden, for: .tabBar)
     .navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom) { actionBar }
+    .onChange(of: idea.saved) { _, value in saved = value }
+    .alert("Couldn’t finish that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) { Button("OK") { problem = nil } } message: { Text(problem ?? "") }
     .task { if idea.unseen == true { await Actions.markIdeasSeen([idea.id]) } }
     .sensoryFeedback(.success, trigger: outcome)
     .sensoryFeedback(.impact(weight: .light), trigger: saved)
@@ -122,7 +151,7 @@ struct IdeaDetailView: View {
       SectionHeader(text: "Why it's for you")
       HStack(alignment: .top, spacing: 12) {
         FlowerMark(size: 26)
-        Text(idea.fitWhy).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+        Text(idea.version?.why ?? idea.fitWhy).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
       }
       .padding(16)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -138,7 +167,7 @@ struct IdeaDetailView: View {
         withAnimation(.spring(duration: 0.3)) { showMessage.toggle() }
       } label: {
         HStack {
-          SectionHeader(text: "What she texted you")
+          SectionHeader(text: "Maya’s notes")
           Spacer()
           Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(Palette.muted)
             .rotationEffect(.degrees(showMessage ? 180 : 0))
@@ -172,7 +201,7 @@ struct IdeaDetailView: View {
   private var actionBar: some View {
     HStack(spacing: 10) {
       if let outcome {
-        Label(outcome == .posted ? "Nice. She'll read how it does." : outcome == .restored ? "It's back in your ideas." : "Passed. She'll weigh that next time.", systemImage: "checkmark.circle.fill")
+        Label(outcome == .posted ? "Marked as posted." : outcome == .restored ? "It's back in your ideas." : "Passed. She'll weigh that next time.", systemImage: "checkmark.circle.fill")
           .font(MayaFont.headline).foregroundStyle(Palette.ok)
           .frame(maxWidth: .infinity, minHeight: 52)
           .transition(.opacity)
@@ -182,7 +211,7 @@ struct IdeaDetailView: View {
           .frame(maxWidth: .infinity, minHeight: 52)
       } else if idea.status == "passed" || idea.status == "expired" {
         Button {
-          Task { if await Actions.restoreIdea(ideaId: idea.id) { withAnimation { outcome = .restored } } }
+          Task { if await Actions.restoreIdea(ideaId: idea.id) { withAnimation { outcome = .restored } } else { problem = "Couldn’t restore this idea. Please try again." } }
         } label: {
           Label("Bring it back", systemImage: "arrow.uturn.backward")
             .font(MayaFont.headline)
@@ -193,19 +222,19 @@ struct IdeaDetailView: View {
       } else {
         if idea.status == "sent" || idea.status == "hearted" {
           BarIcon(icon: "xmark", label: "Not for me") {
-            Task { if await Actions.passIdea(ideaId: idea.id) { withAnimation { outcome = .passed } } }
+            Task { if await Actions.passIdea(ideaId: idea.id) { withAnimation { outcome = .passed } } else { problem = "Couldn’t pass on this idea. Please try again." } }
           }
         }
         BarIcon(icon: "bubble.left.and.text.bubble.right", label: "Ask Maya", tint: Palette.purple) {
-          Task { await Actions.askMaya(kind: "idea", id: idea.id) }
+          Task { if !(await Actions.askMaya(kind: "idea", id: idea.id)) { problem = "Open Messages and text Maya directly." } }
         }
         BarIcon(icon: saved ? "bookmark.fill" : "bookmark", label: saved ? "Saved" : "Save", tint: Palette.coral) {
           let next = !saved
           saved = next
-          Task { if !(await Actions.saveIdea(ideaId: idea.id, saved: next)) { saved = !next } }
+          Task { if !(await Actions.saveIdea(ideaId: idea.id, saved: next)) { saved = !next; problem = "Couldn’t change this bookmark. Please try again." } }
         }
         Button {
-          Task { if await Actions.markPosted(ideaId: idea.id) { withAnimation { outcome = .posted } } }
+          Task { if await Actions.markPosted(ideaId: idea.id) { withAnimation { outcome = .posted } } else { problem = "Couldn’t mark it posted. Please try again." } }
         } label: {
           Label("I posted it", systemImage: "checkmark")
             .font(MayaFont.headline)

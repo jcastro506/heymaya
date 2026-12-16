@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { api, internal } from "../_generated/api";
 
 const REGISTRY: Array<{ control: string; web: string; chat: string }> = [
+  { control: "track a video", web: "ui.project", chat: "internal.agent.ideaTools.project" },
   { control: "quiet hours", web: "ui.updateSettings", chat: "internal.agent.manage.setQuietHours" },
   { control: "tone", web: "ui.updateSettings", chat: "internal.agent.manage.setTone" },
   { control: "niche / what I make", web: "ui.updateSettings", chat: "internal.agent.manage.setNiche" },

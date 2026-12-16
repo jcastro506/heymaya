@@ -14,6 +14,10 @@ struct TodayView: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(Router.self) private var router
   @State private var linkedPost: LinkedID?
+  @State private var linkedIdea: LinkedID?
+  @State private var addVideo = false
+  @State private var firstShoot = false
+  @State private var starter = OnboardingModel()
 
   var body: some View {
     Screen(title: "Today") {
@@ -29,6 +33,15 @@ struct TodayView: View {
       }
       Color.clear.frame(height: 0)
         .navigationDestination(item: $linkedPost) { PostByIdView(id: $0.id) }
+        .navigationDestination(item: $linkedIdea) { IdeaByIdView(id: $0.id) }
+    }
+    .sheet(isPresented: $addVideo) {
+      AddProjectSheet { id in linkedIdea = LinkedID(id: id) }
+    }
+    .sheet(isPresented: $firstShoot) {
+      StarterStep(model: starter, fromToday: true) { firstShoot = false }
+        .environment(starter)
+        .background(Palette.ground.ignoresSafeArea())
     }
     .onChange(of: router.pendingPost, initial: true) { _, id in
       guard let id else { return }
@@ -57,15 +70,44 @@ struct TodayView: View {
       StatusPill(text: t.statusLine)
     }
 
-    if case .value(let r?) = reading.state { ReadingCard(state: r) }
-
-    hero(t)
+    if case .value(let all?) = ideas.state, let work = Idea.working(all).first {
+      currentVideo(work)
+      if t.nextBlock?.status == "proposed" { hero(t) }
+    } else {
+      if case .value(let r?) = reading.state, t.linked != false { ReadingCard(state: r) }
+      hero(t)
+    }
 
     if case .value(let round?) = engage.state, !round.items.isEmpty { EngageCard(round: round) }
 
-    PostsSection(posts: t.week, reading: !t.dossier)
-    comingUp
-    weekCard
+    if !t.week.isEmpty {
+      PostsSection(posts: t.week, reading: !t.dossier)
+      comingUp
+      weekCard
+    } else {
+      if t.nextBlock != nil { comingUp }
+      HeroCard(kicker: "When you have a draft", tint: Palette.purple) {
+        Label("Open your chat with Maya", systemImage: "message").font(MayaFont.headline)
+        Text("Attach a rough cut or up to four clips. Ask something specific, like “Which one would you open with?”")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+        Text("Choose only footage you’re comfortable sharing.").font(MayaFont.caption).foregroundStyle(Palette.muted)
+      }
+    }
+  }
+
+  private func currentVideo(_ idea: Idea) -> some View {
+    NavigationLink {
+      OpenIdea(idea: idea)
+    } label: {
+      HeroCard(kicker: "In progress · " + (idea.project?.step?.label ?? "Your video"), tint: Palette.purple) {
+        Text(idea.hook ?? "Your video").font(MayaFont.title).foregroundStyle(Palette.ink)
+        if let effort = idea.effort { Label(effort.summary, systemImage: "clock").font(MayaFont.caption).foregroundStyle(Palette.muted) }
+        Divider()
+        Text(idea.nextAction).font(MayaFont.body).foregroundStyle(Palette.ink)
+        Label(idea.shotList == nil ? "Continue this video" : "Open the shot list", systemImage: "arrow.right")
+          .font(MayaFont.headline).foregroundStyle(Palette.purple).labelStyle(TrailingIcon())
+      }.multilineTextAlignment(.leading)
+    }.buttonStyle(PressableStyle())
   }
 
   // MARK: hero — the single most important thing right now
@@ -80,9 +122,9 @@ struct TodayView: View {
         Text("Reply yes to her in Messages and it's booked.")
           .font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
-    } else if case .value(let all?) = ideas.state, let idea = all.first(where: { $0.status == "sent" || $0.status == "hearted" }) {
+    } else if case .value(let all?) = ideas.state, let idea = all.first(where: { $0.isOpen && $0.project == nil }) {
       NavigationLink {
-        IdeaDetailView(idea: idea).navigationTransition(.zoom(sourceID: idea.id, in: zoom))
+        OpenIdea(idea: idea).navigationTransition(.zoom(sourceID: idea.id, in: zoom))
       } label: {
         HeroCard(kicker: "Her latest idea", tint: Palette.purple) {
           let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14)) : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
@@ -105,6 +147,22 @@ struct TodayView: View {
         }
       }
       .buttonStyle(PressableStyle())
+    } else if case .value(_?) = ideas.state {
+      HeroCard(kicker: "Your next video", tint: Palette.purple) {
+        if t.starter != true {
+          Text("What’s in front of you?").font(MayaFont.title).foregroundStyle(Palette.ink)
+          Text("Choose a change, a routine or a small decision. Maya can turn it into three shots you can get in ten minutes.")
+            .font(MayaFont.body).foregroundStyle(Palette.ink)
+          Button("Plan my first shoot") { firstShoot = true }.buttonStyle(.borderedProminent)
+        } else {
+          Text("Start with something you’re already making.").font(MayaFont.headline)
+        }
+        Button { addVideo = true } label: {
+          Label("Add my own video", systemImage: "plus")
+        }.font(MayaFont.headline)
+      }
+    } else if case .failed(let message) = ideas.state {
+      ErrorNote(message: message)
     }
   }
 
@@ -481,17 +539,22 @@ struct ReadingCard: View {
   let state: ReadingState
   static let showReadForDays = 3.0
   @State private var retrying = false
+  @State private var problem: String?
 
   var body: some View {
-    if state.stage == "failed" {
+    if state.stage == "empty" || state.stage == "failed" {
       Card {
         VStack(alignment: .leading, spacing: 8) {
-          Text("We couldn't finish watching your posts").font(MayaFont.headline).foregroundStyle(Palette.ink)
-          Text("Maya can try again. Your account is still connected.").font(MayaFont.callout).foregroundStyle(Palette.muted)
+          Text(state.stage == "empty" ? "No posts to review yet" : "Maya couldn’t finish reviewing your posts")
+            .font(MayaFont.headline).foregroundStyle(Palette.ink)
+          Text("Your account is connected. You can make a video now, or check for posts again later.")
+            .font(MayaFont.callout).foregroundStyle(Palette.muted)
+          if let problem { Text(problem).font(MayaFont.caption).foregroundStyle(Palette.err) }
           Button(retrying ? "Trying again…" : "Try again") {
             Task {
               retrying = true
-              _ = try? await convex.mutation("onboarding/start:retryReading", with: [:]) as RetryResult
+              let result = try? await convex.mutation("onboarding/start:retryReading", with: [:]) as RetryResult
+              problem = result?.ok == true ? nil : result?.error ?? "Couldn’t start a new check. Try again later."
               retrying = false
             }
           }
@@ -530,10 +593,13 @@ struct ReadingCard: View {
   }
 }
 
-private struct RetryResult: Decodable { let ok: Bool }
+private struct RetryResult: Decodable {
+  let ok: Bool
+  let error: String?
+}
 
 /// The engagement round: up to five fresh posts from accounts she watches for them. They open one,
-/// comment themselves (she never comments for them), and tick it off; three a day keeps the streak.
+/// comment themselves and optionally keep track of the ones they visited.
 struct EngageRound: Decodable, Equatable {
   struct Item: Decodable, Equatable, Identifiable {
     let platform: String
@@ -605,14 +671,13 @@ struct EngageCard: View {
           }
         }
       }
-      Text("Tap a post to open it and leave a real comment. She never comments for you.")
+      Text("Open a post if it interests you. Leave a comment if you have something to add.")
         .font(MayaFont.caption).foregroundStyle(Palette.muted)
     }
   }
 
   private var progress: String {
-    let base = "\(Int(round.doneToday)) of \(Int(round.goal)) today"
-    return round.streak >= 2 ? "\(base) · \(Int(round.streak))-day streak" : base
+    round.doneToday > 0 ? "\(Int(round.doneToday)) comments today" : "Optional"
   }
 
   private func age(_ hours: Double) -> String {

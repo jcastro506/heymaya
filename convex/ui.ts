@@ -6,6 +6,7 @@
 
 import { v } from "convex/values";
 import { setupAdvice } from "./account/setup";
+import { type ProjectResult, changeProject, ideaInventory, projectArgs, projectResult, projectView } from "./core/projects";
 import { applyIdeaAct } from "./core/ideaActs";
 import { isUnseen } from "./core/unseen";
 import { TIERS, entitlementsFor, offeredTiers, price, tierCopy } from "./billing/tiers";
@@ -56,13 +57,15 @@ export const today = query({
     const block = blocks.find((b) => b.status === "confirmed" || b.status === "moved") ?? blocks.find((b) => b.status === "proposed") ?? null;
     const statusLine = !c.channel.paired
       ? "Not connected to Messages yet. Tap Text Maya in setup to finish."
-      : c.starterIdea && !posts.length
-        ? "Your first shoot is here. You can send Maya a rough cut in Messages."
+      : !posts.length
+        ? "You can start a video before you have any posts."
       : !c.dossier
-        ? `Watching your posts now (${posts.length} so far).`
+        ? running.some(j => j === "ingest_catalogue" || j === "first_read") ? "Going through your posts." : "Choose one video to work on today."
         : `Watching ${active.length} account${active.length === 1 ? "" : "s"}.${lastSample ? ` Last look ${Math.round((now - lastSample) / 3_600_000)}h ago.` : ""}${running.length ? ` Working on ${running.length} thing${running.length === 1 ? "" : "s"}.` : ""}`;
     return {
       statusLine,
+      starter: Boolean(c.starterIdea),
+      linked: Boolean(c.handles.tiktok),
       paired: c.channel.paired,
       dossier: Boolean(c.dossier),
       sentToday,
@@ -72,17 +75,26 @@ export const today = query({
   },
 });
 
+export const project = mutation({
+  args: projectArgs,
+  returns: projectResult,
+  handler: async (ctx, a): Promise<ProjectResult> => {
+    const c = await me(ctx);
+    return c ? changeProject(ctx, c, a, "app") : { ok: false, body: "Sign in again to continue." };
+  },
+});
+
 /** Ideas: the inventory and the scoreboard. */
 export const ideas = query({
   args: { unpostedOnly: v.optional(v.boolean()), savedOnly: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
     const c = await me(ctx);
     if (!c) return null;
-    const rows = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(100)) as Doc<"ideas">[];
+    const rows = await ideaInventory(ctx, c._id, 100);
     const mapped = rows
       .filter((i) => !a.unpostedOnly || i.status !== "posted")
       .filter((i) => !a.savedOnly || i.savedAt)
-      .map((i) => ({ id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy, evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText, sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null }));
+      .map((i) => ({ ...projectView(i), id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy, evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText, sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null }));
     return await Promise.all(mapped.map(async (m) => ({ ...m, evidenceCovers: await Promise.all(m.evidenceLinks.map((l) => coverForUrl(ctx, l))) })));
   },
 });
@@ -626,7 +638,7 @@ export const idea = query({
     const i = id ? ((await ctx.db.get(id)) as Doc<"ideas"> | null) : null;
     if (!i || i.creatorId !== c._id) return null;
     return {
-      id: i._id, status: i.status, saved: Boolean(i.savedAt), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy,
+      ...projectView(i), id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy,
       evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText,
       sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null,
       evidenceCovers: await Promise.all(i.evidenceLinks.map((l) => coverForUrl(ctx, l))),

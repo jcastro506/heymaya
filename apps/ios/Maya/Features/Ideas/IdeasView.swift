@@ -6,6 +6,9 @@ struct IdeasView: View {
   @State private var trends = Live<[Trend]?>("ui:trends")
   @State private var trend: Trend?
   @State private var filter: IdeaFilter = .new
+  @State private var addVideo = false
+  @State private var practical: PracticalFilter = .all
+  @State private var swipeError: String?
   @State private var handled: Set<String> = []
   @State private var selected: Idea?
   @State private var linked: LinkedID?
@@ -14,12 +17,29 @@ struct IdeasView: View {
 
   var body: some View {
     Screen(title: "Ideas") {
+      HStack {
+        Menu {
+          Picker("Show", selection: $practical) {
+            ForEach(PracticalFilter.allCases) { choice in Text(choice.rawValue).tag(choice) }
+          }
+        } label: {
+          Label(practical.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+        }
+        Spacer()
+        Button { addVideo = true } label: { Label("Add a video", systemImage: "plus") }
+      }.font(MayaFont.callout.weight(.semibold))
+      .sheet(isPresented: $addVideo) {
+        AddProjectSheet { id in practical = .all; filter = .new; linked = LinkedID(id: id) }
+      }
+      if let swipeError { Text(swipeError).font(MayaFont.caption).foregroundStyle(Palette.err) }
       Picker("Show", selection: $filter) {
         ForEach(IdeaFilter.allCases) { Text($0.label).tag($0) }
       }
       .pickerStyle(.segmented)
+      .onChange(of: filter) { _, value in if value != .new { practical = .all } }
+      .onChange(of: practical) { _, value in if value != .all { filter = .new } }
       .navigationDestination(item: $selected) { idea in
-        IdeaDetailView(idea: idea).navigationTransition(.zoom(sourceID: idea.id, in: zoom))
+        OpenIdea(idea: idea)
       }
       .navigationDestination(item: $linked) { IdeaByIdView(id: $0.id) }
       .navigationDestination(item: $trend) { TrendDetailView(trend: $0) }
@@ -41,11 +61,29 @@ struct IdeasView: View {
         NoAccountNote()
       case .value(let all?):
         let shown = all.filter { filter.includes($0) && !(filter == .new && handled.contains($0.id)) }
-        if filter == .new {
+        if filter == .new && practical != .all {
+          let matches = all.filter { $0.isOpen && practical.includes($0) }
+          if matches.isEmpty { EmptyNote(text: "No matching shoots yet. Try another filter or add your own video.") }
+          ForEach(matches) { workRow($0) }
+        } else if filter == .new {
+          let working = Idea.working(all)
+          if !working.isEmpty {
+            SectionHeader(text: "In progress")
+            ForEach(working) { workRow($0) }
+          }
+          if !shown.isEmpty || working.isEmpty {
           IdeaStack(ideas: shown, zoom: zoom, open: { selected = $0 }, decided: { idea, save in
             handled.insert(idea.id)
-            Task { _ = save ? await Actions.saveIdea(ideaId: idea.id) : await Actions.passIdea(ideaId: idea.id) }
+            swipeError = nil
+            Task {
+              let ok = save ? await Actions.saveIdea(ideaId: idea.id) : await Actions.passIdea(ideaId: idea.id)
+              if !ok {
+                handled.remove(idea.id)
+                swipeError = "That change didn’t save. Try again."
+              }
+            }
           })
+          }
         } else if shown.isEmpty {
           EmptyNote(text: filter.empty)
         } else {
@@ -69,6 +107,23 @@ struct IdeasView: View {
       router.pendingIdea = nil
     }
   }
+
+  private func workRow(_ idea: Idea) -> some View {
+    Button { selected = idea } label: {
+      HStack(spacing: 12) {
+        Image(systemName: "film").foregroundStyle(Palette.purple)
+        VStack(alignment: .leading, spacing: 5) {
+          Text(idea.hook ?? "Your video").font(MayaFont.headline).foregroundStyle(Palette.ink)
+          Text(idea.project?.step?.label ?? idea.effort?.summary ?? idea.fitWhy)
+            .font(MayaFont.caption).foregroundStyle(Palette.muted)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
+      }
+      .multilineTextAlignment(.leading).padding()
+      .background(Palette.wash, in: RoundedRectangle(cornerRadius: 18))
+    }.buttonStyle(PressableStyle())
+  }
 }
 
 /// An id from a link, pushable as a navigation item.
@@ -81,9 +136,9 @@ enum IdeaFilter: String, CaseIterable, Identifiable {
 
   func includes(_ i: Idea) -> Bool {
     switch self {
-    case .new: (i.status == "sent" || i.status == "hearted") && !i.saved
+    case .new: i.isOpen && !i.saved && i.project == nil
     case .trending: false // its own list (ui:trends), not ideas
-    case .saved: i.saved
+    case .saved: i.saved || i.project?.step == .parked
     case .posted: i.status == "posted"
     case .passed: i.status == "passed" || i.status == "expired"
     }
@@ -91,7 +146,7 @@ enum IdeaFilter: String, CaseIterable, Identifiable {
 
   var empty: String {
     switch self {
-    case .new: "You're all caught up. New ideas land here, with their proof, the moment she texts one."
+    case .new: "Share a reference with Maya, or add a video you’re already making."
     case .trending: ""
     case .saved: "Nothing saved yet. Swipe right on an idea to keep it."
     case .posted: "Nothing posted from her ideas yet. Tap \"I posted it\" on one and she learns from how it does."
@@ -230,7 +285,7 @@ struct IdeaTile: View {
       ZStack(alignment: .bottomLeading) {
         CoverScrim()
         VStack(alignment: .leading, spacing: 6) {
-          CoverChip(text: IdeaStatus.label(idea.status, saved: idea.saved), tint: IdeaStatus.color(idea.status))
+          CoverChip(text: idea.project?.step?.label ?? IdeaStatus.label(idea.status, saved: idea.saved), tint: IdeaStatus.color(idea.status))
           Spacer()
           Text(idea.hook ?? idea.messageText)
             .font(.system(.subheadline, design: .rounded).weight(.bold))

@@ -12,6 +12,7 @@ import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
+import { changeProject, ideaInventory, projectArgs, projectResult } from "../core/projects";
 import { applyIdeaAct, hookOf, IDEA_ACTS, type IdeaAct } from "../core/ideaActs";
 
 // Words in how people describe an idea that name nothing ("the one about the…").
@@ -39,11 +40,11 @@ export function filterIdeas<T extends Pick<Doc<"ideas">, "status" | "savedAt" | 
 
 export const list = internalQuery({
   args: { creatorId: v.id("creators"), filter: v.string(), query: v.string() },
-  handler: async (ctx, a): Promise<Array<{ id: Id<"ideas">; hook: string; status: string; saved: boolean; sentOn: string | null; postedOn: string | null }>> => {
-    const rows = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ideas">[];
+  handler: async (ctx, a): Promise<Array<{ id: Id<"ideas">; hook: string; status: string; stage?: string; saved: boolean; sentOn: string | null; postedOn: string | null }>> => {
+    const rows = await ideaInventory(ctx, a.creatorId, 120);
     const filter = (["open", "saved", "passed", "posted", "all"].includes(a.filter) ? a.filter : "all") as IdeaFilter;
     const day = (t?: number) => (t ? new Date(t).toISOString().slice(0, 10) : null); // an ISO date for her to read, not a day boundary
-    return filterIdeas(rows, filter, a.query).slice(0, 15).map((i) => ({ id: i._id, hook: hookOf(i), status: i.status, saved: Boolean(i.savedAt), sentOn: day(i.sentAt ?? i._creationTime), postedOn: day(i.postedAt) }));
+    return filterIdeas(rows, filter, a.query).sort((a, b) => (b.project?.changedAt ?? 0) - (a.project?.changedAt ?? 0)).slice(0, 15).map((i) => ({ id: i._id, hook: hookOf(i), status: i.status, stage: i.project?.stage, saved: Boolean(i.savedAt), sentOn: day(i.sentAt ?? i._creationTime), postedOn: day(i.postedAt) }));
   },
 });
 
@@ -53,6 +54,25 @@ export const get = internalQuery({
     const id = ctx.db.normalizeId("ideas", a.ideaId);
     const i = id ? ((await ctx.db.get(id)) as Doc<"ideas"> | null) : null;
     return i && i.creatorId === a.creatorId ? i : null;
+  },
+});
+
+export const project = internalMutation({
+  args: { ...projectArgs, creatorId: v.id("creators"), sourceMessageId: v.id("messages") },
+  returns: projectResult,
+  handler: async (ctx, a) => {
+    const source = await ctx.db.get(a.sourceMessageId);
+    const c = await ctx.db.get(a.creatorId);
+    if (!c || !source || source.creatorId !== c._id || source.direction !== "in" || source.withdrawnAt)
+      return { ok: false, body: "Only update work in response to its owner." };
+    if (a.ideaId) {
+      const id = ctx.db.normalizeId("ideas", a.ideaId);
+      const idea = id ? await ctx.db.get(id) : null;
+      if (idea && idea.creatorId === c._id && idea.project && idea.project.changedAt > source.ts &&
+        (idea.project.stage !== a.stage || idea.project.blocker !== a.blocker))
+        return { ok: false, body: "This video changed after that text. Ask before changing it again." };
+    }
+    return await changeProject(ctx, c, a, "chat");
   },
 });
 
