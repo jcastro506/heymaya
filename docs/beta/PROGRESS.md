@@ -23,3 +23,7 @@ Read [the plan](PLAN.md) first. This log distinguishes source changes from deplo
 - Added a creator's own video and a working title, practical filters, current work on Today, next steps for six common obstacles, live details, a shot list, and a contextual Messages draft. Finished steps silence moot shooting reminders. Set-aside work stays in Saved. The account export already contains the full ideas. No backfill required.
 - Added a first shoot directly from Today for a connected account without posts. Separated a completed empty catalogue from an error or a running read and surfaced retry errors. Removed the visible comment streak.
 - 214 Vitest files passed, 1,710 passed, two skipped. After the empty account and race fixes another 148 focused tests passed. Both TypeScript projects passed and 57 XCTest cases passed with no skips. Cross-surface tests use authenticated Convex test accounts and the same mutations as the clients. A real inbound and the on-screen simulator journeys remain separate checks.
+
+## 0 · Follow-up on development baselines
+
+The 20-case development run expert-1797394764277 completed. Existing rubric 18/20, fully correct 12/20, passing tone checks 12/20, all three 9/20. The automated judge flagged zero unsupported claims. This is a draft, model-graded benchmark. It does not establish truth or validate the voice with creators. Two outright misses involved asking about a successful post and a low-performing link Maya could not access. Both draft scenarios were scored partially correct and missed tone.
