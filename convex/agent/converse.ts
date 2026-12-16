@@ -28,6 +28,8 @@ import { enqueueRender } from "./frames";
 import { CONVERSATIONAL_ONBOARDING } from "../onboarding/conversation";
 import { PARTNERSHIP_SKILL } from "../partnerships/contracts";
 import { PITCH_PLAYBOOK } from "../partnerships/pitch";
+import { filmingRequest } from "../core/preferences";
+import { BOOST_ASK, disclosedBoost, reachConcern } from "../core/learning";
 import { draftFollowup } from "../lib/cutList";
 import { soundPlan } from "./finish";
 import { burstTranscript, HUSH_REPLY, isVideo } from "../core/burst";
@@ -268,6 +270,15 @@ export const run = internalAction({
         });
         await deliverNow(ctx as never);
         return { ok: true, reason: "could not expand short link" };
+      }
+      const prior=recent.filter(x=>x._id!==target._id && !x.withdrawnAt).at(-1);
+      const prompted=prior?.dedupeKey?.startsWith("boost-ask:") && target.ts-prior.ts<600_000 && /^https?:\/\/\S+$/i.test(target.body.trim());
+      if (link.platform==="tiktok" && link.postId && (disclosedBoost(target.body) || prompted)) {
+        const answer = await ctx.runMutation(internal.core.learning.fromLink,{creatorId:creator._id,postId:link.postId,messageId:target._id});
+        await ctx.runMutation(internal.core.messages.send,{creatorId:creator._id,surface:creator.channel.kind??"imessage",
+          body:answer.body,dedupeKey:"boost:"+target._id,proactive:false,answering:target._id,kind:"reply"});
+        await deliverNow(ctx as never);
+        return {ok:true,reason:"promotion link"};
       }
       const mine = route.own || Boolean(link.handle && link.handle === creator.handles.tiktok?.replace(/^@/,"").toLowerCase())
         || (link.postId ? Boolean(await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId })) : false);
@@ -632,6 +643,21 @@ export const run = internalAction({
     if (intent.intent === "check_in") {
       await ctx.runAction(internal.agent.care.checkIn, { creatorId: creator._id, messageId: target._id });
       return { ok: true, reason: "check_in" };
+    }
+    if (target.kind==="inbound" && !args.rerouted && burst.length<=1 && filmingRequest(target.body)) {
+      const saved=await ctx.runMutation(internal.core.preferences.fromMessage,{creatorId:creator._id,messageId:target._id});
+      await ctx.runMutation(internal.core.messages.send,{creatorId:creator._id,surface:creator.channel.kind??"imessage",body:saved.body,
+        dedupeKey:"filming:"+target._id,proactive:false,answering:target._id,kind:"reply"});
+      await deliverNow(ctx as never);
+      return {ok:true,reason:saved.ok?"filming settings":"filming settings unchanged"};
+    }
+    if (target.kind==="inbound" && (disclosedBoost(burstText) || reachConcern(burstText))) {
+      const ask=disclosedBoost(burstText);
+      const body=ask ? BOOST_ASK : await ctx.runQuery(internal.core.learning.checkReach,{creatorId:creator._id});
+      await ctx.runMutation(internal.core.messages.send,{creatorId:creator._id,surface:creator.channel.kind??"imessage",body,
+        dedupeKey:(ask?"boost-ask:":"reach-check:")+target._id,proactive:false,answering:target._id,kind:"reply"});
+      await deliverNow(ctx as never);
+      return {ok:true,reason:ask?"promotion needs a post":"cannot infer recommendation status"};
     }
     // The common second text after a draft is just “caption?”. Reuse only the last
     // conversation's still-valid watch. Never reopen an older video on a new topic.

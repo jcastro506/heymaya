@@ -78,7 +78,7 @@ export function numbersFor(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now:
 
   let derived: Derived | null = null;
   if (c && fresh) {
-    const others = siblings.filter((s) => s._id !== p._id);
+    const others = siblings.filter((s) => s._id !== p._id && s.platform===p.platform && s.promotedAt===undefined);
     const normals = { reach: normalReach(others), engagementPerReach: null };
     derived = derive(c, normals);
     if (c.reach !== null) lines.push(`reached ${c.reach.toLocaleString()} people (connected, read ${asOfHours}h ago)`);
@@ -103,7 +103,11 @@ export function numbersFor(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now:
   }
   lines.push(`${p.metrics.views.toLocaleString()} views (public count, read ${Math.round((now - p.metricsAsOf) / 3_600_000)}h ago)`);
 
-  if (!derived) derived = derivePublic(multiple?.value ?? null, now - p.createTime >= 48 * 3_600_000);
+  if (p.promotedAt!==undefined) {
+    multiple=null;
+    derived=null;
+    lines.push("Creator marked this as boosted. Exclude it from organic comparisons and predictions.");
+  } else if (!derived) derived = derivePublic(multiple?.value ?? null, now - p.createTime >= 48 * 3_600_000);
   if (p.platform === "tiktok") {
     // The truth from the 2026-10-01 recording: average watch time and the share who finished DO come
     // through TikTok's business-app connection; the skip rate and a second-by-second curve never do.

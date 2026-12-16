@@ -4,6 +4,9 @@
  * every control here has a chat equivalent (§1). Clerk identity scopes everything.
  */
 
+import { revokeMemoryRule } from "./agent/personalHistory";
+import { refreshMemory } from "./agent/refreshMemory";
+import { experiment } from "./core/learning";
 import { v } from "convex/values";
 import { attentionPace } from "./lib/contact";
 import { choosePace, paceOf, validHours } from "./core/attention";
@@ -187,8 +190,8 @@ export const settings = query({
       platforms: enabledPlatforms(),
       trialEndsAt: c.plan.trialEndsAt ?? null,
       currentPeriodEnd: c.plan.currentPeriodEnd ?? null,
-      knows: d ? { summary: d.persona?.summary ?? null, register: d.persona?.register ?? null, works: (d.works ?? []).map((w) => w.claim), doesNot: (d.doesNot ?? []).map((w) => w.claim), keywords: d.keywords ?? [], mode: d.mode ?? c.mode } : null,
-      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt).map((n) => ({ id: n.id, text: n.text, kind: n.kind, at: n.at })),
+      knows: d && (d.persona || d.works || d.doesNot || d.keywords) ? { summary: d.persona?.summary ?? null, register: d.persona?.register ?? null, works: (d.works ?? []).map((w) => w.claim), doesNot: (d.doesNot ?? []).map((w) => w.claim), keywords: d.keywords ?? [], mode: d.mode ?? c.mode } : null,
+      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint>Date.now())).map((n) => ({ id: n.id, text: n.text, kind: n.kind, at: n.at })),
       rules: directives.map((r) => ({ id: r._id, text: r.verbatim, at: r.createdAt })),
       taste: { note: c.taste?.text ?? null, updatedAt: c.taste?.updatedAt ?? null, ...summarize((c.affinities ?? []) as Affinity[], Date.now()), events: (await ctx.db.query("tasteEvents").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).take(1)).length > 0 },
     };
@@ -224,10 +227,14 @@ export const correct = mutation({
   args: { text: v.string() },
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
-    if (!c || !a.text.trim()) return { ok: false };
-    await ctx.db.insert("directives", { creatorId: c._id, kind: "correction", verbatim: a.text.trim().slice(0, 500), active: true, source: "settings", createdAt: Date.now() });
-    await recordAction(ctx, { creatorId: c._id, kind: "correction.add", summary: `corrected you: "${a.text.trim().slice(0, 140)}"` });
-    if (c.dossier) await ctx.scheduler.runAfter(5 * 60_000, internal.onboarding.ingest.synthesize, { creatorId: c._id, reason: "correction" }); // batched: several corrections, one rewrite
+    const text=a.text.trim();
+    if (!c || c.plan.status==="deleting" || !text || text.length>500) return { ok: false };
+    const rules=await ctx.db.query("directives").withIndex("by_creator_and_active",q=>q.eq("creatorId",c._id).eq("active",true)).collect();
+    if (rules.some(r=>r.verbatim===text)) return {ok:true};
+    if (rules.length>=75) return {ok:false};
+    await ctx.db.insert("directives", { creatorId: c._id, kind: "correction", verbatim: text, active: true, source: "settings", createdAt: Date.now() });
+    await recordAction(ctx, { creatorId: c._id, kind: "correction.add", summary: "added an instruction" });
+    await refreshMemory(ctx,c,"personal",60_000);
     return { ok: true };
   },
 });
@@ -237,9 +244,8 @@ export const revokeRule = mutation({
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
     const row = (await ctx.db.get(a.id)) as Doc<"directives"> | null;
-    if (!c || !row || row.creatorId !== c._id) return { ok: false };
-    await ctx.db.patch(a.id, { active: false, supersededAt: Date.now() }); // history kept
-    await recordAction(ctx, { creatorId: c._id, kind: "rule.revoke", objectId: a.id, summary: `removed their rule "${clip(row.verbatim, 120)}"` });
+    if (!c || !row || !await revokeMemoryRule(ctx,c,row)) return { ok: false };
+    await recordAction(ctx, { creatorId: c._id, kind: "rule.revoke", objectId: a.id, summary: "removed an instruction" });
     return { ok: true };
   },
 });
@@ -307,8 +313,8 @@ export const results = query({
     const now = Date.now();
     const since = now - 7 * 86_400_000;
     const all = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(80)) as Doc<"ownPosts">[];
-    const week = all.filter((p) => p.createTime >= since);
-    const history = all.filter((p) => p.createTime < since).slice(0, 40);
+    const week = all.filter((p) => p.promotedAt===undefined && p.createTime >= since);
+    const history = all.filter((p) => p.promotedAt===undefined && p.createTime < since).slice(0, 40);
     const planned = (c.dossier as { cadence?: { postsPerWeek?: number } } | undefined)?.cadence?.postsPerWeek ?? null;
     const rung = computeRung({
       week: week.map((p) => ({ views: p.metrics.views, multiple: p.multiple ?? null, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0, ageHours: (now - p.createTime) / 3_600_000 })),
@@ -552,6 +558,8 @@ function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: n
     cover,
     caption: clip(p.caption, 300),
     publicCounts,
+    promoted:p.promotedAt!==undefined,
+    promotionRevision:p.promotionChangedAt??p.promotedAt??0,
     publicAsOf: p.metricsAsOf,
     connected,
     connectedAsOf: c?.asOf ?? null,
@@ -584,6 +592,7 @@ export const analytics = query({
     const platforms = enabledPlatforms().filter((pl) => c.handles[pl] || posts.some((p) => p.platform === pl));
     const monthAgo = now - 30 * 86_400_000;
     return {
+      experiment: experiment(posts,now),
       accounts: platforms.map((pl) => {
         const acct = (conn?.zernioAccounts ?? []).find((a) => a.platform === pl);
         const mine = snaps.filter((s) => s.platform === pl).sort((x, y) => y.at - x.at);
@@ -611,7 +620,7 @@ export const analytics = query({
       }),
       posts: await Promise.all(posts.slice(0, 30).map(async (p) => {
         const v = postNumbersView(p, posts, now, await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
-        return { id: v.id, url: v.url, platform: v.platform, createTime: v.createTime, contentType: v.contentType, cover: v.cover, headline: v.headline, multiple: v.multiple, diagnosis: v.derived?.diagnosis ?? null };
+        return { id: v.id, promoted:v.promoted, url: v.url, platform: v.platform, createTime: v.createTime, contentType: v.contentType, cover: v.cover, headline: v.headline, multiple: v.multiple, diagnosis: v.derived?.diagnosis ?? null };
       })),
     };
   },

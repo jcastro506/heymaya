@@ -63,7 +63,7 @@ export const gather = internalQuery({
       .order("desc")
       .take(RECENT_MESSAGES + 10)).filter((m) => !(m as Doc<"messages">).withdrawnAt).slice(0, RECENT_MESSAGES) as Doc<"messages">[];
     const target = args.messageId ? ((await ctx.db.get(args.messageId)) as Doc<"messages"> | null) : null;
-    if (target && target.creatorId !== creator._id) return null;
+    if (target && (target.creatorId !== creator._id || target.memoryExcludedAt!==undefined)) return null;
     const personal = await personalFor(ctx, creator);
     // Their own sentences, on every turn. Describing a voice does not reproduce it.
     const voice = voiceSection(await voiceFor(ctx, creator._id));
@@ -95,7 +95,7 @@ export const gather = internalQuery({
     // First week: one thing they haven't found yet, offered to a reply that has room for it (onboarding/lessons).
     const lesson = args.messageId && !creator.beta && !welcome && !work ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
     const historyNow = [history, knowThem, reading ? stillReadingSection(reading) : "", lessonSection(lesson)].filter(Boolean).join("\n\n");
-    return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
+    return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt && !m.filmingSetting && !m.dedupeKey?.startsWith("filming:")).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
   },
 });
 
@@ -131,7 +131,7 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
   const day = (t: number) => new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, weekday: "short", month: "short", day: "numeric" }).format(t);
   const time = (t: number) => new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, hour: "numeric", minute: "2-digit" }).format(t).toLowerCase().replace(":00", "");
   // Sprint 4e: reach where connected and fresh, labelled; the view count stays as the public number.
-  const week = posts.map((p) => {
+  const week = posts.filter(p=>p.promotedAt===undefined).map((p) => {
     const c = p.connected;
     const freshReach = c && c.reach !== null && c.asOf !== null && now - c.asOf < 48 * 3_600_000 ? c.reach : null;
     const head = freshReach !== null ? `reached ${freshReach.toLocaleString()} (connected)${p.reachMultiple !== undefined ? ` (${p.reachMultiple}× their normal reach)` : ""} · ${p.metrics.views.toLocaleString()} views` : `${p.metrics.views.toLocaleString()} views${p.multiple !== undefined ? ` (${p.multiple}× their normal)` : ""}`;
@@ -160,7 +160,7 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
  * wherever they are, and on their real routines, never on the setting of a one-off. Every path reads it.
  */
 export const PLATFORM_HONESTY = `# What nobody outside can know
-How a platform's algorithm treats something (what it rewards, pushes, or buries) and why one post did better than another are not things you can see. Say them as "tends to", "from what i've seen" or "last i checked, it changes", never as fact, and name a cause only when their own numbers or what you watched back it. Never state a detail of a video you didn't watch, a count you weren't given, or what a platform does to duplicate content as if it were certain.
+Do not invent a ranking mechanism, penalty or account status. A phrase like "tends to" does not make a guess about the algorithm true. Public views reveal neither distribution nor retention. Say which evidence you have and what to check, or suggest one change to test.
 Why a post took off or flopped: say what you checked (its number against their normal, the sound, the comments, what you watched). If that doesn't settle it, give your two best guesses and ask the one question that tells them apart; never one cause said as fact.
 What viewers did (rewatched it, looped it, shared it, read the screen): never something you saw; say what the numbers or comments show, and anything past that is a guess you call a guess.
 What a creator (them or anyone) does or avoids: only from the posts you read, said as what those posts show ("none of the 12 you read are talking-head"), never "you avoid X" or "they never do X".
@@ -196,12 +196,12 @@ export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"
     planSection(c),
     textingSection(c),
     `# Current messaging settings (authoritative)\nQuiet hours: ${c.quietHours.start}–${c.quietHours.end} on their clock (${c.timezone}). If an older remembered rule differs, this current setting wins. Never infer or round these hours.`,
-    ...(c.creativePrefs ? ["# Their own filming limits. Prefer these over inferred habits unless they explicitly change them. " +
-      ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover only, keep their face out of frame.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] +
-      " Usually " + c.creativePrefs.minutes + " minutes to make it. One phone, no extra gear assumed."] : []),
+    ...(c.creativePrefs ? ["# Their current filming limits override old instructions and inferred habits. One phone, no extra gear assumed. " +
+      (c.creativePrefs.camera ? ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover only, keep their face out of frame.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] : "") +
+      (c.creativePrefs.minutes ? " Allow up to " + c.creativePrefs.minutes + " minutes to make it." : "")] : []),
     tasteSection(c),
     ...(input.voice ? [input.voice] : []),
-    `# House rules, verbatim (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,
+    `# House rules, verbatim. Explicit corrections supersede earlier habits and suggestions (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,
     `# Things they told you (${notes.length})\n${notes.map((n) => `- ${n.text}`).join("\n") || "- nothing yet"}`,
     CONTINUITY,
     ...(c.beta ? [CREATIVE_RULES] : []),

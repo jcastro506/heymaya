@@ -40,6 +40,11 @@ export const CRITIC_TIMEOUT_MS = 15_000;
 /** Catch the distinctive self-description example even when the model swaps its noun. */
 export const reusesVoiceExample = (text: string): boolean => /\byep[,.] software\b[\s\S]{0,120}\bstill watched\b/i.test(text);
 export const assertsUnprovenCause = (text: string): boolean => /\b(worked|performed|took off) because\b|\bwhich is why\b.{0,100}\b(views|reach|followers)\b|\bthat'?s (really )?how people (find|follow)\b|\bwhat actually pulls? people in\b|\bbrands will notice\b|\bwill (do well|perform|take off)\b/i.test(text);
+/** A hedge doesn't turn a speculative ranking mechanism or account verdict into evidence. */
+export function inventedRanking(text:string) {
+  return /\b(?:tiktok|the algorithm|the platform) (?:might |will |is |has |only |usually |probably |tends to |can |apparently |likely |often |generally |typically |just |still )*(?:rank(?:s|ed|ing)?|test(?:s|ed|ing)?|punish(?:es|ed|ing)?|penaliz\w*|bur(?:y|ied|ies)|push(?:ed|es|ing)?|suppres\w*|reward(?:s|ed|ing)?|reset(?:s|ting)?)\b|\bdistribution (?:is )?(?:just )?reset(?:s|ting)?\b|\byou(?:['’]re| are) (?:almost |certainly |definitely |probably |clearly |not |being )*shadow[ -]?banned\b/i.test(text);
+}
+
 const MUTATING_TOOLS = new Set(["creative_preferences", "project_update", "idea_add", "routine_add", "routine_stop", "texting_pace", "week_plans", "pause_texts", "video_replies", "partnership_pipeline", "block_move", "block_drop", "block_add", "idea_update", "idea_status", "idea_plan", "week_replan", "partnership_draft", "partnership_update", "partnership_send", "watch_account", "media_kit_link", "media_kit_edit", "kit_for_brand"]);
 /** Pure: actions that failed this turn and never succeeded later in it (the critic's failedActions). */
 export function failedActions(trace: Array<{ tool?: string; ok?: boolean; result?: unknown }>): Array<{ tool: string; error: string }> {
@@ -96,6 +101,7 @@ export async function critique(
   ctx: ActionCtx,
   input: { creatorId: Id<"creators">; kind: string; text: string; evidence: unknown; voice: unknown; directives: string[]; causesEvidenced?: boolean },
 ): Promise<CritiqueResult> {
+  if (inventedRanking(input.text)) return {pass:false,problems:["unsupported_claim"],note:"Do not infer account restrictions or explain a ranking mechanism. State the observed change and what they can check."};
   if (reusesVoiceExample(input.text)) return { pass: false, problems: ["slop"], note: "copied the voice example instead of answering this message" };
   // A "why did it do that" read is SUPPOSED to name a cause; when code has already checked each cause
   // cites evidence (B2), the phrase check would reject the job itself. The model critic still judges it.

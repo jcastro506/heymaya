@@ -34,9 +34,18 @@ struct YouView: View {
           }.font(MayaFont.callout.weight(.semibold)).padding(16)
             .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
         }
+        NavigationLink {
+          CreativeSettingsView()
+        } label: {
+          HStack {
+            Label("Filming & memory", systemImage: "camera.aperture")
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
+          }.font(MayaFont.callout.weight(.semibold)).padding(16)
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
+        }
         herRead(s)
         watching
-        rules(s)
       }
     }
     .task { await settings.run() }
@@ -46,7 +55,7 @@ struct YouView: View {
   @ViewBuilder
   private func herRead(_ s: CreatorSettings) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      SectionHeader(text: "Her take on you")
+      SectionHeader(text: "What Maya noticed")
       if let k = s.knows {
         if let summary = k.summary {
           HStack(alignment: .top, spacing: 12) {
@@ -58,9 +67,9 @@ struct YouView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(Palette.wash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        if !k.works.isEmpty { ReadList(title: "What works for you", items: k.works, icon: "arrow.up.right.circle.fill", tint: Palette.ok) }
-        if !k.doesNot.isEmpty { ReadList(title: "What doesn't", items: k.doesNot, icon: "arrow.down.right.circle.fill", tint: Palette.muted) }
-        Label("Something off? Tell her in Messages and she'll fix it.", systemImage: "bubble.left")
+        if !k.works.isEmpty { ReadList(title: "Worth trying again", items: k.works, icon: "arrow.up.right.circle.fill", tint: Palette.ok) }
+        if !k.doesNot.isEmpty { ReadList(title: "Less consistent so far", items: k.doesNot, icon: "arrow.down.right.circle.fill", tint: Palette.muted) }
+        Label("You can correct these observations in Filming & memory.", systemImage: "bubble.left")
           .font(MayaFont.caption).foregroundStyle(Palette.muted)
       } else {
         EmptyNote(text: s.handles.tiktok == nil
@@ -100,31 +109,6 @@ struct YouView: View {
     }
   }
 
-  @ViewBuilder
-  private func rules(_ s: CreatorSettings) -> some View {
-    if !s.rules.isEmpty {
-      VStack(alignment: .leading, spacing: 12) {
-        SectionHeader(text: "Your rules for her")
-        ForEach(s.rules) { r in
-          HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "quote.opening").foregroundStyle(Palette.purple)
-            Text(r.text).font(MayaFont.callout).foregroundStyle(Palette.ink)
-            Spacer(minLength: 8)
-            Button {
-              Task { _ = await Actions.revokeRule(id: r.id) }
-            } label: {
-              Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(Palette.muted)
-                .frame(width: 28, height: 28).background(Palette.wash, in: Circle())
-            }
-            .accessibilityLabel("Remove this rule")
-          }
-          .padding(14)
-          .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Palette.line))
-        }
-      }
-    }
-  }
 }
 
 struct ProfileHeader: View {

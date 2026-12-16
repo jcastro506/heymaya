@@ -41,6 +41,7 @@ struct AnalyticsView: View {
     }
 
     let posts = a.posts.filter { $0.platform == "tiktok" }
+    if let experiment = a.experiment { ExperimentView(experiment: experiment, posts: posts) }
     if posts.isEmpty {
       EmptyNote(text: "No posts yet. They show up here after she next checks your account.")
     } else {
@@ -155,7 +156,7 @@ struct PostsChart: View {
   private let cap = 5.0
 
   var body: some View {
-    let ordered = posts.sorted { $0.createTime < $1.createTime }.suffix(14).filter { $0.multiple != nil }
+    let ordered = posts.filter { $0.promoted != true }.sorted { $0.createTime < $1.createTime }.suffix(14).filter { $0.multiple != nil }
     VStack(alignment: .leading, spacing: 8) {
       Chart {
         ForEach(Array(ordered.enumerated()), id: \.element.id) { i, p in
@@ -203,7 +204,9 @@ struct AnalyticsTile: View {
         CoverScrim()
         PlatformMark(platform: post.platform).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(6)
         VStack(alignment: .leading, spacing: 2) {
-          if let m = post.multiple {
+          if post.promoted == true {
+            Text("Promoted").font(.caption2.weight(.semibold))
+          } else if let m = post.multiple {
             Text(Format.multiple(m.value)).font(.caption2.weight(.bold).monospacedDigit())
               .padding(.horizontal, 5).padding(.vertical, 2)
               .background(m.value >= 1.5 ? Palette.ok : .black.opacity(0.35), in: Capsule())

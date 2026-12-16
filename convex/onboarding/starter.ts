@@ -87,7 +87,7 @@ export const create = mutation({
       createdAt: now,
     });
     await ctx.db.patch(c._id, {
-      starterIdea: ideaId, creativePrefs: { minutes: a.minutes, camera: a.camera, updatedAt: now }, updatedAt: now,
+      starterIdea: ideaId, creativeChangedAt: now, creativePrefs: { minutes: a.minutes, camera: a.camera, updatedAt: now }, updatedAt: now,
     });
     await recordAction(ctx, { creatorId: c._id, kind: "idea.start", objectId: ideaId, summary: "chose a three-shot first video" });
     return { ok: true, ideaId };

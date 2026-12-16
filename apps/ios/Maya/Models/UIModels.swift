@@ -347,6 +347,7 @@ struct Opportunity: Decodable, Equatable, Identifiable {
 struct Analytics: Decodable, Equatable {
   let accounts: [AnalyticsAccount]
   let posts: [AnalyticsPost]
+  var experiment: LengthExperiment? = nil
 }
 
 struct AnalyticsAccount: Decodable, Equatable, Identifiable {
@@ -436,9 +437,10 @@ struct AnalyticsPost: Decodable, Equatable, Identifiable, Hashable {
   let headline: Headline
   let multiple: Multiple?
   let diagnosis: String?
+  var promoted: Bool? = nil
 
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
-  static func == (a: AnalyticsPost, b: AnalyticsPost) -> Bool { a.id == b.id && a.headline == b.headline }
+  static func == (a: AnalyticsPost, b: AnalyticsPost) -> Bool { a.id == b.id && a.headline == b.headline && a.promoted == b.promoted && a.multiple == b.multiple && a.diagnosis == b.diagnosis }
 }
 
 struct PostNumbers: Decodable, Equatable {
@@ -450,6 +452,8 @@ struct PostNumbers: Decodable, Equatable {
   var cover: String? = nil
   let caption: String
   let publicCounts: [String: Double?]
+  var promoted: Bool? = nil
+  var promotionRevision: Double? = nil
   let publicAsOf: Double
   let connected: [String: Double?]?
   let connectedAsOf: Double?

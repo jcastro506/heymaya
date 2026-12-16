@@ -314,19 +314,22 @@ export const run = internalAction({
  */
 export const synthesize = internalAction({
   // `said`: their own words, when a correction is why this runs (onboarding/redirect).
-  args: { creatorId: v.id("creators"), mode: v.optional(v.union(v.literal("full"), v.literal("thin"), v.literal("newCreator"))), readFrom: v.optional(v.any()), reason: v.union(v.literal("onboarding"), v.literal("weekly"), v.literal("correction")), said: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), mode: v.optional(v.union(v.literal("full"), v.literal("thin"), v.literal("newCreator"))), readFrom: v.optional(v.any()), reason: v.union(v.literal("onboarding"), v.literal("weekly"), v.literal("correction")), expectedEpoch:v.optional(v.number()), said: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
     const creator = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: args.creatorId });
     if (!creator) return { ok: false, reason: "creator not found" };
+    if (creator.plan.status==="deleting" || (args.expectedEpoch!==undefined && args.expectedEpoch!==(creator.memoryEpoch??0)))
+      return {ok:false,reason:"creator memory changed"};
     const learn = await ctx.runQuery(internal.onboarding.ingest.learnInputs, { creatorId: creator._id });
     if (!learn) return { ok: false, reason: "creator not found" };
-    const fresh = await ctx.runQuery(internal.onboarding.ingest.ownPostsFor, { creatorId: creator._id });
+    const fresh = (await ctx.runQuery(internal.onboarding.ingest.ownPostsFor, { creatorId: creator._id })).filter(p=>p.promotedAt===undefined);
+    const eligible = new Set(fresh.map(p=>p._id));
     const posts = fresh.length;
     const mode: "full" | "thin" | "newCreator" = args.mode ?? (posts <= 4 ? "newCreator" : posts <= 30 ? "thin" : "full");
     const views = fresh.slice(0, 20).map((r) => r.metrics.views).sort((x, y) => x - y);
     const baseline = views.length >= 5 ? views[Math.floor(views.length / 2)] : null;
     const reads = await ctx.runQuery(internal.onboarding.watch.readsFor, { creatorId: creator._id });
-    const cards = reads.map((r) => ({ postId: (r.card as { postId?: string })?.postId ?? "", depth: r.depth, card: r.card }));
+    const cards = reads.filter(r=>eligible.has(r.ownPostId)).map((r) => ({ postId: (r.card as { postId?: string })?.postId ?? "", depth: r.depth, card: r.card }));
     // The honesty rules judge what is stored, not the onboarding counters (which a rewrite inherits, and which read 0 for Instagram-only accounts, live 2026-09-29).
     const facts = { postsRead: posts, watched: cards.filter((c) => c.depth === "watch").length };
     const readFrom = (args.readFrom as Record<string, unknown> | undefined) ?? (learn.dossier as { readFrom?: Record<string, unknown> } | null)?.readFrom ?? { tiktokPosts: 0, instagramPosts: 0, transcripts: 0, watched: cards.filter((c) => c.depth === "watch").length, sampledFromHistory: false };
@@ -392,7 +395,7 @@ export const learnInputs = internalQuery({
       dossier: c.dossier ?? null,
       dossierVersion: c.dossierVersion ?? 0,
       rules: directives.map((d) => d.verbatim),
-      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt).map((n) => n.text),
+      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint > Date.now())).map((n) => n.text),
       taste: summarize((c.affinities ?? []) as Affinity[], Date.now(), 6),
       postedIdeas: ideas.map((i) => (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80)),
     };

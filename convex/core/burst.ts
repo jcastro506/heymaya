@@ -43,9 +43,9 @@ export const HUSH_MS = 6 * 3_600_000;
 /** The one line she says to a hush. */
 export const HUSH_REPLY = "Got it, I'll wait for you.";
 
-type Row = Pick<Doc<"messages">, "_id" | "direction" | "kind" | "ts"> & { withdrawnAt?: number };
+type Row = Pick<Doc<"messages">, "_id" | "direction" | "kind" | "ts"> & { withdrawnAt?: number; memoryExcludedAt?: number; contactEpoch?: number };
 
-const inBurst = (m: Row) => m.direction === "in" && BURST_KINDS.has(m.kind ?? "inbound");
+const inBurst = (m: Row) => m.direction === "in" && m.withdrawnAt === undefined && m.memoryExcludedAt === undefined && BURST_KINDS.has(m.kind ?? "inbound");
 
 /** Pure: their messages since her last outbound, up to and including the target (oldest first). */
 export function burstOf<T extends Row>(rowsAsc: T[], targetId: Id<"messages">): T[] {
@@ -57,7 +57,7 @@ export function burstOf<T extends Row>(rowsAsc: T[], targetId: Id<"messages">): 
     if (prev.direction === "out" && !prev.withdrawnAt) break;
     start--;
   }
-  return rowsAsc.slice(start, end + 1).filter(inBurst);
+  return rowsAsc.slice(start, end + 1).filter(m => inBurst(m) && (m.contactEpoch??0)===(rowsAsc[end].contactEpoch??0));
 }
 
 export type TurnDecision = { act: "run" } | { act: "wait"; ms: number } | { act: "skip"; reason: string };
@@ -111,6 +111,7 @@ export const decide = internalQuery({
 export async function replySuperseded(ctx: MutationCtx, answering: Id<"messages">, now: number): Promise<boolean> {
   const r = await around(ctx, answering);
   if (!r || r.target.direction !== "in") return false;
+  if (r.target.memoryExcludedAt!==undefined || r.target.withdrawnAt!==undefined) return true;
   return superseded({ answering: r.target, newer: r.newer, burstStartTs: r.burst[0]?.ts ?? r.target.ts, now });
 }
 

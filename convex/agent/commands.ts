@@ -51,6 +51,11 @@ export const apply = internalMutation({
       return { body: "I’ll follow your saved texting preferences again.", resumed: true };
     }
     if (a.command === "forget") {
+      if(a.sourceMessageId) {
+        const m=await ctx.db.get(a.sourceMessageId);
+        if(!m || m.creatorId!==c._id || m.direction!=="in" || m.memoryExcludedAt) return {body:""};
+        await ctx.db.patch(m._id,{memoryExcludedAt:now});
+      }
       const live = (c.notes ?? []).filter((n) => !n.tombstonedAt).sort((x, y) => y.at - x.at);
       // A named thing ("about my sister") forgets the newest note that carries those words; an empty match is said plainly, nothing else is touched.
       if (a.topic) {
@@ -81,9 +86,9 @@ export const apply = internalMutation({
         }
         const words = a.topic.toLowerCase().split(/[^a-z0-9']+/).filter((w) => w.length >= 3 && !["the", "that", "this", "about", "what", "told", "said", "you", "and", "for", "with", "thing"].includes(w));
         const hit = live.find((n) => words.some((w) => n.text.toLowerCase().includes(w)));
-        if (!hit) return { body: `i don't have anything kept about ${a.topic}. tell me the line and i'll drop it.` };
+        if (!hit) return { body: "I couldn’t match that to a note. You can pick the exact memory under You in the app." };
         await forgetEvidence(ctx, c, hit);
-        return { body: `forgotten: "${clip(hit.text, 80)}".` };
+        return { body: "I’ve removed that from memory." };
       }
       let last = live[0];
       const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(30);
@@ -94,7 +99,7 @@ export const apply = internalMutation({
       }
       if (!last) return { body: "nothing recent to forget. tell me what you mean and i'll drop it." };
       await forgetEvidence(ctx, c, last);
-      return { body: `forgotten: "${clip(last.text, 80)}".` };
+      return { body: "I’ve removed the last thing I saved about you." };
     }
     // delete: the nine-step procedure (§16.5) runs from Settings after a confirm; never from a text alone.
     return { body: "deleting everything is one tap in your Maya app, under You, so it can't happen by accident from a text." };

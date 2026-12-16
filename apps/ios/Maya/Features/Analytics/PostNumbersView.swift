@@ -4,6 +4,7 @@ import SwiftUI
 /// when the data supports one, and what the platform doesn't share.
 struct PostNumbersView: View {
   let post: AnalyticsPost
+  @State private var previewPromoted: Bool?
   @State private var data: Live<PostNumbers?>
   @Environment(\.openURL) private var openURL
 
@@ -15,12 +16,19 @@ struct PostNumbersView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
-        header
         switch data.state {
         case .loading: SkeletonRows(count: 3)
         case .failed(let m): ErrorNote(message: m)
         case .value(nil): EmptyNote(text: "This post isn't available any more.")
-        case .value(let n?): numbers(n)
+        case .value(let n?):
+          let promoted = previewPromoted ?? n.promoted ?? false
+          header(n, promoted: promoted)
+          if n.platform == "tiktok" {
+            PromotionControl(post: n, promoted: promoted) { next in
+              if Fixtures.enabled { previewPromoted = next }
+            }
+          }
+          numbers(n, promoted: promoted)
         }
       }
       .padding(20)
@@ -39,7 +47,7 @@ struct PostNumbersView: View {
     .task { await data.run() }
   }
 
-  private var header: some View {
+  private func header(_ post: PostNumbers, promoted: Bool) -> some View {
     HStack(alignment: .bottom, spacing: 16) {
       Button { if let u = URL(string: post.url) { openURL(u) } } label: {
         PostCover(url: post.url, stored: post.cover, cornerRadius: 16) { _ in
@@ -55,7 +63,8 @@ struct PostNumbersView: View {
           .font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
           .foregroundStyle(Palette.ink)
         Text(post.headline.what == "reach" ? "people reached" : "views").font(MayaFont.callout).foregroundStyle(Palette.muted)
-        if let m = post.multiple {
+        if promoted { Chip(text: "Promoted", color: Palette.muted) }
+        else if let m = post.multiple {
           Chip(text: "\(Format.multiple(m.value)) your normal \(m.basis == "reach" ? "reach" : "views")", color: m.value >= 1.5 ? Palette.ok : m.value < 0.7 ? Palette.warn : Palette.purple)
         }
         BasisLabel(basis: post.headline.basis, asOfHours: post.headline.asOfHours)
@@ -64,7 +73,7 @@ struct PostNumbersView: View {
   }
 
   @ViewBuilder
-  private func numbers(_ n: PostNumbers) -> some View {
+  private func numbers(_ n: PostNumbers, promoted: Bool) -> some View {
     let tiles = MetricTile.tiles(for: n)
     if !tiles.isEmpty {
       VStack(alignment: .leading, spacing: 12) {
@@ -91,7 +100,7 @@ struct PostNumbersView: View {
       SectionHeader(text: "Her take")
       HStack(alignment: .top, spacing: 12) {
         FlowerMark(size: 24)
-        Text(n.read ?? "Connect your TikTok in Settings and she can tell you how many people it reached, and read why.")
+        Text(promoted ? "These totals may include paid views. I can’t separate them from organic views here." : n.read ?? "Views alone can’t tell us why a video took off or where people stopped watching.")
           .font(MayaFont.body).foregroundStyle(n.read == nil ? Palette.muted : Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -100,7 +109,7 @@ struct PostNumbersView: View {
       .background(Palette.wash, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    if let shape = n.shape, let words = ShapeWords.text(shape) {
+    if !promoted, let shape = n.shape, let words = ShapeWords.text(shape) {
       Label(words, systemImage: shape == "slow_burn" ? "chart.line.uptrend.xyaxis" : shape == "spike" ? "bolt.fill" : "clock")
         .font(MayaFont.callout).foregroundStyle(Palette.ink)
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)

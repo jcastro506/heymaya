@@ -30,6 +30,7 @@ import type { ParsedLink } from "./inbound";
 import { investigate } from "./investigate";
 import { LOOKUPS } from "./playbooks";
 import { clip } from "../lib/clip";
+import { line } from "../lib/cutList";
 
 export const CONFIDENCE_MULTIPLE: Record<string, number> = { strong: 1.8, solid: 1.3, fine: 1.0, weak: 0.7, broken: 0.4 }; // §13.6 (tune)
 
@@ -214,7 +215,45 @@ export function metadataFor(value: NormalizedPost | null, id?: string | null) {
   const duration = value.videoDurationSec ?? null;
   if (!caption && typeof views !== "number" && !duration) return null;
   return { caption, duration, views: typeof views === "number" && views >= 0 ? views : null,
-    author: value.authorHandle, metrics: value.metrics };
+    author: value.authorHandle,
+    postedAt: value.postedAt && value.postedAt>0 ? value.postedAt*(value.postedAt<1e12?1000:1) : null,
+    metrics: value.metrics };
+}
+
+/** A useful comparison when the writer is unavailable or its claim failed review.
+ * Never substitute a count from somebody else's clip. A bare URL is not ownership.
+ */
+export function snapshotReply(input:{
+  post:Pick<OwnPost,"views"|"createTime">|null;
+  metadata:ReturnType<typeof metadataFor>;handle?:string;normal:number|null;card:Card|null;now:number;
+}) {
+  const {post,metadata,handle,normal,card,now}=input;
+  const matched=Boolean(handle && metadata?.author && metadata.author.toLowerCase().replace(/^@/,"")===handle.toLowerCase().replace(/^@/,""));
+  const views=post?.views??metadata?.views;
+  const created=post?.createTime??metadata?.postedAt;
+  const at=created && created<=now ? (now-created)/3_600_000 : null;
+  const comparable=Boolean(post || matched) && normal && normal>0 && at!==null && at>=48;
+  const moment=line(card?.firstSecond,92).replace(/[.!]+$/g,"");
+  const opener=moment ? "The first thing I noticed was the opening. "+moment+"."
+    : !card ? "I couldn’t play the clip." : "";
+  const count=(n:number)=>n.toLocaleString("en-US");
+  if (views==null || !Number.isFinite(views) || views<0) return [opener,
+    "I couldn’t verify a view count for this one. Can you send a screenshot of the post’s Analytics with private details cropped out?"].filter(Boolean).join(" ");
+  const snapshot="The last count I could see was "+count(views)+" views"+
+    (comparable && normal ? " against your usual "+count(normal) : "")+".";
+  const limitation="That count alone can’t tell me how many people saw it in their feed or how many scrolled past.";
+  if (at!==null && at<48) return [opener,snapshot+" That’s less than two days in. I’d give it more time before changing the edit.",limitation].filter(Boolean).join("\n---\n");
+  if (!post && !matched) return [opener,snapshot+" "+limitation,"I can’t match it to your account yet. Could you send the post’s Analytics with personal info cropped out?"].filter(Boolean).join("\n---\n");
+  if (comparable && normal && views>normal) {
+    return [opener,snapshot+" I can’t tell what caused the jump from public counts.",
+      "Did you boost this one or notice anyone sharing it somewhere new?"].filter(Boolean).join("\n---\n");
+  }
+  const hook=(card?.hook as {secondsToHook?:number}|undefined)?.secondsToHook;
+  const overlay=(card?.textOverlay as {timing?:string}|undefined)?.timing;
+  const change=overlay==="later" ? "Try moving the on-screen line to the opening frame. Keep the rest of the cut the same."
+    : typeof hook==="number" && hook>1 ? "Try starting right where the hook lands, then bring the setup back only if you need it."
+    : "On the next one, try leading with a glimpse of the payoff. Keep the topic and length similar so you’re testing one change.";
+  return [opener,snapshot+" "+limitation,change].filter(Boolean).join("\n---\n");
 }
 
 export function watchedCard(text: string | null) {
@@ -356,6 +395,8 @@ export const run = internalAction({
       return { ok:true, reason:"adaptation needs context" };
     }
     const history = await ctx.runQuery(internal.agent.opinion.ownHistory, { creatorId: creator._id });
+    const fallback = a.mode==="own" ? snapshotReply({post:own,metadata,handle:creator.handles.tiktok,
+      normal:history.normal,card,now:Date.now()}) : ownPostFloor(null);
     const skill = a.mode === "own" ? EXPLAIN_POST_SKILL + "\n" + [
       "Use the given ownPost or public metadata, and compare views with their usual only if both values exist. Label a cached count as a snapshot.",
       "A big spike with unknown external distribution needs one short question about promotion or a reshare. A dip needs one change based on a stronger comparable post and a plain admission that views alone can’t separate distribution from scrolling.",
@@ -404,7 +445,7 @@ export const run = internalAction({
       out = r.ok ? parseJson<Out>(r.content) : null;
     }
     if (!out || !Array.isArray(out.citations) || !out.citations.length || typeof out.message !== "string" || !out.message.trim() || !causesOk(out)) {
-      await reply(!r.ok ? READ_WRITER_DOWN : `${card ? "i watched it" : "i looked at it"} but i can't give you a read i'd stand behind right now. give me an hour and send it again?`);
+      await reply(a.mode==="own" && creator.beta ? fallback : !r.ok ? READ_WRITER_DOWN : `${card ? "i watched it" : "i looked at it"} but i can't give you a read i'd stand behind right now. give me an hour and send it again?`);
       return { ok: true, reason: `no grounded opinion: ${r.ok ? `raw=${clip(r.content, 300).replace(/\s+/g, " ")}` : r.reason}` };
     }
     const confidence = (["strong", "solid", "fine", "weak", "broken"] as const).includes(out.confidence as never) ? (out.confidence as "strong" | "solid" | "fine" | "weak" | "broken") : "fine";
@@ -428,7 +469,7 @@ export const run = internalAction({
       judge,
       rewrite: (v) => plain("opinion_rewrite", `\n\nYour previous message was rejected by the critic for: ${v.problems.join(", ")} (${v.note}). Rewrite ONLY the message text, fixing exactly that; keep the same confidence word. Output the message text only, no JSON.\n\nPrevious message:\n${out!.message}`),
       cautious: (v) => plain("opinion_cautious", CAUTIOUS_ASK(v.problems, v.note)),
-      floor: ownPostFloor(own ? { views: own.views, multiple: own.multiple, hoursOld: Math.round((Date.now() - own.createTime) / 3_600_000) } : null),
+      floor: creator.beta ? fallback : ownPostFloor(own ? { views: own.views, multiple: own.multiple, hoursOld: Math.round((Date.now() - own.createTime) / 3_600_000) } : null),
     });
     const text = !card && judged.rung !== "floor"
       ? (transcript ? "i could read the transcript but couldn’t play the clip. " : "i could check the numbers but couldn’t play the clip. ") + judged.text

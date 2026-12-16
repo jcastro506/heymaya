@@ -4,7 +4,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { MESSAGE_DAYS } from "../core/retention";
 import { styleFacts } from "./voice";
 import { splitEvents } from "../taste/separation";
-import { internal } from "../_generated/api";
+import { refreshMemory } from "./refreshMemory";
 import { forgetPartnershipEvidence } from "../partnerships/privacy";
 import { clip } from "../lib/clip";
 
@@ -95,7 +95,7 @@ export async function forgetEvidence(ctx: MutationCtx, creator: Doc<"creators">,
   }
   const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).collect();
   await forgetPartnershipEvidence(ctx, creator._id, excluded, needles, scope?.allPartnerships);
-  for (const r of records) if (r.sourceNoteIds.includes(note.id) || r.sourceMessageIds.some((id) => excluded.has(id)) || needles.some((n) => normalizeMemory(`${r.text} ${r.reason ?? ""}`).includes(n))) await ctx.db.patch(r._id, { active: false, invalidatedAt: now });
+  for (const r of records) if (String(r._id)===note.id || r.sourceNoteIds.includes(note.id) || r.sourceMessageIds.some((id) => excluded.has(id)) || needles.some((n) => normalizeMemory(`${r.text} ${r.reason ?? ""}`).includes(n))) await ctx.db.patch(r._id, { active: false, invalidatedAt: now });
   const notes = creator.notes.map((n) => n.id === note.id || (n.sourceMessageId && excluded.has(n.sourceMessageId)) || needles.some((needle) => normalizeMemory(n.text).includes(needle)) ? { ...n, tombstonedAt: now } : n);
   const memories = await ctx.db.query("memories").withIndex("by_creator_ref", (q) => q.eq("creatorId", creator._id)).collect();
   for (const m of memories) if (notes.some((n) => n.id === m.refId && n.tombstonedAt) || needles.some((n) => normalizeMemory(m.text).includes(n))) await ctx.db.delete(m._id);
@@ -108,14 +108,20 @@ export async function forgetEvidence(ctx: MutationCtx, creator: Doc<"creators">,
     else remaining.push(event);
   }
   const signals = splitEvents(remaining);
-  /**
-   * Review 2026-09-09: blanking the dossier, the taste note and the growth plan here put the creator into
-   * "no dossier yet" mode for up to a week over one forgotten note, and the lane, the plan and the scout gate
-   * all read those fields. The epoch still fences any rewrite that started before this; the prose is rebuilt
-   * NOW from what remains (the note is tombstoned, its sources excluded), and the growth plan, which is theirs
-   * and confirmed, is not memory to forget.
-   */
-  await ctx.db.patch(creator._id, { notes, affinities: signals.preferences, performanceAffinities: signals.performance, signalsSeparatedAt: now, memoryEpoch: (creator.memoryEpoch ?? 0) + 1, updatedAt: now });
-  await ctx.scheduler.runAfter(0, internal.onboarding.ingest.synthesize, { creatorId: creator._id, reason: "correction" });
-  await ctx.scheduler.runAfter(0, internal.taste.profile.rewrite, { creatorId: creator._id });
+  // Older app builds logged the quoted correction in userActions. Remove
+  // those quotes too, so a recent app action can't put it back in context.
+  const recent=await ctx.db.query("userActions").withIndex("by_creator_at",q=>q.eq("creatorId",creator._id)
+    .gte("at",now-14*86_400_000)).order("desc").take(200);
+  for(const r of recent) if (r.kind==="correction.add" || r.kind==="rule.revoke")
+    await ctx.db.patch(r._id,{summary:"updated instructions"});
+  await ctx.db.patch(creator._id, { notes, affinities: signals.preferences, performanceAffinities: signals.performance, signalsSeparatedAt: now, updatedAt: now });
+  await refreshMemory(ctx,creator,"personal");
+}
+
+/** Revoke an active rule and its source in the same transaction. */
+export async function revokeMemoryRule(ctx: MutationCtx,c:Doc<"creators">,r:Doc<"directives">) {
+  if (r.creatorId!==c._id || !r.active || c.plan.status==="deleting") return false;
+  await ctx.db.patch(r._id,{active:false,supersededAt:Date.now()});
+  await forgetEvidence(ctx,c,{id:String(r._id),text:r.verbatim,at:r.createdAt,kind:"fact",sourceMessageId:r.sourceMessageId});
+  return true;
 }

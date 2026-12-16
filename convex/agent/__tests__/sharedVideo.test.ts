@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { asksToAdapt, sharedVideo } from "../sharedVideo";
 import { parseLink } from "../inbound";
-import { metadataFor, watchedCard, missingEvidence } from "../opinion";
+import { inventedRanking } from "../critic";
+import { metadataFor, snapshotReply, watchedCard, missingEvidence } from "../opinion";
 import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
 
 describe("sharing a TikTok from a phone", () => {
@@ -39,5 +40,27 @@ describe("sharing a TikTok from a phone", () => {
     expect(metadataFor(snapshot,"1234")).toMatchObject({views:523,caption:"runner"});
     expect(metadataFor(snapshot,"123")).toBeNull();
     expect(metadataFor(null)).toBeNull();
+  });
+});
+
+describe("public comparisons",()=>{
+  it("uses an exact public snapshot for the creator's missing local post without inventing distribution",()=>{
+    const row = {postId:"123456",metrics:{viewCount:120},postedAt:1756528000,authorHandle:"runner"} as NormalizedPost;
+    const input = {post:null,metadata:metadataFor(row,"123456"),normal:600,handle:"@runner",card:null,now:1756928000000};
+    const msg=snapshotReply(input);
+    expect(msg).toMatch(/120 views against your usual 600/);
+    expect(msg).toMatch(/couldn’t play/);
+    expect(msg).toMatch(/can’t tell.*scrolled/);
+    expect(msg).toMatch(/payoff/);
+    expect(snapshotReply({...input,handle:"someone_else"})).not.toMatch(/your usual/);
+    expect(snapshotReply({...input,now:1756528008000})).toMatch(/less than two days/);
+    expect(snapshotReply({...input,metadata:null})).not.toMatch(/\d/);
+    expect(snapshotReply({...input,card:{firstSecond:"the box opens",textOverlay:{timing:"later"}}})).toMatch(/moving the on-screen line/);
+    expect(snapshotReply({...input,normal:10})).toMatch(/boost.*sharing.*\?/);
+  });
+  it("rejects ranking speculation even with hedging",()=>{
+    for (const x of ["TikTok tends to rank every video on its own early signals.","The algorithm probably pushed it.","You are almost certainly not shadowbanned.", "It's just distribution resetting."])
+      expect(inventedRanking(x),x).toBe(true);
+    expect(inventedRanking("I can’t tell if your post is restricted from views alone.")).toBe(false);
   });
 });

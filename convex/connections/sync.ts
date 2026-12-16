@@ -45,8 +45,8 @@ export function matchOwnPost<T extends { platform: string; postId: string; url: 
 }
 
 /** Pure: their normal reach, the median over posts that have one. */
-export function normalReach(rows: Array<{ connected?: { reach: number | null } | null }>): number | null {
-  const xs = rows.map((r) => r.connected?.reach ?? null).filter((x): x is number => x !== null && x > 0).sort((a, b) => a - b);
+export function normalReach(rows: Array<{ promotedAt?: number; connected?: { reach: number | null } | null }>): number | null {
+  const xs = rows.filter(r=>r.promotedAt===undefined).map((r) => r.connected?.reach ?? null).filter((x): x is number => x !== null && x > 0).sort((a, b) => a - b);
   return xs.length >= 3 ? xs[Math.floor(xs.length / 2)] : null;
 }
 
@@ -67,15 +67,15 @@ export const upsert = internalMutation({
     const c = a.connected as Connected;
     const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"ownPosts">[];
     const match = matchOwnPost(rows, c);
-    const normal = normalReach(rows.filter((r) => r._id !== match?._id));
-    const reachMultiple = c.reach !== null && normal ? Math.round((c.reach / normal) * 100) / 100 : undefined;
+    const normal = normalReach(rows.filter((r) => r._id !== match?._id && r.platform===c.platform));
+    const reachMultiple = match?.promotedAt===undefined && c.reach !== null && normal ? Math.round((c.reach / normal) * 100) / 100 : undefined;
     const connected = { asOf: c.asOf, syncStatus: c.syncStatus, views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, impressions: c.impressions, reach: c.reach, clicks: c.clicks, follows: c.follows, avgWatchMs: c.avgWatchMs, totalWatchMs: c.totalWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate ?? null, profileViews: c.profileViews ?? null, viewSources: c.viewSources ?? null, viewerTypes: c.viewerTypes ?? null, viewerCountries: c.viewerCountries ?? null };
     const now = Date.now();
     if (match) {
       const newer = c.asOf !== null && c.asOf >= match.metricsAsOf;
       await ctx.db.patch(match._id, {
         connected,
-        ...(reachMultiple !== undefined ? { reachMultiple } : {}),
+        reachMultiple,
         ...(newer && c.views !== null ? { history: appendHistory(match.history, { at: c.asOf ?? now, views: c.views }) } : {}),
         ...(newer && c.views !== null ? { metrics: { ...match.metrics, views: c.views, likes: c.likes ?? match.metrics.likes, comments: c.comments ?? match.metrics.comments, shares: c.shares ?? match.metrics.shares, saves: c.saves ?? match.metrics.saves }, metricsAsOf: c.asOf ?? now, source: "zernio" as const } : {}),
       });

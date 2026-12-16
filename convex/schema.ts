@@ -33,9 +33,10 @@ export default defineSchema({
     beta: v.optional(v.object({ slot: v.number(), joinedAt: v.number(), adultConfirmedAt: v.number() })),
     betaAttempts: v.optional(v.object({ since: v.number(), count: v.number() })),
     starterIdea: v.optional(v.id("ideas")),
+    creativeChangedAt: v.optional(v.number()),
     creativePrefs: v.optional(v.object({
-      camera: v.union(v.literal("hands"), v.literal("voice"), v.literal("face")),
-      minutes: v.union(v.literal(10), v.literal(30), v.literal(60)),
+      camera: v.optional(v.union(v.literal("hands"), v.literal("voice"), v.literal("face"))),
+      minutes: v.optional(v.union(v.literal(10), v.literal(30), v.literal(60))),
       updatedAt: v.number(),
     })),
     /** B4: after a distress message, no proactive texts until this time (ms). Replies still flow. */
@@ -382,6 +383,7 @@ export default defineSchema({
     crossPostOf: v.optional(v.id("ownPosts")),
     /** Creator marked this post as promoted. Never treat its views as organic proof. */
     promotedAt: v.optional(v.number()),
+    promotionChangedAt: v.optional(v.number()),
     createTime: v.number(),
     contentType: v.union(v.literal("video"), v.literal("carousel"), v.literal("photo")),
     durationSec: v.optional(v.number()),
@@ -932,6 +934,7 @@ export default defineSchema({
     body: v.string(),
     memoryExcludedAt: v.optional(v.number()), // forgotten source; excluded from context and conversation retrieval
     memoryProcessedAt: v.optional(v.number()),
+    filmingSetting: v.optional(v.boolean()),
     dedupeKey: v.optional(v.string()), // required on every proactive outbound; enforced in messages.ts
     proactive: v.optional(v.boolean()),
     request: v.optional(requestedContact),

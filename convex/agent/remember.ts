@@ -17,6 +17,9 @@ import { REGISTRY } from "../agent/registry";
 import { clip } from "../lib/clip";
 import { cleanNamePart } from "../lib/personName";
 
+import { filmingRequest } from "../core/preferences";
+import { refreshMemory } from "./refreshMemory";
+
 export const REMEMBER_PROMPT = `You read one message a content creator sent to their assistant. Decide, strictly:
 - "note": a concrete fact about their life, plans, schedule, people, or situation that would matter to someone planning content with them later (e.g. "training for Chicago in October", "filming with my sister from now on", "off for two weeks in July"). Quote it in their words, ≤ 200 chars. Give expiresDays if it is time-bound (an event, a trip), else null. If it is a change that leaves something true once it has happened (a move, a new job, a new baby, a wedding, a race or launch they finish), give "after": what stays true, short, in plain words ("lives in Denver now", "ran the Chicago marathon"), else null. kind: "life" (plans, events), "fact" (stable facts), "bit" (a running joke or recurring bit they reference).
 - "rule": a standing instruction to the assistant about what to do or never do ("never suggest dance trends", "don't text before 9", "always give me two options"). Verbatim, ≤ 200 chars.
@@ -33,7 +36,7 @@ export const afterTurn = internalAction({
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId, messageId: a.messageId });
     if (!g?.target || g.target.direction !== "in" || g.target.creatorId !== a.creatorId || g.target.memoryExcludedAt || g.target.memoryProcessedAt) return { note: false, rule: false };
     const text = g.target.body.replace(/^\(voice\)\s*/, "").trim();
-    if (!text || /^https?:\/\//.test(text)) return { note: false, rule: false };
+    if (!text || filmingRequest(text) || (/\b(today|tonight|this once|just for (?:now|this one)|this time)\b/i.test(text) && /\b(hands|voice[ -]?over|face|mins?|minutes?)\b/i.test(text)) || /^https?:\/\//.test(text)) return { note: false, rule: false };
     const r = await callModel(ctx, {
       creatorId: a.creatorId,
       purpose: "remember",
@@ -107,9 +110,11 @@ export const addNote = internalMutation({
       superseded.tombstonedAt = now;
       const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect();
       for (const record of records) if (record.sourceNoteIds.includes(superseded.id) || (superseded.sourceMessageId && record.sourceMessageIds.includes(superseded.sourceMessageId))) await ctx.db.patch(record._id, { active: false, invalidatedAt: now });
-      // A corrected fact bumps the epoch (stale rewrites are refused) and rebuilds the prose now; it never blanks who they are.
-      await ctx.db.patch(c._id, { memoryEpoch: (c.memoryEpoch ?? 0) + 1 });
-      await ctx.scheduler.runAfter(0, internal.onboarding.ingest.synthesize, { creatorId: c._id, reason: "correction" });
+      if(superseded.sourceMessageId && superseded.sourceMessageId!==a.sourceMessageId) {
+        const prior=await ctx.db.get(superseded.sourceMessageId);
+        if(prior?.creatorId===c._id) await ctx.db.patch(prior._id,{memoryExcludedAt:now});
+      }
+      await refreshMemory(ctx,c,"personal");
     }
     const dup = notes.find((n) => !n.tombstonedAt && n.text.toLowerCase().replace(/\s+/g, " ").trim() === norm);
     if (dup) {
