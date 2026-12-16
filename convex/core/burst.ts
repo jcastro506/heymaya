@@ -87,7 +87,11 @@ async function around(ctx: QueryCtx | MutationCtx, messageId: Id<"messages">): P
   if (!target) return null;
   const before = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", target.creatorId).lte("ts", target.ts)).order("desc").take(30)) as Doc<"messages">[];
   const newer = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", target.creatorId).gt("ts", target.ts)).take(30)) as Doc<"messages">[];
-  return { target, burst: burstOf(before.reverse(), target._id), newer };
+  const asc=before.reverse();
+  // Two vendor events can carry the same millisecond. Break ties by storage order.
+  const position = asc.findIndex(m=>m._id===target._id);
+  const tied = position<0 ? [] : asc.slice(position+1);
+  return { target, burst: burstOf(asc, target._id), newer:[...tied,...newer] };
 }
 
 /** For the turn's dispatcher: run, wait, or skip. */
@@ -97,6 +101,8 @@ export const decide = internalQuery({
     const r = await around(ctx, a.messageId);
     if (!r) return { act: "run" };
     const command = r.target.kind === "inbound" && classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command";
+    const until = Math.max(0,...r.burst.map(m=>m.draftIncomingUntil??0));
+    if (!command && until>a.now && !r.newer.some(inBurst)) return {act:"wait",ms:Math.min(4000,until-a.now)};
     return turnDecision({ target: r.target, newer: r.newer, burstStartTs: r.burst[0]?.ts ?? r.target.ts, now: a.now, command });
   },
 });
@@ -114,7 +120,7 @@ export const burstFor = internalQuery({
   handler: async (ctx, a): Promise<Array<{ id: Id<"messages">; kind: string; body: string; fileMime: string | null; hasFile: boolean; ts: number }>> => {
     const r = await around(ctx, a.messageId);
     if (!r) return [];
-    return r.burst.map((m) => ({ id: m._id, kind: m.kind ?? "inbound", body: m.body, fileMime: m.fileMime ?? null, hasFile: Boolean(m.fileId), ts: m.ts }));
+    return r.burst.map((m) => ({ id: m._id, kind: m.kind ?? "inbound", body: m.body, fileMime: m.fileMime ?? null, hasFile: Boolean(m.fileId || m.draftIssue || m.draftIncomingUntil), ts: m.ts }));
   },
 });
 

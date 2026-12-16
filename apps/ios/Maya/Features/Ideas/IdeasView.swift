@@ -17,6 +17,10 @@ struct IdeasView: View {
 
   var body: some View {
     Screen(title: "Ideas") {
+      NavigationLink { EditsView() } label: {
+        Label("Edits", systemImage: "scissors").labelStyle(.titleAndIcon)
+      }.accessibilityIdentifier("ideas.edits")
+    } content: {
       HStack {
         Menu {
           Picker("Show", selection: $practical) {

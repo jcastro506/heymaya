@@ -9,6 +9,7 @@
  */
 
 import { v } from "convex/values";
+import { DRAFT_DAYS, DAY_MS } from "../lib/cutList";
 import { normalViews } from "../core/normal";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -241,7 +242,7 @@ export const recordDraft = internalMutation({
   handler: async (ctx, a): Promise<Id<"messages">> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c?.clerkUserId.startsWith("eval-run:")) throw new Error("only a bench clone gets a synthetic draft");
-    return await ctx.db.insert("messages", { creatorId: a.creatorId, direction: "in", surface: "telegram", body: a.body, kind: "file", fileId: a.fileId, fileMime: a.mime, ts: Date.now() } as never);
+    return await ctx.db.insert("messages", { creatorId: a.creatorId, direction: "in", surface: "telegram", body: a.body, kind: "file", fileId: a.fileId, fileMime: a.mime, draftExpiresAt: Date.now()+DRAFT_DAYS*DAY_MS, ts: Date.now() });
   },
 });
 

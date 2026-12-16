@@ -1,0 +1,315 @@
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import schema from "../../schema";
+import { api, internal } from "../../_generated/api";
+import type { Id } from "../../_generated/dataModel";
+import { modules } from "../../../tests/_modules";
+import { seedCreator } from "../../../tests/lib/creatorRow";
+import { commercial, draftFollowup, draftRequest, durationSeconds, readBeats, resolveSteps, selection, DAY_MS } from "../../lib/cutList";
+import { callModel } from "../../core/llm";
+import { signWebhook } from "../../integrations/linq/client";
+import { watchMedia } from "../../integrations/gemini/client";
+
+vi.mock("../../core/llm",async orig=>({...await orig<typeof import("../../core/llm")>(),callModel:vi.fn()}));
+vi.mock("../../integrations/gemini/client",async orig=>({...await orig<typeof import("../../integrations/gemini/client")>(),watchMedia:vi.fn()}));
+
+const now = Date.UTC(2026,11,12,15);
+const raw = {about:"Opening a box",audioNow:"ambient",voiceCarriesIt:false,pacing:{lengthSec:6},beats:[
+  {scene:"the tape peels away",start:0,end:1.5,confident:true},
+  {scene:"a yellow duck falls out",start:2,end:4,confident:true},
+  {scene:"the lid hits the floor",start:4,end:6,confident:false},
+]};
+const reply = (obj:unknown) => ({ok:true,content:JSON.stringify(obj)}) as Awaited<ReturnType<typeof callModel>>;
+let pick:number;
+function movie(version=0) {
+  const buf = new ArrayBuffer(64);
+  const v=new DataView(buf);
+  v.setUint32(0,64); v.setUint32(4,0x6d6f6f76);
+  v.setUint32(8,56); v.setUint32(12,0x6d766864);
+  v.setUint8(16,version);
+  v.setUint32(version ? 36 : 28,1000);
+  v.setUint32(version ? 44 : 32,6000);
+  return buf;
+}
+async function setup() {
+  const t = convexTest(schema,modules);
+  const me = await t.run(ctx=>seedCreator(ctx,"film",{beta:{slot:1,joinedAt:now,adultConfirmedAt:now},plan:{status:"comped",founding:false,tier:"partner"}}));
+  const other = await t.run(ctx=>seedCreator(ctx,"other"));
+  const app = t.withIdentity({subject:"u_film"});
+  const second = t.withIdentity({subject:"u_other"});
+  let cursor = 0;
+  const files:Id<"_storage">[] = [];
+  const send = async (body:string, video=false, who=me) => {
+    const id = ++cursor;
+    const fileId = video ? await t.run(ctx=>ctx.storage.store(new Blob([movie()],{type:"video/mp4"}))) : undefined;
+    if(fileId) files.push(fileId);
+    const r=await t.mutation(internal.core.imessage.receiveInbound,{creatorId:who,body,kind:video?"file":"inbound",ts:now+id,
+      channelMessageId:"fixture:"+id,fileMime:video?"video/mp4":undefined,fileId});
+    if(!r.messageId) throw Error("missing message");
+    return r.messageId;
+  };
+  const run = (messageId:Id<"messages">) => t.action(internal.agent.converse.run,{creatorId:me,messageId});
+  const out = () => t.run(async ctx=>(await ctx.db.query("messages").withIndex("by_creator_and_ts",q=>q.eq("creatorId",me)).collect())
+    .filter(m=>m.direction==="out").map(m=>m.body));
+  const guides = async()=>await app.query(api.agent.draftGuide.list,{})??[];
+  return {t,me,other,app,second,files,send,run,out,guides};
+}
+beforeEach(()=>{
+  vi.useFakeTimers({now});
+  pick=1;
+  vi.mocked(watchMedia).mockResolvedValue({ok:true,text:JSON.stringify(raw),usage:{costUsd:.01,promptTokens:5,outputTokens:10}});
+  vi.mocked(callModel).mockImplementation(async (_,a)=>{
+    if(a.purpose==="edit_guide")return reply({title:"Duck unboxing",steps:[
+      {clip:pick,beat:2,why:"The surprise is immediate."},{clip:pick,beat:1,why:"Now the tape sound explains the reveal."},
+    ]});
+    if(a.purpose.startsWith("critic"))return reply({pass:true,problems:[],note:""});
+    if(a.purpose==="finish")return reply({answering:"full",reaction:"the duck caught me off guard.",read:"start there.",
+      captions:[{text:"duck delivery",shape:"usual",why:"box"},{text:"who mailed this duck?",shape:"question",why:"mail"}],
+      sounds:[{name:"Fake Song",source:"made-up",why:"fast",howToUse:"up",platform:"tiktok",clipId:"10001"}]});
+    if(a.purpose==="hush")return reply("no");
+    return reply({});
+  });
+});
+afterEach(()=>{ vi.clearAllTimers();vi.useRealTimers();vi.resetAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals(); });
+
+describe("unposted footage",()=>{
+  it("checks the real movie clock, declining corrupt, unsupported or contradictory timestamps",()=>{
+    expect(durationSeconds(movie())).toBe(6);
+    expect(durationSeconds(movie(1))).toBe(6);
+    expect(durationSeconds(movie(9))).toBeNull();
+    for(let n=0;n<64;n++) expect(durationSeconds(movie().slice(0,n))).toBeNull();
+    expect(readBeats(raw,6)).toEqual([{scene:"the tape peels away",start:0,end:1.5},{scene:"a yellow duck falls out",start:2,end:4},{scene:"the lid hits the floor"}]);
+    for(const duration of [null,7,38])expect(readBeats(raw,duration).every(b=>b.start===undefined)).toBe(true);
+    const odd=readBeats({...raw,beats:[...raw.beats,{scene:"bounce",start:4,end:9,confident:true},{scene:"at 2:00 it opens",start:7,end:9,confident:true}]},6);
+    expect(odd.at(-1)).toEqual({scene:"bounce"});
+    const cards=[{n:3,card:raw,beats:odd}];
+    expect(resolveSteps([{clip:1,beat:1,why:"winner"},{clip:3,beat:9,why:"skipped"},{clip:3,beat:1,why:"after 35 seconds"},{clip:3,beat:1,why:"99% retention"}],cards,"edit")).toEqual([]);
+  });
+  it("follows the actual request, preserving optional extras and clip numbers",()=>{
+    expect(selection(6,"")).toEqual({indices:[2,3,4,5],omitted:2,corrected:0});
+    expect(selection(4,"[video 1]\n[video 2]\noops wrong ones\n[video 3]\n[video 4]")).toEqual({indices:[2,3],omitted:0,corrected:2});
+    expect(draftRequest("what should i cut? no music",true)).toBe("edit");
+    expect(draftRequest("which one",true)).toBe("choose");
+    expect(draftRequest("caption please, skip the music",true)).toBe("caption");
+    expect(draftRequest("is this any good?? no idea what to caption it",true)).toBe("readCaption");
+    expect(draftRequest("what sound?",true)).toBe("sound");
+    expect(draftRequest("[video 1]",true)).toBe("read");
+    expect(draftRequest("[video 1]",false)).toBe("full");
+    expect(commercial("gifted, for a brand deal")).toBe(true);
+  });
+  it("ignores corrected files, keeps the surviving clip's number and produces only one answer and guide on retry",async()=>{
+    const {send,run,guides,out,files,t}=await setup();
+    pick=4;
+    await send("",true); await send("",true); await send("oh wrong ones"); await send("",true); await send("",true);
+    const target=await send("help me edit these");
+    vi.mocked(watchMedia).mockRejectedValueOnce(new Error("fixture exploded with secret internals"));
+    await run(target);
+    await run(target);
+    const result=await guides();
+    expect(result).toHaveLength(1);
+    expect(result[0].guide).toMatchObject({kind:"edit",sourceCount:4,unavailable:[3],omitted:0});
+    expect(result[0].guide.steps.map(x=>[x.clip,x.start])).toEqual([[4,2],[4,0]]);
+    expect(await out()).toHaveLength(1);
+    expect((await out())[0]).toMatch(/clip 4.*around 2–4s/i);
+    expect((await out())[0]).toMatch(/open clip 3/);
+    expect((await out())[0]).not.toMatch(/secret|song|caption/i);
+    expect(watchMedia).toHaveBeenCalledTimes(2);
+    const stored=await t.run(ctx=>ctx.db.query("finishes").first());
+    expect(stored?.fileId).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain(files[0]);
+    expect(await t.run(ctx=>ctx.db.query("costEvents").collect())).toHaveLength(1);
+  });
+  it("on six clips, only watches the last four and tells the creator which it chose",async()=>{
+    const {send,run,out,guides}=await setup();
+    pick=5;
+    for(let i=0;i<6;i++)await send("",true);
+    await run(await send("which one should i post?"));
+    expect(watchMedia).toHaveBeenCalledTimes(4);
+    expect((await out())[0]).toMatch(/clip 5[\s\S]*last four/i);
+    expect((await guides())[0].guide.steps).toHaveLength(1);
+  });
+  it("reacts to a single clip without selling more tasks and respects a resend", async()=>{
+    const {send,run,out,guides}=await setup();
+    await run(await send("",true));
+    expect((await out())[0]).not.toMatch(/caption|song|sound|edit|reminder/i);
+    expect((await guides())[0].guide.kind).toBe("read");
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+  });
+  it("reuses earlier analysis on a new turn and never claims to see an inaccessible file",async()=>{
+    const {t,me,send,out}=await setup();
+    const clip=await send("",true);
+    const target=await send("how should i trim it?");
+    await t.action(internal.agent.finish.run,{creatorId:me,messageId:clip});
+    expect(await out()).toHaveLength(0);
+    await t.action(internal.agent.finish.run,{creatorId:me,messageId:target,videoIds:[clip],transcript:"[video 1]\nhelp me edit this"});
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    expect(await out()).toHaveLength(1);
+    vi.setSystemTime(now+1000);
+    const failed=await send("",true);
+    await t.run(ctx=>ctx.db.patch(failed,{fileId:undefined}));
+    await t.action(internal.agent.finish.run,{creatorId:me,messageId:failed});
+    expect((await out()).at(-1)).toMatch(/couldn’t play/i);
+  });
+  it("separates a paid audio request from a caption request and rejects invented sounds", async()=>{
+    const {send,run,out,t}=await setup();
+    await run(await send("what song fits this paid post?",true));
+    expect((await out())[0]).toMatch(/commercial music library/i);
+    expect((await out())[0]).not.toMatch(/Fake Song|duck delivery/);
+    expect(await t.run(ctx=>ctx.db.query("finishes").first())).toMatchObject({sounds:[],dropped:["Fake Song"]});
+  });
+  it("rechecks a rewrite, withholds a second risky caption and stores no rejected draft",async()=>{
+    const {send,run,out,t}=await setup();
+    let checks=0;
+    vi.mocked(callModel).mockImplementation(async(_,a)=>{
+      if(a.purpose==="finish" || a.purpose==="finish_rewrite") return reply({
+        captions:[{text:"i got the golden ticket"},{text:"we just won a golden ticket"}],
+        sounds:[],reaction:"the opening is cute",
+      });
+      if(a.purpose.startsWith("critic")) { checks++; return reply({pass:false,problems:["unsupported_claim"],note:"a claim"}); }
+      return reply({});
+    });
+    await run(await send("i need a caption",true));
+    expect(checks,JSON.stringify(vi.mocked(callModel).mock.calls.map(([,r])=>r.purpose))).toBe(2);
+    expect((await out())[0]).not.toMatch(/golden ticket/i);
+    expect(await t.run(ctx=>ctx.db.query("finishes").collect())).toHaveLength(0);
+  });
+  it("uses only the last draft for an immediate follow-up, including its paid status and corrections",async()=>{
+    const {send,run,out,t}=await setup();
+    await send("",true);
+    await send("wrong one");
+    pick=2;
+    await run(await send("sponsored",true));
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(now+50_000);
+    const target=await send("ok caption?");
+    await t.run(ctx=>ctx.db.patch(target,{ts:now+40_000}));
+    await run(target);
+    expect((await out()).at(-1)).toMatch(/clip 2[\s\S]*duck delivery/i);
+    vi.setSystemTime(now+100_000);
+    const more=await send("also what song should i use?");
+    await t.run(ctx=>ctx.db.patch(more,{ts:now+90_000}));
+    await run(more);
+    expect((await out()).at(-1)).toMatch(/commercial music library/i);
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    expect(await t.run(ctx=>ctx.db.query("finishes").collect())).toHaveLength(3);
+    for(const text of ["why this song?", "do you remember this caption?", "what should i edit in general?", "new post caption", "never use hashtags"])
+      expect(draftFollowup(text)).toBe(false);
+  });
+  it("isolates ownership, explicit linking, stale changes, removal and export",async()=>{
+    const {app,t,second,send,run,guides}=await setup();
+    await run(await send("order these",true));
+    const g=(await guides())[0];
+    expect(g.ideaId).toBeNull();
+    const mine=await app.mutation(api.ui.project,{title:"my edit",stage:"filmed"});
+    const theirs=await second.mutation(api.ui.project,{title:"their project",stage:"filmed"});
+    const args={finishId:g.id,ideaId:mine.ideaId,revision:0};
+    expect(await second.query(api.agent.draftGuide.list,{})).toEqual([]);
+    expect(await t.query(api.agent.draftGuide.list,{})).toBeNull();
+    expect((await second.mutation(api.agent.draftGuide.link,args)).ok).toBe(false);
+    expect((await app.mutation(api.agent.draftGuide.link,{...args,ideaId:theirs.ideaId})).ok).toBe(false);
+    expect((await app.mutation(api.agent.draftGuide.link,args)).ok).toBe(true);
+    expect((await app.mutation(api.agent.draftGuide.link,{finishId:g.id,revision:0})).ok).toBe(false);
+    expect((await guides())[0].ideaId).toBe(mine.ideaId);
+    expect(JSON.stringify(await app.query(api.account.deletion.exportMine,{}))).toContain("Duck unboxing");
+    expect(await second.mutation(api.agent.draftGuide.remove,{finishId:g.id})).toBe(false);
+    expect(await app.mutation(api.agent.draftGuide.remove,{finishId:g.id})).toBe(true);
+    expect(await guides()).toEqual([]);
+  });
+  it("expires file and watch data before the private guide and retains the text",async()=>{
+    const {t,files,send,run,guides}=await setup();
+    const mid=await send("how do i edit it?",true);
+    await run(mid);
+    expect((await t.run(ctx=>ctx.db.get(mid)))?.draftWatch).toBeDefined();
+    await t.mutation(internal.core.retention.nightly,{now:now+8*DAY_MS});
+    expect(await t.run(ctx=>ctx.storage.get(files[0]))).toBeNull();
+    expect((await t.run(ctx=>ctx.db.get(mid)))?.draftWatch).toBeUndefined();
+    expect(await guides()).toHaveLength(1);
+    vi.setSystemTime(now+31*DAY_MS);
+    expect(await guides()).toHaveLength(0);
+    await t.mutation(internal.core.retention.nightly,{});
+    expect(await t.run(ctx=>ctx.db.query("finishes").collect())).toEqual([]);
+    expect((await t.run(ctx=>ctx.db.get(mid)))?.body).toContain("edit");
+  });
+});
+
+const phone = "+12025550161";
+async function album(sizes:number[]=[180,180,180],caption="what order should i edit these in?") {
+  const test=await setup();
+  const {t,me}=test;
+  const secret = "whsec_"+btoa("isolated-test-transport");
+  vi.stubEnv("LINQ_WEBHOOK_SECRET",secret);
+  vi.stubEnv("LINQ_API_KEY","");
+  vi.stubEnv("CLAW_API_KEY","");
+  vi.stubGlobal("fetch",vi.fn(()=>Promise.reject(new Error("unexpected network"))));
+  await t.run(ctx=>ctx.db.patch(me,{phone,channel:{kind:"imessage",paired:true,pairedAt:now-30*DAY_MS}}));
+  const body=JSON.stringify({event_type:"message.received",event_id:"event",data:{
+    chat:{id:"chat",is_group:false},id:"album",direction:"inbound",sender_handle:{handle:phone},sent_at:new Date(now).toISOString(),
+    parts:[{type:"text",value:caption},...sizes.map((size,i)=>({type:"media",url:"https://example.invalid/"+i,mime_type:"video/mp4",size_bytes:size}))],
+  }});
+  const headers={"webhook-id":"event","webhook-timestamp":String(now/1000),"webhook-signature":await signWebhook(secret,"event",now/1000,body)};
+  const submit=async()=>expect((await t.fetch("/linq/webhook",{method:"POST",body,headers})).status).toBe(200);
+  await submit();
+  await submit();
+  const rows=await t.run(ctx=>ctx.db.query("messages").withIndex("by_creator_and_ts",q=>q.eq("creatorId",me)).collect());
+  const ids=rows.map(r=>r._id);
+  const complete=async (i:number,fail=false)=>{
+    const fileId=fail?undefined:await t.run(ctx=>ctx.storage.store(new Blob([movie()],{type:"video/mp4"})));
+    const ok=await t.mutation(internal.core.videoBatch.complete,{messageId:ids[i],fileId,tooBig:false});
+    return {ok,fileId};
+  };
+  const ready=async(messageId=ids[ids.length-1])=>t.query(internal.core.burst.decide,{messageId,now:Date.now()});
+  return {...test,ids,rows,complete,ready};
+}
+
+describe("signed phone video batches",()=>{
+  it("reserves one turn on duplicate webhooks, waits on unfinished downloads and preserves the original positions",async()=>{
+    const {t,run,out,guides,ids,rows,ready,complete}=await album();
+    expect(rows.map(r=>r.channelMessageId)).toEqual(["album:att0","album:att1","album:att2"]);
+    expect((await t.run(ctx=>ctx.db.query("jobs").collect())).filter(j=>j.kind==="converse")).toHaveLength(1);
+    vi.setSystemTime(now+18_000);
+    expect((await complete(2)).ok).toBe(true);
+    expect((await ready()).act).toBe("wait");
+    await complete(1,true);
+    await complete(0);
+    expect((await ready()).act).toBe("run");
+    pick=3;
+    await run(ids[2]);
+    expect(watchMedia).toHaveBeenCalledTimes(2);
+    expect((await guides())[0].guide).toMatchObject({sourceCount:3,unavailable:[2]});
+    expect((await out())[0]).toMatch(/clip 3[\s\S]*open clip 2/i);
+  });
+  it("rejects late storage writes after the bounded wait and lets a more recent question own the answer",async()=>{
+    const {t,ids,send,ready,complete,run,out}=await album();
+    const last=await send("which one should i post?");
+    vi.setSystemTime(now+20_000);
+    expect((await ready(ids[2])).act).toBe("skip");
+    expect((await ready(last)).act).toBe("wait");
+    await complete(0);
+    await complete(1);
+    vi.setSystemTime(now+135_000);
+    expect((await ready(last)).act).toBe("run");
+    const late=await complete(2);
+    expect(late.ok).toBe(false);
+    expect(await t.run(ctx=>ctx.storage.get(late.fileId!))).toBeNull();
+    await run(last);
+    expect((await out())[0]).toMatch(/open clip 3/);
+  });
+  it("does not download over-limit files or the earliest files of a long album",async()=>{
+    const {rows}=await album([140,150,161e6,90,10,15]);
+    expect(rows.map(r=>r.draftIssue)).toEqual(["omitted","omitted","size",undefined,undefined,undefined]);
+    expect(rows.filter(r=>r.draftIncomingUntil)).toHaveLength(3);
+    expect(watchMedia).not.toHaveBeenCalled();
+  });
+  it("honors STOP even on a message with clips",async()=>{
+    const {rows}=await album([100,100],"STOP");
+    expect(rows).toEqual([]);
+    expect(watchMedia).not.toHaveBeenCalled();
+  });
+  it("discards a download racing a channel change",async()=>{
+    const {me,t,complete}=await album();
+    await t.run(ctx=>ctx.db.patch(me,{contactEpoch:1}));
+    const late=await complete(1);
+    expect(late.ok).toBe(false);
+    expect(await t.run(ctx=>ctx.storage.get(late.fileId!))).toBeNull();
+  });
+});

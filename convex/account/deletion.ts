@@ -92,7 +92,7 @@ export const exportMine = query({
       calendarBlocks: await pick("calendarBlocks"),
       tasteEvents: await pick("tasteEvents"),
       personalRecords: await pick("personalRecords"),
-      finishes: (await pick("finishes")).map(r => ({ createdAt: "createdAt" in r ? r.createdAt : null, captions: "captions" in r ? r.captions : [], sounds: "sounds" in r ? r.sounds : [] })),
+      finishes: (await pick("finishes")).map(r => ({ createdAt: "createdAt" in r ? r.createdAt : null, captions: "captions" in r ? r.captions : [], sounds: "sounds" in r ? r.sounds : [], guide: "guide" in r ? r.guide : null, ideaId: "ideaId" in r ? r.ideaId : null })),
       memories: await pick("memories"),
       userActions: await pick("userActions"),
       trackedAccounts: await pick("trackedAccounts"),

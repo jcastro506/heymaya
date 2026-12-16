@@ -9,6 +9,7 @@
  * retry storm from a relay is worse than one lost ack.
  */
 
+import { acceptMedia } from "../core/videoBatch";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { parseClawEvent, SIGNATURE_HEADER, verifySignature } from "../integrations/claw/client";
@@ -30,6 +31,7 @@ export const imessageWebhookHttp = httpAction(async (ctx, request) => {
 
   if (event.type === "message") {
     if (event.isGroup) return ok(); // She talks to one person at a time.
+    if (await acceptMedia(ctx,{...event,media:event.attachments})) return ok();
     for (const [i, att] of event.attachments.entries()) {
       await ctx.scheduler.runAfter(0, internal.core.imessage.handleAttachment, { from: event.from, url: att.url, mimeType: att.mimeType, caption: i === 0 ? event.text || undefined : undefined, channelMessageId: `${event.messageId}:att${i}`, ts: event.sentAt });
     }

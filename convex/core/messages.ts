@@ -212,7 +212,7 @@ async function writeOutbound(
   const plain = checkPlainLanguage(row.body, ownName);
   if (!plain.ok) {
     console.error(
-      `[messages] redacted ${plain.redacted.join(", ")} from ${row.dedupeKey}: ${row.body}`,
+      `[messages] redacted ${plain.redacted.join(", ")} from outbound ${row.kind ?? "message"}`,
     );
   }
 

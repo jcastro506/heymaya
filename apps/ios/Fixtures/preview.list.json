@@ -1,0 +1,39 @@
+[
+  {
+    "id": "example-cut",
+    "revision": 0,
+    "ideaId": null,
+    "createdAt": 1797381000000,
+    "guide": {
+      "title": "The runaway shoelace",
+      "kind": "edit",
+      "sourceCount": 3,
+      "omitted": 0,
+      "unavailable": [
+        2
+      ],
+      "expiresAt": 1799973000000,
+      "steps": [
+        {
+          "clip": 3,
+          "scene": "The lace slips free again.",
+          "why": "We see the problem before you explain it.",
+          "start": 2.5,
+          "end": 4
+        },
+        {
+          "clip": 1,
+          "scene": "You pull the loops tight.",
+          "why": "Seeing the knot up close makes the next shot funnier."
+        },
+        {
+          "clip": 3,
+          "scene": "Your shoe stays behind as you take off.",
+          "why": "Cut right there and let the empty shoe land the joke.",
+          "start": 5,
+          "end": 7
+        }
+      ]
+    }
+  }
+]

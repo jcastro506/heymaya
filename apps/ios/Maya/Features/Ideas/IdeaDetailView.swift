@@ -49,6 +49,7 @@ struct IdeaDetailView: View {
             }.buttonStyle(.plain)
           }
           if idea.isOpen && outcome == nil { ProjectControls(idea: idea) }
+          if idea.project != nil { ProjectEditsLink(idea: idea) }
           if let list = idea.shotList, !list.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
               SectionHeader(text: "Shot list")

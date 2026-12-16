@@ -1,3 +1,4 @@
+import { beat, editGuide } from "./lib/cutList";
 import { attentionPace, requestedContact } from "./lib/contact";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
@@ -90,7 +91,7 @@ export default defineSchema({
     /** They said no week plans (2026-11-12, core/routines setWeekPlans): the Sunday plan isn't sent; "plan my week" still is. */
     weekPlansOffAt: v.optional(v.number()),
     /** A video they send with no question gets a one-line reaction, not captions and sounds (core/routines setVideoReplies). */
-    videoReplies: v.optional(v.literal("react")),
+    videoReplies: v.optional(v.union(v.literal("react"),v.literal("full"))),
     /** Brands she pitched them, when the text went out (core/editor afterSent): not pitched again for four weeks. */
     dealBrandsSaid: v.optional(v.array(v.object({ brand: v.string(), at: v.number() }))),
     /** The deals pipeline (partnerships/pipeline): the message where they said yes, which every pipeline action cites. */
@@ -724,6 +725,14 @@ export default defineSchema({
     messageId: v.id("messages"), // the draft they sent
     fileId: v.optional(v.id("_storage")),
     card: v.any(), // what she saw and heard in the draft
+    guide: v.optional(editGuide),
+    ideaId: v.optional(v.id("ideas")),
+    linkedAt: v.optional(v.number()),
+    // A finish is advice, never a second copy of a file. Clip positions refer to the source burst.
+    sourceMessages: v.optional(v.array(v.id("messages"))),
+    skipThrough: v.optional(v.number()),
+    commercial: v.optional(v.boolean()),
+    expiresAt: v.optional(v.number()),
     captions: v.array(v.object({ text: v.string(), shape: v.string(), why: v.string() })),
     sounds: v.array(v.object({ name: v.string(), clipId: v.optional(v.string()), platform: v.string(), source: v.string(), why: v.string(), howToUse: v.string(), licensedForBusiness: v.optional(v.boolean()) })),
     dropped: v.optional(v.array(v.string())), // sounds she named that no lookup backed; removed by code
@@ -734,7 +743,10 @@ export default defineSchema({
     /** She asked "your voice, or a song over it?" and is waiting; their answer picks the sound (24 h). */
     soundAskAt: v.optional(v.number()),
     createdAt: v.number(),
-  }).index("by_creator", ["creatorId", "createdAt"]),
+  }).index("by_creator", ["creatorId", "createdAt"])
+    .index("by_message", ["messageId"])
+    .index("by_outcome_post", ["creatorId", "outcome.ownPostId"])
+    .index("by_expiry", ["expiresAt"]),
 
   // Evidence-linked decisions, experiences and style history. No inferred action completion.
   personalRecords: defineTable({
@@ -936,6 +948,11 @@ export default defineSchema({
     fileId: v.optional(v.id("_storage")), // an inbound file, stored for the classifier (§15.3)
     fileMime: v.optional(v.string()),
     fileUniqueId: v.optional(v.string()),
+    draftExpiresAt: v.optional(v.number()),
+    draftIncomingUntil: v.optional(v.number()),
+    draftIssue: v.optional(v.union(v.literal("size"),v.literal("download"),v.literal("omitted"),v.literal("album"),v.literal("mixed"))),
+    draftWatch: v.optional(v.object({ card: v.any(), beats: v.array(beat) })),
+    draftLease: v.optional(v.number()),
     buttons: v.optional(v.array(v.object({ id: v.string(), label: v.string() }))),
     links: v.optional(v.array(v.string())),
     // §22: an album of frames that rides after the text, one Telegram media group.
@@ -951,6 +968,7 @@ export default defineSchema({
     .index("by_creator", ["creatorId"])
     .index("by_creator_tg_message", ["creatorId", "telegramMessageId"])
     .searchIndex("by_body", { searchField: "body", filterFields: ["creatorId", "memoryExcludedAt"] })
+    .index("by_draft_expiry", ["draftExpiresAt"])
     .index("by_creator_and_ts", ["creatorId", "ts"])
     .index("by_creator_direction_kind", ["creatorId", "direction", "kind", "ts"])
     .index("by_creator_and_dedupe", ["creatorId", "dedupeKey"])

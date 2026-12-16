@@ -125,7 +125,7 @@ export const setVideoReplies = internalMutation({
   handler: async (ctx, a): Promise<{ ok: boolean; body: string }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return { ok: false, body: "no account" };
-    await ctx.db.patch(c._id, { videoReplies: a.mode === "react" ? "react" : undefined, updatedAt: Date.now() });
+    await ctx.db.patch(c._id, { videoReplies: a.mode === "react" ? "react" : c.beta ? "full" : undefined, updatedAt: Date.now() });
     return { ok: true, body: a.mode === "react" ? "set: a video with no question gets a short reaction; captions and sounds only when they ask" : "set: a video with no question gets your reaction, a caption and a sound" };
   },
 });

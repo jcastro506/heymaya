@@ -66,6 +66,7 @@ describe("the pending question (fail-closed)", () => {
       return { a, b, msg };
     });
     const id = await t.mutation(internal.agent.finish.record, { creatorId: a, messageId: msg, card: talking, captions: [], sounds: [], dropped: [], lookups: [], soundPlan: "ask", soundAskAt: Date.now() });
+    if (!id) throw new Error("test finish should be recorded");
     expect(await t.query(internal.agent.finish.pendingSoundAsk, { creatorId: a, now: Date.now() })).toMatchObject({ id, plan: "ask" });
     expect(await t.query(internal.agent.finish.pendingSoundAsk, { creatorId: b, now: Date.now() })).toBeNull();
     expect(await t.query(internal.agent.finish.pendingSoundAsk, { creatorId: a, now: Date.now() + SOUND_ASK_MS + 1 })).toBeNull();

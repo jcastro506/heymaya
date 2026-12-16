@@ -19,6 +19,14 @@ export const nightly = internalMutation({
   handler: async (ctx, a): Promise<{ messages: number; calendarEvents: number; oauthStates: number }> => {
     const now = a.now ?? Date.now();
     let messages = 0, calendarEvents = 0, oauthStates = 0;
+    // Incoming videos and watch cards have a much shorter life than the text conversation.
+    const expired = await ctx.db.query("messages").withIndex("by_draft_expiry",q=>q.gt("draftExpiresAt",0).lte("draftExpiresAt",now)).take(BATCH);
+    for (const m of expired) {
+      if (m.fileId && await ctx.db.system.get(m.fileId)) await ctx.storage.delete(m.fileId);
+      await ctx.db.patch(m._id, {fileId:undefined, fileUniqueId:undefined, draftWatch:undefined, draftExpiresAt:undefined, draftLease:undefined, draftIncomingUntil:undefined, draftIssue:undefined});
+    }
+    const finishes = await ctx.db.query("finishes").withIndex("by_expiry",q=>q.gt("expiresAt",0).lte("expiresAt",now)).take(BATCH);
+    for (const f of finishes) await ctx.db.delete(f._id);
     const oldMessages = (await ctx.db.query("messages").filter((q) => q.lt(q.field("ts"), now - MESSAGE_DAYS * 86_400_000)).take(BATCH)) as Doc<"messages">[];
     for (const m of oldMessages) {
       if (m.fileId) await ctx.storage.delete(m.fileId).catch(() => undefined);

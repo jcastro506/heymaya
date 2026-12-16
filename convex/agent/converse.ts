@@ -28,6 +28,7 @@ import { enqueueRender } from "./frames";
 import { CONVERSATIONAL_ONBOARDING } from "../onboarding/conversation";
 import { PARTNERSHIP_SKILL } from "../partnerships/contracts";
 import { PITCH_PLAYBOOK } from "../partnerships/pitch";
+import { draftFollowup } from "../lib/cutList";
 import { soundPlan } from "./finish";
 import { burstTranscript, HUSH_REPLY, isVideo } from "../core/burst";
 
@@ -279,7 +280,10 @@ export const run = internalAction({
     const targetIsVideo = route.route === "file" && route.media === "video";
     if (burstVideos.length && (targetIsVideo || (route.route === "text" && target.kind === "inbound"))) {
       const last = burstVideos[burstVideos.length - 1];
-      const kind = await ctx.runAction(internal.agent.moment.kindOfMedia, { messageId: last.id });
+      // A submitted draft gets one watch. A request for an idea on location still reaches the moment skill.
+      const asksForScene = /\b(what (?:can|should) i (?:film|shoot)|give me an idea|i.m (?:here|at)|shoot here)\b/i.test(burst.map(b=>b.body).join(" "));
+      const kind = (creator.beta || burstVideos.length > 1) && !asksForScene ? "draft" :
+        await ctx.runAction(internal.agent.moment.kindOfMedia, { messageId: last.id });
       if (kind !== "scene") {
         const r = await ctx.runAction(internal.agent.finish.run, { creatorId: creator._id, messageId: target._id, videoIds: burstVideos.map((b) => b.id), transcript: burstTranscript(burst) });
         return { ok: r.ok, reason: r.reason };
@@ -628,6 +632,17 @@ export const run = internalAction({
     if (intent.intent === "check_in") {
       await ctx.runAction(internal.agent.care.checkIn, { creatorId: creator._id, messageId: target._id });
       return { ok: true, reason: "check_in" };
+    }
+    // The common second text after a draft is just “caption?”. Reuse only the last
+    // conversation's still-valid watch. Never reopen an older video on a new topic.
+    if (creator.beta && !args.rerouted && target.kind==="inbound" && lastOut?.dedupeKey?.startsWith("finish:") && draftFollowup(burstText)) {
+      const p = await ctx.runQuery(internal.agent.draftGuide.previous,{creatorId:creator._id});
+      if (p && p.key===lastOut.dedupeKey) {
+        return await ctx.runAction(internal.agent.finish.run,{
+          creatorId:creator._id,messageId:target._id,videoIds:p.videoIds,transcript:burstText,
+          skipThrough:p.skipThrough,paid:p.paid,reuseOnly:true,
+        });
+      }
     }
     // §1 chat is complete: the same rows the Settings controls write, from a sentence.
     if (intent.intent === "manage") {

@@ -1,3 +1,4 @@
+import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
 /**
  * The phone-number channel (plan §23, Sprint 6): iMessage, RCS and SMS through Claw
  * Messenger. Everything on this side of the vendor client: who a phone belongs to, the
@@ -189,6 +190,7 @@ export const receiveInbound = internalMutation({
       telegramMessageId: a.aboutChannelMessageId,
       fileId: a.fileId,
       fileMime: a.fileMime,
+      draftExpiresAt: a.fileMime?.toLowerCase().startsWith("video/") ? Date.now() + DRAFT_DAYS * DAY_MS : undefined,
       fileUniqueId: a.fileId ? a.channelMessageId : undefined,
       ts: a.ts ?? Date.now(),
     });
@@ -377,7 +379,11 @@ export const handleAttachment = internalAction({
     const mime = got.mime;
     const storageId = got.storageId as Id<"_storage">;
     const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: a.caption ?? "", kind: "file", channelMessageId: a.channelMessageId, fileId: storageId, fileMime: mime, ts: a.ts });
-    if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
+    if (!r.recorded || !r.messageId) {
+      // Two redeliveries can finish downloading together. Only the transaction winner owns its blob.
+      await ctx.storage.delete(storageId).catch(() => undefined);
+      return { ok:r.reason === "duplicate event", reason:r.reason };
+    }
     await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
     await ctx.runMutation(internal.core.jobs.enqueue, { kind: "converse", idempotencyKey: `converse:${r.messageId}`, creatorId: known.creatorId, payloadJson: JSON.stringify({ messageId: r.messageId, kind: "file", mime }) });
     return { ok: true };
