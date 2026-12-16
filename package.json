@@ -23,6 +23,10 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^7.8.4",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
     "convex": "^1.45.0",
     "convex-helpers": "^0.1.124",
     "devices.css": "^0.2.0",
