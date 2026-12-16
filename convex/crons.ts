@@ -69,6 +69,7 @@ crons.daily("sound signals", { hourUTC: 12, minuteUTC: 30 }, internal.scout.soun
 crons.hourly("operator alerts", { minuteUTC: 20 }, internal.core.timedJobs.run, { job: "operator alerts" });
 
 // Retention (§16.5): messages 12 months, calendar fields 90 days rolling, expired oauth states; nightly, bounded.
+crons.interval("expire vendor cache", {minutes:5}, internal.reads.cache.trim, {});
 crons.daily("retention", { hourUTC: 3, minuteUTC: 30 }, internal.core.retention.nightly, {});
 
 // Creator-facing status (§7 S3): "behind today" / "couldn't see TikTok today", once a day each, only when true.

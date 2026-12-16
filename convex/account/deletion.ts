@@ -25,7 +25,7 @@ export const TABLES_BY_CREATOR = [
   "partnershipProfiles", "partnershipOpportunities", "partnershipDrafts", "partnershipEvents", "partnershipResearch", "partnershipMailboxes",
   "mediaKits", // its uploaded photo is collected with the files below
   "kitVariants",
-  "trackedAccounts",
+  "trackedAccounts", "readCache",
   "ownPosts",
   "ownPostReads",
   "signals",
@@ -227,7 +227,7 @@ export const run = internalAction({
 export const PURGE_INDEX: Record<(typeof TABLES_BY_CREATOR)[number], string> = {
   partnershipProfiles: "by_creator", partnershipOpportunities: "by_creator", partnershipDrafts: "by_creator", partnershipEvents: "by_creator", partnershipResearch: "by_creator", partnershipMailboxes: "by_creator",
   mediaKits: "by_creator", kitVariants: "by_creator",
-  trackedAccounts: "by_creator", ownPosts: "by_creator", ownPostReads: "by_creator", signals: "by_creator", ideas: "by_creator", predictions: "by_creator",
+  readCache: "by_creator", trackedAccounts: "by_creator", ownPosts: "by_creator", ownPostReads: "by_creator", signals: "by_creator", ideas: "by_creator", predictions: "by_creator",
   calendarBlocks: "by_creator", calendarEvents: "by_creator_start", localEvents: "by_creator_date", tasteEvents: "by_creator", oauthStates: "by_creator", connections: "by_creator", directives: "by_creator",
   messages: "by_creator", jobs: "by_creator", budgets: "by_creator_day", costEvents: "by_creator_at", memories: "by_creator_ref", personalRecords: "by_creator",
   finishes: "by_creator", laneReads: "by_token", followerSnapshots: "by_creator_day", accountInsights: "by_creator_kind", postComments: "by_creator", evalRuns: "by_creator", evalLabels: "by_creator",
@@ -246,12 +246,13 @@ export const purgeRows = internalMutation({
     let deleted = 0;
     for (const table of TABLES_BY_CREATOR) {
       const q = ctx.db.query(table) as unknown as { withIndex: (i: string, f: (q: { eq: (f: string, v: unknown) => unknown }) => unknown) => { take: (n: number) => Promise<Array<{ _id: never }>> } };
-      const rows = await q.withIndex(PURGE_INDEX[table], (x) => x.eq("creatorId", a.creatorId)).take(PURGE_BATCH - deleted);
+      const room=table==="readCache" ? Math.min(6, PURGE_BATCH-deleted) : PURGE_BATCH-deleted;
+      const rows = await q.withIndex(PURGE_INDEX[table], (x) => x.eq("creatorId", a.creatorId)).take(room);
       for (const r of rows) {
         await ctx.db.delete(r._id);
         deleted++;
       }
-      if (deleted >= PURGE_BATCH) return { deleted, done: false };
+      if (deleted >= PURGE_BATCH || (table==="readCache" && rows.length===room)) return { deleted, done: false };
     }
     const c = await ctx.db.get(a.creatorId);
     if (c) {

@@ -76,10 +76,11 @@ export const upsertOwnPosts = internalMutation({
       if (existing) {
         // The read's shape can be corrected after the row was first written (a photo that
         // was called a video); identity-level facts follow the latest read, numbers too.
+        if(existing.metricsAsOf>a.now) continue;
+        const update=existing.metricsAsOf<a.now && !(existing.source==="zernio" && existing.connected);
         await ctx.db.patch(existing._id, {
-          metrics,
-          metricsAsOf: a.now,
-          history: appendHistory(existing.history, { at: a.now, views: metrics.views }),
+          ...(update ? {metrics, metricsAsOf:a.now,
+            history:appendHistory(existing.history,{at:a.now,views:metrics.views})}:{}),
           contentType: p.mediaType === "carousel" ? "carousel" : p.mediaType === "image" ? "photo" : "video",
           ...(p.videoDurationSec ? { durationSec: p.videoDurationSec } : {}),
         });
@@ -101,7 +102,7 @@ export const upsertOwnPosts = internalMutation({
           durationSec: p.videoDurationSec ?? byUrl.durationSec,
           caption: p.caption ?? byUrl.caption,
           hashtags: (p.caption ?? "").match(/#[\p{L}\p{N}_]+/gu)?.map((h) => h.slice(1).toLowerCase()) ?? byUrl.hashtags,
-          ...(byUrl.source === "zernio" && byUrl.connected ? {} : { metrics, metricsAsOf: a.now }),
+          ...(byUrl.metricsAsOf>=a.now || (byUrl.source === "zernio" && byUrl.connected) ? {} : { metrics, metricsAsOf: a.now }),
         });
         continue;
       }
@@ -207,39 +208,33 @@ export const run = internalAction({
     const creator = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: args.creatorId });
     const transcriptCap = Math.max(0, Math.min(TRANSCRIPT_CAP, args.transcriptCap ?? TRANSCRIPT_CAP));
     if (!creator) return { ok: false, reason: "creator not found" };
-    const now = Date.now();
     const platforms = enabledPlatforms().filter((p) => creator.handles[p]);
     if (platforms.length === 0) return { ok: false, reason: "no handles to read" };
 
-    // Pass one: the catalogue. Popular first so the all-time top posts are in the set, then latest.
+    // A public read is one recent page. Rank examples within the observed sample only.
     const readFrom = { tiktokPosts: 0, instagramPosts: 0, transcripts: 0, watched: 0, sampledFromHistory: false };
     for (const platform of platforms) {
       const current: Doc<"creators"> | null = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: creator._id });
       if (!current || (current.plan as { status: string }).status === "deleting") return { ok: false, reason: "creator is deleting" };
       const handle = creator.handles[platform]!;
-      for (const sort of ["popular", "latest"] as const) {
-        const beforeRead: Doc<"creators"> | null = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: creator._id });
-        if (!beforeRead || (beforeRead.plan as { status: string }).status === "deleting") return { ok: false, reason: "creator is deleting" };
-        try {
-          const r = await ctx.runAction(internal.reads.read.read, {
-            kind: "account.posts",
-            params: { platform, handle, sort, slot: "onboarding" },
-            creatorId: creator._id,
-          });
-          const posts = (Array.isArray(r.value) ? r.value : []) as PostIn[];
-          const { inserted } = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: creator._id, posts, now, handle });
-          if (platform === "tiktok") readFrom.tiktokPosts += inserted;
-          else readFrom.instagramPosts += inserted;
-        } catch (err) {
-          console.error(`[ingest] ${platform}/${sort} read failed: ${String(err)}`);
-        }
+      try {
+        const r = await ctx.runAction(internal.reads.read.read, {
+          kind:"account.posts", params:{platform,handle,sort:"latest",slot:"onboarding"}, creatorId:creator._id,
+        });
+        const posts = (Array.isArray(r.value) ? r.value : []) as PostIn[];
+        const {inserted}=await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts,
+          {creatorId:creator._id,posts,now:r.fetchedAt,handle});
+        if (platform==="tiktok") readFrom.tiktokPosts+=inserted;
+        else readFrom.instagramPosts+=inserted;
+      } catch(err) {
+        console.error(`[ingest] ${platform} recent posts read failed: ${String(err)}`);
       }
     }
     // A connected account carries their whole recent history with saves and shares, at no read cost: pull it
     // before she forms her view, so she reads months, not the last few weeks (2026-11-04: a tester's read saw
     // ten posts, all from one Halloween-heavy month, and missed the series that never missed).
     try { await ctx.runAction(internal.connections.sync.bootstrap, { creatorId: creator._id }); } catch (err) { console.error(`[ingest] connected history failed: ${String(err).slice(0, 160)}`); }
-    const { baseline, posts } = await ctx.runMutation(internal.onboarding.ingest.computeMultiples, { creatorId: creator._id });
+    const { posts } = await ctx.runMutation(internal.onboarding.ingest.computeMultiples, { creatorId: creator._id });
     const mode: "full" | "thin" | "newCreator" = posts <= 4 ? "newCreator" : posts <= 30 ? "thin" : "full";
 
     // Pass two: transcripts for the sample.

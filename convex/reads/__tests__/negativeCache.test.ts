@@ -11,8 +11,9 @@ describe("remembered failures", () => {
     const t = convexTest(schema, modules);
     const now = Date.now();
     for (const [key, err] of [["gone", 'ScrapeCreators HTTP 404: {"error":"not_found"}'], ["down", "ScrapeCreators HTTP 503"]] as const) {
-      await t.mutation(internal.reads.cache.claim, { kind: "profile", key, params: {}, now });
-      await t.mutation(internal.reads.cache.fail, { kind: "profile", key, error: err, now });
+      const claim=await t.mutation(internal.reads.cache.claim, { kind: "profile", key, params: {}, now });
+      if(!claim.claimed) throw Error("expected a claim");
+      await t.mutation(internal.reads.cache.fail, { token:claim.token, kind: "profile", key, error: err, now });
     }
     expect((await t.query(internal.reads.cache.getFresh, { kind: "profile", key: "gone", now: now + 3_600_000 })).state).toBe("failed");
     expect((await t.query(internal.reads.cache.getFresh, { kind: "profile", key: "down", now: now + 60_000 })).state).toBe("failed");

@@ -86,9 +86,9 @@ export async function replayFor(ctx: Pick<ActionCtx, "runQuery">, creatorId: Id<
 /** The cached value for a read, whatever its age; null when never read (or only ever failed). */
 export const cached = internalQuery({
   args: { kind: v.string(), key: v.string() },
-  handler: async (ctx, a): Promise<{ value: unknown } | null> => {
+  handler: async (ctx, a): Promise<{ value: unknown; fetchedAt?: number } | null> => {
     const row = (await ctx.db.query("readCache").withIndex("by_key", (q) => q.eq("kind", a.kind).eq("key", a.key)).first()) as Doc<"readCache"> | null;
-    return row && row.value !== undefined && row.value !== null ? { value: row.value } : null;
+    return row && !row.creatorId && !row.fixture && !row.error && row.value !== undefined && row.value !== null ? { value: row.value, fetchedAt:row.fetchedAt } : null;
   },
 });
 

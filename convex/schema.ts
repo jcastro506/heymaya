@@ -358,8 +358,10 @@ export default defineSchema({
   }).index("by_key", ["platform", "kind", "key"]),
 
   // ----------------------------------------------------------------- readCache
-  // Every vendor read, keyed by kind + normalized params. Shared across tenants. No PII.
+  // Public facts share a canonical key. Following/collections require an owner and opaque key.
   readCache: defineTable({
+    creatorId: v.optional(v.id("creators")), // private cache partition only
+    token: v.optional(v.string()),
     kind: v.string(),
     key: v.string(),
     params: v.any(),
@@ -372,6 +374,7 @@ export default defineSchema({
     fixture: v.optional(v.union(v.literal("recorded"), v.literal("spec-example"))),
   })
     .index("by_key", ["kind", "key"])
+    .index("by_creator", ["creatorId", "kind"])
     .index("by_expiresAt", ["expiresAt"]),
 
   // ------------------------------------------------------------------ ownPosts

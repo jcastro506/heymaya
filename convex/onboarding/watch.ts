@@ -92,7 +92,7 @@ async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post:
           // 2026-09-07: the playable URL is signed and expires; a cached post read hours old gave a
           // 403 on re-watch. One fresh read, one more try, then it degrades honestly.
           if (!media.ok && /40[13]/.test(media.reason)) {
-            const fresh = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: post.platform, url: post.url }, creatorId: args.creatorId, force: true });
+            const fresh = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: post.platform, url: post.url }, creatorId: args.creatorId, force:true,refreshOf:info.fetchedAt });
             videoUrl = (fresh.value as { videoUrl?: string | null } | null)?.videoUrl ?? videoUrl;
             media = await fetchMedia(videoUrl);
           }

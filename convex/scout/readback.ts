@@ -123,7 +123,7 @@ export const runOne = internalAction({
         if (!handle) continue;
         const r = await ctx.runAction(internal.reads.read.read, { kind: "account.posts", params: { platform, handle, sort: "latest", slot: `readback-${a.bucket}` }, creatorId: c.id });
         const posts = Array.isArray(r.value) ? r.value : [];
-        const up = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: c.id, posts, now, handle });
+        const up = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: c.id, posts, now:r.fetchedAt, handle });
         // 2026-09-07: her picture of them froze at onboarding; every new post is watched too,
         // so the person she knows keeps up with the person posting. A failed watch is a card
         // marked degraded, never a missing post.

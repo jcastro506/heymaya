@@ -27,6 +27,7 @@ async function oneRowEverywhere(t: ReturnType<typeof convexTest>, creatorId: Id<
     await ctx.db.insert("partnershipMailboxes", { creatorId, email: "me@example.com", tokenRef: "encrypted", generation: "test", updatedAt: now });
     await ctx.db.insert("mediaKits", { creatorId, showAudience: false, updatedAt: now });
     await ctx.db.insert("kitVariants", { creatorId, opportunityId, slug: `slug${String(creatorId).slice(-8)}`, brand: "Brand", postUrls: [], idea: "an idea for them", createdAt: now });
+    await ctx.db.insert("readCache",{creatorId,kind:"account.following",key:"private:"+creatorId,params:{},value:{profiles:[]},expiresAt:now+86_400_000});
     const tracked = await ctx.db.insert("trackedAccounts", { creatorId, platform: "tiktok", handle: "x", status: "active", addedBy: "creator", baselineN: 0, createdAt: now } as never);
     const post = await ctx.db.insert("ownPosts", { creatorId, platform: "tiktok", postId: "p1", url: "https://t", createTime: now, contentType: "video", hashtags: [], caption: "", metrics: { views: 1, likes: 0, comments: 0, shares: 0 }, metricsAsOf: now, source: "scrape" });
     await ctx.db.insert("ownPostReads", { creatorId, ownPostId: post, card: {}, depth: "read", produced, createdAt: now });
