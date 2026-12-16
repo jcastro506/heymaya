@@ -1,3 +1,4 @@
+import { PAUSE, RESUME } from "../core/paused";
 /**
  * Inbound classification (plan §15.3), code first. Commands are matched by code and
  * never reach a model. Links are parsed by code to platform, post id and handle, and
@@ -19,8 +20,8 @@ export type Route =
 export interface ParsedLink { platform: "tiktok" | "instagram"; url: string; handle: string | null; postId: string | null }
 
 const COMMANDS: Array<{ command: CommandName; re: RegExp }> = [
-  { command: "stop", re: /^\s*(stop|pause|too much|enough|shut up|be quiet|mute)\s*[.!]*\s*$/i },
-  { command: "resume", re: /^\s*(resume|unpause|i'?m back|start again|come back|unmute)\s*[.!]*\s*$/i },
+  { command: "stop", re: PAUSE },
+  { command: "resume", re: RESUME },
   { command: "forget", re: /^\s*(forget (that|it|this)|never mind that|scratch that)\s*[.!]*\s*$/i },
   { command: "person", re: /\b(talk to a (real )?(person|human)|real person|human please|is this a bot)\b/i },
   // Live 2026-10-21: "i want to delete my account" missed the exact phrase and the classifier read it as distress (a 988 reply).

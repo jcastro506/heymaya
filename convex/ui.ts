@@ -5,6 +5,9 @@
  */
 
 import { v } from "convex/values";
+import { attentionPace } from "./lib/contact";
+import { choosePace, paceOf, validHours } from "./core/attention";
+import { pausedByThem } from "./core/paused";
 import { setupAdvice } from "./account/setup";
 import { type ProjectResult, changeProject, ideaInventory, projectArgs, projectResult, projectView } from "./core/projects";
 import { applyIdeaAct } from "./core/ideaActs";
@@ -46,7 +49,7 @@ export const today = query({
     const now = Date.now();
     const dayAgo = now - 24 * 3600 * 1000;
     const messages = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"messages">[];
-    const sentToday = messages.filter((m) => m.direction === "out" && m.ts >= dayAgo).map((m) => ({ id: m._id, kind: m.kind ?? "reply", body: m.body, links: m.links ?? [], ts: m.ts, delivered: Boolean(m.deliveredAt), error: m.deliveryError ?? null }));
+    const sentToday = messages.filter((m) => m.direction === "out" && !m.withdrawnAt && m.ts >= dayAgo).map((m) => ({ id: m._id, kind: m.kind ?? "reply", body: m.body, links: m.links ?? [], ts: m.ts, delivered: Boolean(m.deliveredAt), error: m.deliveryError ?? null }));
     const jobs = (await ctx.db.query("jobs").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"jobs">[];
     const running = jobs.filter((j) => j.status === "running" || j.status === "queued").map((j) => j.kind);
     const tracked = (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[];
@@ -167,6 +170,10 @@ export const settings = query({
       niche: c.niche,
       timezone: c.timezone,
       quietHours: c.quietHours,
+      beta: Boolean(c.beta),
+      attentionPace: paceOf(c),
+      paused: pausedByThem(c),
+      optedOut: c.channel.optedOutAt !== undefined,
       tone: c.tone,
       paired: c.channel.paired,
       plan: c.plan.status,
@@ -189,17 +196,24 @@ export const settings = query({
 });
 
 export const updateSettings = mutation({
-  args: { quietHours: v.optional(v.object({ start: v.string(), end: v.string() })), tone: v.optional(v.union(v.literal("coach"), v.literal("friend"), v.literal("blunt"))), timezone: v.optional(v.string()), niche: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ ok: boolean }> => {
+  args: { pace: v.optional(attentionPace), paused: v.optional(v.boolean()), quietHours: v.optional(v.object({ start: v.string(), end: v.string() })), tone: v.optional(v.union(v.literal("coach"), v.literal("friend"), v.literal("blunt"))), timezone: v.optional(v.string()), niche: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; error?: string }> => {
     const c = await me(ctx);
-    if (!c) return { ok: false };
+    if (!c || c.plan.status === "deleting") return { ok: false, error: "Sign in again to change settings." };
+    if ((a.quietHours || a.timezone !== undefined) && !validHours(a.quietHours ?? c.quietHours, a.timezone ?? c.timezone))
+      return { ok: false, error: "Choose a valid time zone and different start and end times." };
+    if (a.paused !== undefined) {
+      const pause = await ctx.runMutation(internal.core.routines.setPaused, { creatorId: c._id, paused: a.paused });
+      if (!pause.ok) return { ok: false, error: pause.body };
+    }
+    if (a.pace) await choosePace(ctx, c, a.pace);
     const patch: Partial<Doc<"creators">> = { updatedAt: Date.now() };
     if (a.quietHours) patch.quietHours = a.quietHours;
     if (a.tone) patch.tone = a.tone;
     if (a.timezone) patch.timezone = a.timezone;
     if (a.niche !== undefined) patch.niche = a.niche.slice(0, 300);
     await ctx.db.patch(c._id, patch);
-    const changed = [a.quietHours && `quiet hours ${a.quietHours.start}–${a.quietHours.end}`, a.tone && `tone ${a.tone}`, a.timezone && `time zone ${a.timezone}`, a.niche !== undefined && "what they make"].filter(Boolean).join(", ");
+    const changed = [a.pace && "texting frequency", a.paused !== undefined && "texting pause", a.quietHours && `quiet hours ${a.quietHours.start}–${a.quietHours.end}`, a.tone && `tone ${a.tone}`, a.timezone && `time zone ${a.timezone}`, a.niche !== undefined && "what they make"].filter(Boolean).join(", ");
     if (changed) await recordAction(ctx, { creatorId: c._id, kind: "settings.update", summary: `changed ${changed}` });
     return { ok: true };
   },

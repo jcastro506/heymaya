@@ -15,6 +15,7 @@ import { cleanNamePart, namesFromIdentity } from "../lib/personName";
 import { creatorForIdentity } from "../core/identity";
 import { enrollment, needsInvite } from "./access";
 import { mintPairing } from "../core/pairing";
+import { validHours } from "../core/attention";
 import { readingOf, stillReading, type Reading } from "./reading";
 
 const handleShape = v.object({ tiktok: v.optional(v.string()), instagram: v.optional(v.string()) });
@@ -52,7 +53,7 @@ export const ensureCreator = mutation({
       handles: {},
       ownership: "unverified",
       niche: "",
-      timezone: args.timezone ?? "UTC",
+      timezone: args.timezone && validHours({ start: "22:00", end: "07:00" }, args.timezone) ? args.timezone : "UTC",
       quietHours: { start: "22:00", end: "07:00" },
       tone: "friend",
       mode: "full",
@@ -86,6 +87,7 @@ export const start = mutation({
  */
 export async function startCreator(ctx: MutationCtx, args: { subject: string; email: string; handles: { tiktok?: string; instagram?: string }; timezone?: string; /** First-week simulation only: a smaller catalogue read (see onboarding/ingest.ts run). */ ingestCaps?: { watchCap?: number; transcriptCap?: number }; /** Simulation only: the one creator whose handle (and connection) this sim borrows. */ sharesHandleWith?: string }): Promise<{ ok: boolean; creatorId?: string; error?: string }> {
   {
+    if (args.timezone && !validHours({ start: "22:00", end: "07:00" }, args.timezone)) return { ok: false, error: "Choose a valid time zone." };
     const identity = { subject: args.subject, email: args.email };
     // TikTok only: an Instagram handle an older app build sends is ignored.
     const tiktok = cleanHandle(args.handles.tiktok);
@@ -155,6 +157,8 @@ type DescribeArgs = { niche?: string; timezone?: string; quietHours?: { start: s
 
 export async function describeCreator(ctx: MutationCtx, creator: Doc<"creators">, args: DescribeArgs): Promise<{ ok: boolean; error?: string }> {
   const patch: Partial<Doc<"creators">> = { updatedAt: Date.now() };
+  if ((args.timezone !== undefined || args.quietHours) && !validHours(args.quietHours ?? creator.quietHours, args.timezone ?? creator.timezone))
+    return { ok: false, error: "Choose valid times and a time zone." };
   if (args.niche !== undefined) patch.niche = args.niche.trim().slice(0, 300);
   if (args.timezone) patch.timezone = args.timezone;
   if (args.quietHours) patch.quietHours = args.quietHours;

@@ -3,6 +3,7 @@
  * idempotent: an at-least-once redelivery changes nothing the first delivery didn't.
  */
 import { v } from "convex/values";
+import { pauseCreator } from "../core/paused";
 import { internalMutation } from "../lib/functions";
 import type { Doc } from "../_generated/dataModel";
 
@@ -28,7 +29,7 @@ export const failed = internalMutation({
     if (row) await ctx.db.patch(row._id, { deliveredAt: undefined, deliveryError: `not delivered: ${a.reason}` });
     if (a.code === 2024) {
       const c = row ? ((await ctx.db.get(row.creatorId)) as Doc<"creators"> | null) : a.chatId ? ((await ctx.db.query("creators").withIndex("by_chat", (q) => q.eq("channel.chatId", a.chatId)).first()) as Doc<"creators"> | null) : null;
-      if (c && !c.channel.optedOutAt) await ctx.db.patch(c._id, { channel: { ...c.channel, optedOutAt: Date.now() } });
+      if (c) await pauseCreator(ctx, c, true);
     }
     return { found: Boolean(row) };
   },

@@ -23,6 +23,17 @@ struct YouView: View {
         NoAccountNote()
       case .value(let s?):
         ProfileHeader(settings: s)
+        NavigationLink {
+          ContactSettingsView(initial: s)
+        } label: {
+          HStack {
+            Label("Messages", systemImage: "bubble.left.and.text.bubble.right")
+            Spacer()
+            Text(s.contactLabel).foregroundStyle(Palette.muted)
+            Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
+          }.font(MayaFont.callout.weight(.semibold)).padding(16)
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
+        }
         herRead(s)
         watching
         rules(s)
@@ -52,7 +63,9 @@ struct YouView: View {
         Label("Something off? Tell her in Messages and she'll fix it.", systemImage: "bubble.left")
           .font(MayaFont.caption).foregroundStyle(Palette.muted)
       } else {
-        EmptyNote(text: "She's still watching your posts. Her take on you lands here.")
+        EmptyNote(text: s.handles.tiktok == nil
+          ? "You can make a video now. Connect TikTok in Settings whenever you’d like Maya to review your posts."
+          : "Maya’s observations will appear here once she has enough posts to review.")
       }
     }
   }

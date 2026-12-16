@@ -15,10 +15,10 @@ import { forgetEvidence, recordVisible } from "./personalHistory";
 import { Draft, Opportunity } from "../partnerships/contracts";
 import { MISSION_CONTROL_TABS, type MissionControlTab } from "./missionControl";
 import { clip } from "../lib/clip";
-import { statusAfterLegacyPause } from "../core/paused";
+import { pauseCreator, RESUME } from "../core/paused";
 
 export const apply = internalMutation({
-  args: { creatorId: v.id("creators"), command: v.union(v.literal("stop"), v.literal("resume"), v.literal("forget"), v.literal("delete"), v.literal("mission_control")), topic: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), sourceMessageId: v.optional(v.id("messages")), command: v.union(v.literal("stop"), v.literal("resume"), v.literal("forget"), v.literal("delete"), v.literal("mission_control")), topic: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ body: string; resumed?: boolean }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return { body: "" };
@@ -33,16 +33,22 @@ export const apply = internalMutation({
     // trial into "active". STOP is honored every time (it's the opt-out word); the reply says it like a
     // person and leaves the door open for what they may have meant.
     if (a.command === "stop") {
-      if (!c.messagingPausedAt) await ctx.db.patch(c._id, { messagingPausedAt: now, updatedAt: now });
-      return { body: "got it, i'll stop texting you first.\n---\nif you only meant one kind of text (like the comment picks), tell me and i'll just drop those. otherwise text me resume whenever you want me back, and i'm always here if you write." };
+      await pauseCreator(ctx, c);
+      return { body: "I’ll stop texting you first, including reminders. I’ll still answer your questions. Text resume to turn messages back on." };
     }
     if (a.command === "resume") {
-      const wasPaused = Boolean(c.messagingPausedAt) || c.plan.status === "paused";
-      // A pause from before this field lives in the plan status: put back what billing says it was.
-      const legacy = c.plan.status === "paused" ? { plan: { ...c.plan, status: statusAfterLegacyPause(c.plan, now) } } : {};
-      await ctx.db.patch(c._id, { messagingPausedAt: undefined, ...legacy, updatedAt: now });
-      // Back means back: the week gets planned again right after this (converse schedules it).
-      return { body: wasPaused ? "yay, i'm back 🙂 give me a minute to catch up on your week." : "i never left 🙂 what's up?", ...(wasPaused ? { resumed: true } : {}) };
+      if (c.channel.optedOutAt !== undefined || a.sourceMessageId) {
+        const msg = a.sourceMessageId ? await ctx.db.get(a.sourceMessageId) : null;
+        if (!msg || msg.creatorId !== c._id || msg.direction !== "in" || msg.kind !== "inbound" ||
+          msg.withdrawnAt || !RESUME.test(msg.body) ||
+          (c.channel.optedOutAt !== undefined && (msg.surface !== "imessage" || (msg.contactEpoch ?? 0) !== (c.contactEpoch ?? 0)))) {
+          return { body: "To turn texts back on, send RESUME from the phone you paired." };
+        }
+      }
+      const wasPaused = c.messagingPausedAt !== undefined || c.channel.optedOutAt !== undefined;
+      if (!wasPaused) return { body: "Your message settings are unchanged." };
+      await ctx.db.patch(c._id, { messagingPausedAt: undefined, channel: { ...c.channel, optedOutAt: undefined }, updatedAt: now });
+      return { body: "I’ll follow your saved texting preferences again.", resumed: true };
     }
     if (a.command === "forget") {
       const live = (c.notes ?? []).filter((n) => !n.tombstonedAt).sort((x, y) => y.at - x.at);

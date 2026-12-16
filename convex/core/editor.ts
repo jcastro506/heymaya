@@ -19,6 +19,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { dayKeyInZone } from "./cadence";
 import { laneFor } from "./reachOut";
 import { localHourMinute } from "../scout/gate";
+import { currentProjects } from "./projects";
+import { paceOf } from "./attention";
 import { pairedRows } from "./schedule";
 import { spreadDelays, HOURLY_SPREAD_MS } from "./fanout";
 import { callModel } from "./llm";
@@ -212,7 +214,10 @@ export const inputs = internalQuery({
     const comments = (await ctx.db.query("postComments").withIndex("by_creator", (q) => q.eq("creatorId", c._id).gte("createdAt", a.now - 36 * 3_600_000)).collect()) as Doc<"postComments">[];
     const stored = c.noticed ?? [];
     const seen = new Set(stored.map((n) => n.sourceKey));
-    const cands = [...stored, ...commentCandidates(comments, a.now).filter((n) => !seen.has(n.sourceKey)), ...(await waiting(ctx, c, a.now, seen))];
+    const active = paceOf(c) && (await currentProjects(ctx, c._id)).length > 0;
+    const cands = [...stored, ...commentCandidates(comments, a.now).filter((n) => !seen.has(n.sourceKey)), ...(paceOf(c) ? [] : await waiting(ctx, c, a.now, seen))]
+      .filter(n => !active || !["idea", "trend", "for_you", "ideas_waiting"].includes(n.kind))
+      .filter(n => !c.beta || (n.kind !== "deal" && !(n.draft as { criticSkipped?: boolean } | undefined)?.criticSkipped));
     const inbound = msgs.filter((m) => m.direction === "in").map((m) => m.ts);
     const hersToday = msgs.some((m) => m.direction === "out" && m.proactive === true && laneFor(m.kind, null) === "hers" && dayKeyInZone(m.ts, c.timezone) === day);
     // Every text she started today, any lane (setup, a plan, a reminder): what their phone actually showed.
@@ -274,9 +279,10 @@ export const pick = internalAction({
     if (!a.preview && i.c.pickedDay === i.day) return { sent: false, reason: "today is decided" };
     if (i.hersToday) { await ctx.runMutation(internal.core.editor.decide, { creatorId: a.creatorId, day: i.day, now }); return { sent: false, reason: "she already texted something of hers today" }; }
     // Would the budget hold a text of hers right now? Then no model call this hour (the next hour may be free).
-    const gate = await ctx.runQuery(internal.core.messages.startHeld, { creatorId: a.creatorId, kind: "scout", now });
+    const ranked = rank(i.cands, i.history, now, { dealsPlan: partnershipsOpen(i.c) && !i.c.beta });
+    const kindToCheck = SEND_KIND[ranked[0]?.c.kind as CandidateKind] ?? "scout";
+    const gate = await ctx.runQuery(internal.core.messages.startHeld, { creatorId: a.creatorId, kind: kindToCheck, now });
     if (gate && !a.preview) return { sent: false, reason: `held: ${gate}` };
-    const ranked = rank(i.cands, i.history, now, { dealsPlan: partnershipsOpen(i.c) });
     const held = holdToday({ history: i.history, top: ranked[0], now, lastInboundAt: i.lastInboundAt, startedToday: i.startedToday });
     if (held) {
       // Mid-conversation isn't a decision: the next hour (or her reply) may still use it.
@@ -309,7 +315,7 @@ export const pick = internalAction({
       if (!verdict.pass) { if (!a.preview) await ctx.runMutation(internal.core.editor.decide, { creatorId: a.creatorId, day: i.day, now }); return { sent: false, reason: `held by the critic: ${verdict.problems.join(", ")}` }; }
     }
     // Her first idea she found on her own says how often these come and that "less" works, once (onboarding/lessons).
-    const pace = ["idea", "for_you", "trend"].includes(chosen.kind) ? momentLesson("pace", { said: i.c.milestonesSaid ?? [], now, pairedAt: i.c.channel.pairedAt }) : null;
+    const pace = !i.c.beta && !i.c.attentionPace && ["idea", "for_you", "trend"].includes(chosen.kind) ? momentLesson("pace", { said: i.c.milestonesSaid ?? [], now, pairedAt: i.c.channel.pairedAt }) : null;
     if (pace) body = withLesson(body, pace);
     if (a.preview) return { sent: false, reason: `preview: ${out.why}`, picked: chosen.id, text: body };
     const kind = SEND_KIND[chosen.kind as CandidateKind] ?? "scout";

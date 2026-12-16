@@ -1,3 +1,4 @@
+import { attentionPace, requestedContact } from "./lib/contact";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -76,6 +77,11 @@ export default defineSchema({
     nameConfirmedAt: v.optional(v.number()),
     /** They asked her to stop texting first (STOP); cleared by resume. Never the billing status. */
     messagingPausedAt: v.optional(v.number()),
+    /** Raised at stop and on a channel change. Invalidates queued messages even after resuming. */
+    contactEpoch: v.optional(v.number()),
+    attentionPace: v.optional(attentionPace),
+    /** Last eight unrequested starts, including pending reservations. Silence survives message expiry. */
+    attentionStarts: v.optional(v.array(v.object({ id: v.id("messages"), ts: v.number() }))),
     /** They said "hold on" mid-burst (core/burst): her undelivered texts were withdrawn and she starts nothing until they write. */
     hushedAt: v.optional(v.number()),
     hushMessageId: v.optional(v.id("messages")),
@@ -194,8 +200,8 @@ export default defineSchema({
       /**
        * X1 (Linq, 2026-09-28): the phone chat as the vendor sees it. `chatId` for typing and the contact
        * card; `health` is Linq's pre-send gate (HEALTHY | AT_RISK | CRITICAL | OPTED_OUT), cached from
-       * every chat event; `optedOutAt` from an opt-out keyword or a 2024 refusal, cleared by their next
-       * text; `cardSharedAt` so the card is offered at most once a day; `line` is the number they text.
+       * every chat event; `optedOutAt` from an opt-out keyword or a 2024 refusal, cleared by explicit
+       * resumption; `cardSharedAt` so the card is offered at most once a day; `line` is the number they text.
        */
       chatId: v.optional(v.string()),
       health: v.optional(v.string()),
@@ -914,6 +920,9 @@ export default defineSchema({
     memoryProcessedAt: v.optional(v.number()),
     dedupeKey: v.optional(v.string()), // required on every proactive outbound; enforced in messages.ts
     proactive: v.optional(v.boolean()),
+    request: v.optional(requestedContact),
+    contactEpoch: v.optional(v.number()),
+    heldReason: v.optional(v.string()),
     turnId: v.optional(v.string()),
     awaitingAnswer: v.optional(v.boolean()), // the one open question
     deliveredAt: v.optional(v.number()),
@@ -941,6 +950,7 @@ export default defineSchema({
     .index("by_creator_tg_message", ["creatorId", "telegramMessageId"])
     .searchIndex("by_body", { searchField: "body", filterFields: ["creatorId", "memoryExcludedAt"] })
     .index("by_creator_and_ts", ["creatorId", "ts"])
+    .index("by_creator_direction_kind", ["creatorId", "direction", "kind", "ts"])
     .index("by_creator_and_dedupe", ["creatorId", "dedupeKey"])
     .index("by_creator_and_awaiting", ["creatorId", "awaitingAnswer"])
     // S0: the hourly question expiry finds open questions fleet-wide without reading creators.

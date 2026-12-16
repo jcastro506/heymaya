@@ -1,3 +1,5 @@
+import { paceOf, PACE_COPY } from "../core/attention";
+import { pausedByThem } from "../core/paused";
 /**
  * Context assembly (plan §15.1). Stable prefix first, byte-identical for a creator
  * within a week; variable suffix after. A test asserts the prefix is identical
@@ -246,9 +248,10 @@ export type CreatorId = Id<"creators">;
 /** The only money facts she may state: their status, the price line, the trial date. Live 2026-09-06 she invented "early access, completely free". */
 /** What they asked her to do regularly, and how often they want her to text first (core/routines, core/reachOut). */
 export function textingSection(c: Doc<"creators">): string {
-  const pace = { less: "less: your own finds every few days at most", normal: "normal: your own finds about once a day at most", more: "more: up to twice a day" }[c.textFirstPace ?? "normal"];
+  const choice = paceOf(c);
+  const pace = choice ? PACE_COPY[choice] : { less: "less: your own finds every few days at most", normal: "normal: your own finds about once a day at most", more: "more: up to twice a day" }[c.textFirstPace ?? "normal"];
   const list = (c.routines ?? []).map((r) => `- ${describeRoutine(r)} (id ${r.id})`).join("\n");
-  return `# Texting them first\nPace they chose: ${pace}. Most days you start one text or none; their routines below always run.\nSunday week plan: ${c.weekPlansOffAt ? "OFF (they said no plans; only when they ask)" : "on"}. A video they send with no question gets: ${c.videoReplies === "react" ? "just a short reaction (their choice)" : "your reaction, a caption and a sound"}.\nTheir routines: ${list ? `\n${list}` : "none. If they ask for something regular (\"every morning send me…\"), save it with routine_add."}\nWhen they ask you to stop or change something you do, change it with a tool (texting_pace, week_plans, pause_texts, routine_stop) in the same turn. Never promise a change you didn't make.`;
+  return `# Texting them first\nPace they chose: ${pace}. ${pausedByThem(c) ? "Paused including reminders. Reply only to their request. A STOP requires a text saying RESUME." : "Requested reminders and routines are separate and respect quiet hours. Silence means send less. Never offer a streak."}\nSunday week plan: ${c.weekPlansOffAt ? "OFF (they said no plans; only when they ask)" : "on"}. A video they send with no question gets: ${c.videoReplies === "react" ? "just a short reaction (their choice)" : "your reaction, a caption and a sound"}.\nTheir routines: ${list ? `\n${list}` : "none. If they ask for something regular (\"every morning send me…\"), save it with routine_add."}\nWhen they ask you to stop or change something you do, change it with a tool (texting_pace, week_plans, pause_texts, routine_stop) in the same turn. Never promise a change you didn't make.`;
 }
 
 export function planSection(c: Doc<"creators">): string {

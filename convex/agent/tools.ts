@@ -79,7 +79,7 @@ export const TOOLS: OpenRouterTool[] = [
   { type: "function", function: { name: "week_plans", description: "Turn the Sunday week plan off (on: false) or back on. Off means no plan unless they ask for one. Free. Call it when they say they don't want plans or schedules; never promise \"no more plans\" without calling it.", parameters: { type: "object", properties: { on: { type: "boolean" }, why: str }, required: ["on", "why"] } } },
   { type: "function", function: { name: "video_replies", description: "What you send back when they text you a video with no question: full (your reaction, a caption and a sound) or react (just a short reaction; captions and sounds only when they ask). Free. When they say they don't want captions or sound ideas unless they ask, or want them back. Never promise without calling it.", parameters: { type: "object", properties: { mode: { type: "string", enum: ["full", "react"] }, why: str }, required: ["mode", "why"] } } },
   { type: "function", function: { name: "pause_texts", description: "Pause (pause: true) or resume your texting first, however they say it (\"pause this\", \"go quiet for a while\", \"leave me alone for a bit\"). Paused: you start nothing until they say resume; you still answer when they write. Free. Never promise to go quiet without calling it.", parameters: { type: "object", properties: { pause: { type: "boolean" }, why: str }, required: ["pause", "why"] } } },
-  { type: "function", function: { name: "texting_pace", description: "How often you text first with your own finds: less (every few days), normal (about once a day), more (up to twice a day). Their routines and their own shoots are unaffected. Free. When they say you text too much, too little, or similar.", parameters: { type: "object", properties: { pace: { type: "string", enum: ["less", "normal", "more"] }, why: str }, required: ["pace", "why"] } } },
+  { type: "function", function: { name: "texting_pace", description: "Only on their request. asked = only when they ask, best = at most once a week, few = up to three per week at least two days apart, daily = once a day at most. Includes unrequested plans and reviews. A pause, reminders and routines are separate. Never promise a change before confirmation.", parameters: { type: "object", properties: { pace: { type: "string", enum: ["asked", "best", "few", "daily"] }, why: str }, required: ["pace", "why"] } } },
   { type: "function", function: { name: "watch_account", description: "Add an account to the ones you watch for them (act: add, a TikTok account), or drop one (act: stop, only after they confirmed it in this conversation; ask \"drop @x?\" first). Free. Use it whenever they ask you to watch, track, keep an eye on, add or drop an account, however they phrase it; never tell them to retype a command.", parameters: { type: "object", properties: { act: { type: "string", enum: ["add", "stop"] }, handle: str, platform: { type: "string", enum: ["tiktok"] }, why: str }, required: ["act", "handle", "why"] } } },
   { type: "function", function: { name: "finish_notes", description: "Your reasons for the captions and sounds you suggested on their recent drafts (numbered as you sent them), and what they ended up posting. Free. When they ask why you picked a caption or a sound, answer from these reasons; never make up a reason after the fact.", parameters: { type: "object", properties: { why: str }, required: ["why"] } } },
   // I1 — their ideas, equal to the app. These WRITE (except list/get). Which idea they mean is your judgment: list, read, decide, or ask.
@@ -389,8 +389,12 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
           : call.name === "video_replies"
           ? await ctx.runMutation(internal.core.routines.setVideoReplies, { creatorId, mode: call.args.mode === "react" ? "react" : "full" })
           : call.name === "pause_texts"
-          ? await ctx.runMutation(internal.core.routines.setPaused, { creatorId, paused: call.args.pause !== false })
-          : await ctx.runMutation(internal.core.routines.setPace, { creatorId, pace: call.args.pace === "less" || call.args.pace === "more" ? call.args.pace : "normal" });
+          ? call.args.pause === false
+            ? { ok: false, body: "They must text RESUME themselves or resume a pause in the app." }
+            : await ctx.runMutation(internal.core.routines.setPaused, { creatorId, paused: true })
+          : call.args.pace === "asked" || call.args.pace === "best" || call.args.pace === "few" || call.args.pace === "daily"
+          ? await ctx.runMutation(internal.core.routines.setPace, { creatorId, sourceMessageId, pace: call.args.pace })
+          : { ok: false, body: "Choose a specific supported texting pace." };
       record(r.ok, 0);
       return r.ok ? `done: ${r.body}` : `not done: ${r.body}`;
     }
@@ -489,7 +493,8 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
       return r.ok ? `done: ${r.detail}` : `refused: ${r.reason}`;
     }
     if (call.name === "week_replan") {
-      const r = await ctx.runAction(internal.calendar.weekPlan.draft, { creatorId, force: true });
+      if (!sourceMessageId) { record(false, 0, "not in a reply"); return "refused: needs a message requesting a plan"; }
+      const r = await ctx.runAction(internal.calendar.weekPlan.draft, { creatorId, force: true, requestedBy: sourceMessageId });
       record(r.sent, 0, r.sent ? undefined : r.reason);
       return r.sent ? `done: the week is laid out and sent to them with a book-it button (${r.slots} slots). do not restate it; tell them to tap.` : `refused: ${r.reason}`;
     }

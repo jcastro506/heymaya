@@ -141,6 +141,10 @@ struct CreatorSettings: Decodable, Equatable {
   /// What to call their plan ("Maya", "Maya + Deals"); older servers don't send it.
   var tierLabel: String? = nil
   var platforms: [String]? = nil
+  var beta: Bool? = nil
+  var attentionPace: String? = nil
+  var paused: Bool? = nil
+  var optedOut: Bool? = nil
 
   var planName: String { tierLabel ?? tier.capitalized }
 }

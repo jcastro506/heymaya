@@ -27,3 +27,11 @@ Read [the plan](PLAN.md) first. This log distinguishes source changes from deplo
 ## 0 · Follow-up on development baselines
 
 The 20-case development run expert-1797394764277 completed. Existing rubric 18/20, fully correct 12/20, passing tone checks 12/20, all three 9/20. The automated judge flagged zero unsupported claims. This is a draft, model-graded benchmark. It does not establish truth or validate the voice with creators. Two outright misses involved asking about a successful post and a low-performing link Maya could not access. Both draft scenarios were scored partially correct and missed tone.
+
+## 3 · Respect attention
+
+- Added four pace choices and editable quiet hours on You and in Settings. The same preference drives the reply writer, editor and dispatch checks. The pilot defaults to at most three discretionary starts per rolling week. A creator with existing paid service keeps their legacy cadence until choosing a new one. First day quiet, direct replies and setup separate, one unanswered start adds time, two suspend check-ins. A real text or file counts. Reactions and app opens do not. No proactive ideas or week plans while making a video.
+- Added an internal pilot outreach switch and a bounded eight-entry record of interruptions. Each reminder, routine and requested plan has a source checked against the current booking, active routine or owner's request. A held reservation releases its slot. Generic engagement, return nudges and speculative brand prompts stay silent in the pilot.
+- A phone STOP now changes permissions in the same write as inbound deduplication. An ordinary reply, reaction, attachment, new connection, billing change or request to the model cannot reinstate it. Invalidate queued work even if the creator resumes before dispatch. Check the phone and Telegram targets before each part, including albums. A request already accepted by a transport cannot be recalled.
+- 59 native tests passed without skips. Tested 28-day replay at hourly intervals in five time zones and four preferences, duplicate jobs, stale queues, changes between message parts with fake Linq HTTP, invalid time settings, a 400-day gap, no unsolicited schedule, pause and explicit resumption. These are simulated clocks and recipients.
+- Full regression at this stage passed 1,719 tests across 215 files, with two existing skips.

@@ -85,6 +85,7 @@ import type * as connections_zernio from "../connections/zernio.js";
 import type * as contracts_dossier from "../contracts/dossier.js";
 import type * as core_act from "../core/act.js";
 import type * as core_alerts from "../core/alerts.js";
+import type * as core_attention from "../core/attention.js";
 import type * as core_bigMedia from "../core/bigMedia.js";
 import type * as core_breaker from "../core/breaker.js";
 import type * as core_budgets from "../core/budgets.js";
@@ -195,6 +196,7 @@ import type * as integrations_telegram_client from "../integrations/telegram/cli
 import type * as integrations_zernio_index from "../integrations/zernio/index.js";
 import type * as knowledge_platforms from "../knowledge/platforms.js";
 import type * as lib_clip from "../lib/clip.js";
+import type * as lib_contact from "../lib/contact.js";
 import type * as lib_encryption from "../lib/encryption.js";
 import type * as lib_functions from "../lib/functions.js";
 import type * as lib_personName from "../lib/personName.js";
@@ -360,6 +362,7 @@ declare const fullApi: ApiFromModules<{
   "contracts/dossier": typeof contracts_dossier;
   "core/act": typeof core_act;
   "core/alerts": typeof core_alerts;
+  "core/attention": typeof core_attention;
   "core/bigMedia": typeof core_bigMedia;
   "core/breaker": typeof core_breaker;
   "core/budgets": typeof core_budgets;
@@ -470,6 +473,7 @@ declare const fullApi: ApiFromModules<{
   "integrations/zernio/index": typeof integrations_zernio_index;
   "knowledge/platforms": typeof knowledge_platforms;
   "lib/clip": typeof lib_clip;
+  "lib/contact": typeof lib_contact;
   "lib/encryption": typeof lib_encryption;
   "lib/functions": typeof lib_functions;
   "lib/personName": typeof lib_personName;

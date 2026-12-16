@@ -173,6 +173,7 @@ export const run = internalAction({
     const gathered = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId });
     if (!gathered) return { sent: false, reason: "creator not found" };
 
+    if (gathered.creator.beta || gathered.creator.attentionPace) return { sent: false, reason: "no automatic return messages" };
     const easyOut = d.rung === "easy_out";
     const spec = REGISTRY.writer;
     const prefix = buildPrefix({ creator: gathered.creator, directives: gathered.directives, skill: easyOut ? EASY_OUT_SKILL : REENGAGE_SKILL, personal: gathered.personal, voice: gathered.voice, history: gathered.history });

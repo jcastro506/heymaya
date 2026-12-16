@@ -21,7 +21,7 @@ export type ProjectResult = { ok: boolean; body: string; ideaId?: Id<"ideas">; c
 type Progress = NonNullable<Doc<"ideas">["project"]>;
 const active = (i: Doc<"ideas">) => i.status === "hearted" || i.status === "sent";
 
-export async function currentProjects(ctx: QueryCtx, creatorId: Id<"creators">) {
+export async function currentProjects(ctx: Pick<QueryCtx, "db">, creatorId: Id<"creators">) {
   return await ctx.db.query("ideas").withIndex("by_project", q =>
     q.eq("creatorId", creatorId).eq("status", "hearted").gt("project.changedAt", 0))
     .order("desc").filter(q => q.neq(q.field("project.stage"), "parked")).take(12);

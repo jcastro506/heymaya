@@ -188,12 +188,21 @@ export const claimPairingByPhone = internalMutation({
     }
     if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     const others = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", args.phone)).collect()) as Doc<"creators">[];
+    const stopped = creator.channel.optedOutAt ?? others.find(o => o.channel.optedOutAt !== undefined)?.channel.optedOutAt;
     for (const other of others) {
       if (other._id === creator._id) continue;
       console.warn(`[pairing] phone moved from creator ${other._id} to ${creator._id}`);
-      await ctx.db.patch(other._id, { phone: undefined, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
+      await ctx.db.patch(other._id, { phone: undefined, contactEpoch: (other.contactEpoch ?? 0) + 1, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
     }
-    await ctx.db.patch(creator._id, { phone: args.phone, phoneVerifiedAt: now, messageConsentAt: now, channel: { paired: true, pairedAt: now, kind: "imessage", line: creator.channel.line }, pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now });
+    const moved = creator.phone && creator.phone !== args.phone;
+    await ctx.db.patch(creator._id, {
+      phone: args.phone, phoneVerifiedAt: now, messageConsentAt: now,
+      contactEpoch: moved ? (creator.contactEpoch ?? 0) + 1 : creator.contactEpoch,
+      channel: { ...(moved ? {} : creator.channel), paired: true, pairedAt: now, broken: false,
+        kind: "imessage", line: creator.channel.line, optedOutAt: stopped },
+      pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now,
+    });
+    if (stopped !== undefined || creator.messagingPausedAt !== undefined) return { paired: true, creatorId: creator._id };
     const firstRead = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", creator._id).eq("dedupeKey", `first_read:${creator._id}`)).first();
     await ctx.db.patch(creator._id, { conversationalOnboardingAt: creator.conversationalOnboardingAt ?? now });
     if (await openWithRead(ctx, creator, firstRead, "imessage")) {
@@ -265,12 +274,13 @@ export const claimPairing = internalMutation({
     for (const other of others) {
       if (other._id === creator._id) continue;
       console.warn(`[pairing] chat ${args.chatId} moved from creator ${other._id} to ${creator._id}`);
-      await ctx.db.patch(other._id, { telegramChatId: undefined, channel: { paired: false }, updatedAt: now });
+      await ctx.db.patch(other._id, { telegramChatId: undefined, contactEpoch: (other.contactEpoch ?? 0) + 1, channel: { ...other.channel, paired: false }, updatedAt: now });
     }
 
     await ctx.db.patch(creator._id, {
       telegramChatId: args.chatId,
-      channel: { paired: true, pairedAt: now },
+      contactEpoch: creator.telegramChatId && creator.telegramChatId !== args.chatId ? (creator.contactEpoch ?? 0) + 1 : creator.contactEpoch,
+      channel: { paired: true, pairedAt: now, optedOutAt: creator.channel.optedOutAt },
       // One-shot. Cleared on claim, not on expiry.
       pairingToken: undefined,
       pairingExpiresAt: undefined,

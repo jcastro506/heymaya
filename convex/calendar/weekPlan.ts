@@ -196,7 +196,7 @@ export function daysLeftInWeek(now: number, tz: string): number {
 }
 
 export const draft = internalAction({
-  args: { creatorId: v.id("creators"), now: v.optional(v.number()), force: v.optional(v.boolean()), horizon: v.optional(v.union(v.literal("first"), v.literal("next_week"))), opener: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), now: v.optional(v.number()), force: v.optional(v.boolean()), requestedBy: v.optional(v.id("messages")), horizon: v.optional(v.union(v.literal("first"), v.literal("next_week"))), opener: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ sent: boolean; reason: string; planKey?: string; slots?: number }> => {
     const now = a.now ?? Date.now();
     const g = await ctx.runQuery(internal.scout.gate.railsFor, { creatorId: a.creatorId, now });
@@ -209,8 +209,12 @@ export const draft = internalAction({
     // morning whole; the first ideas are already in their app.
     const quiet = await ctx.runQuery(internal.core.messages.quietNow, { creatorId: a.creatorId, now });
     if (quiet.quiet) {
-      await ctx.scheduler.runAt(quiet.endsAt + 15 * 60_000, internal.calendar.weekPlan.draft, { creatorId: a.creatorId, horizon: a.horizon, opener: a.opener, force: a.force });
+      await ctx.scheduler.runAt(quiet.endsAt + 15 * 60_000, internal.calendar.weekPlan.draft, { creatorId: a.creatorId, horizon: a.horizon, opener: a.opener, force: a.force, requestedBy: a.requestedBy });
       return { sent: false, reason: "quiet hours; planned for the morning" };
+    }
+    if ((g.creator.beta || g.creator.attentionPace) && !a.requestedBy) {
+      const held = await ctx.runQuery(internal.core.messages.startHeld, { creatorId: a.creatorId, kind: "plan", now });
+      if (held) return { sent: false, reason: held };
     }
     const inp = await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now });
     if (!inp) return { sent: false, reason: "creator not found" };
@@ -263,6 +267,7 @@ export const draft = internalAction({
     await ctx.runMutation(internal.core.messages.closeOpen, { creatorId: a.creatorId });
     const r = await ctx.runMutation(internal.core.messages.send, {
       creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `plan:${planKey}`, proactive: true, kind: "plan", awaitingAnswer: true,
+      request: a.requestedBy ? { messageId: a.requestedBy } : undefined,
       buttons: [{ id: `plan:${planKey}:book`, label: "book it" }, { id: `plan:${planKey}:skip`, label: "not this week" }],
     });
     // Held at send (2026-11-02): a plan nobody was told about must not sit in their app as shoots.

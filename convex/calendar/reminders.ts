@@ -127,7 +127,7 @@ export const fire = internalAction({
     }
     // The check-in is THE open question: it supersedes whatever was open.
     if (awaitingAnswer) await ctx.runMutation(internal.core.messages.closeOpen, { creatorId: creator._id });
-    const sent = await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `block:${block._id}:${a.touch}`, proactive: true, kind: "reminder", awaitingAnswer, buttons });
+    const sent = await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `block:${block._id}:${a.touch}`, proactive: true, kind: "reminder", request: { blockId: block._id, start: block.start }, awaitingAnswer, buttons });
     if (!sent.sent) return { sent: false, reason: "already said" };
     await ctx.runMutation(internal.calendar.reminders.touched, { blockId: a.blockId, touch: a.touch });
     return { sent: true, reason: a.touch };

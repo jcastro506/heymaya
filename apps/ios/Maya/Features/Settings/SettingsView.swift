@@ -15,7 +15,9 @@ struct SettingsView: View {
   var body: some View {
     List {
       Section("How she texts you") {
-        row("Quiet hours", "\(settings.quietHours.start)–\(settings.quietHours.end)")
+        NavigationLink { ContactSettingsView(initial: settings) } label: {
+          LabeledContent("Messages & quiet hours", value: settings.contactLabel)
+        }
         row("Tone", settings.tone.capitalized)
         row("Time zone", settings.timezone.replacingOccurrences(of: "_", with: " "))
       }
@@ -42,7 +44,8 @@ struct SettingsView: View {
         Text("She puts the sessions you book on Google Calendar if it's connected, otherwise on your iPhone's calendar. She plans around your week and suggests content for things worth filming, like a trip or a race. Anything personal stays private.")
       }
       Section("Plan") {
-        NavigationLink { PlanView() } label: { LabeledContent("Your plan", value: settings.planName) }
+        if settings.beta == true { LabeledContent("Creator beta", value: "Complimentary") }
+        else { NavigationLink { PlanView() } label: { LabeledContent("Your plan", value: settings.planName) } }
       }
       Section {
         if Fixtures.enabled {

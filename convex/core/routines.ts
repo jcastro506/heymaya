@@ -12,7 +12,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { localHourMinute } from "../scout/gate";
 import { dayKeyInZone } from "./cadence";
 import { pairedRows } from "./schedule";
-import { pausedByThem, statusAfterLegacyPause } from "./paused";
+import { pausedByThem, pauseCreator } from "./paused";
+import { choosePace } from "./attention";
+import { attentionPace } from "../lib/contact";
 import { buildPrefix } from "../agent/context";
 import { investigate } from "../agent/investigate";
 import { critique, tooLong } from "../agent/critic";
@@ -85,13 +87,16 @@ export const stop = internalMutation({
 });
 
 export const setPace = internalMutation({
-  args: { creatorId: v.id("creators"), pace: v.union(v.literal("less"), v.literal("normal"), v.literal("more")) },
+  args: { creatorId: v.id("creators"), pace: v.union(attentionPace, v.literal("less"), v.literal("normal"), v.literal("more")), sourceMessageId: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ ok: boolean; body: string }> => {
-    const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
+    const c = await ctx.db.get(a.creatorId);
     if (!c) return { ok: false, body: "no account" };
-    await ctx.db.patch(c._id, { textFirstPace: a.pace, updatedAt: Date.now() });
-    const said = { less: "her own finds at most every few days", normal: "her own finds at most once a day", more: "her own finds up to twice a day" }[a.pace];
-    return { ok: true, body: `set: ${said}. routines they asked for and their own shoots are unchanged` };
+    if (a.sourceMessageId) {
+      const m = await ctx.db.get(a.sourceMessageId);
+      if (!m || m.direction !== "in" || m.creatorId !== c._id || m.withdrawnAt || m.kind !== "inbound") return { ok: false, body: "need their own request" };
+    }
+    const pace = a.pace === "less" ? "best" : a.pace === "more" ? "daily" : a.pace === "normal" ? "few" : a.pace;
+    return await choosePace(ctx, c, pace);
   },
 });
 
@@ -134,9 +139,12 @@ export const setPaused = internalMutation({
   handler: async (ctx, a): Promise<{ ok: boolean; body: string }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return { ok: false, body: "no account" };
-    const now = Date.now();
-    if (a.paused) await ctx.db.patch(c._id, { messagingPausedAt: c.messagingPausedAt ?? now, updatedAt: now });
-    else await ctx.db.patch(c._id, { messagingPausedAt: undefined, ...(c.plan.status === "paused" ? { plan: { ...c.plan, status: statusAfterLegacyPause(c.plan, now) } } : {}), updatedAt: now });
+    if (a.paused) await pauseCreator(ctx, c);
+    else {
+      if (c.channel.optedOutAt !== undefined) return { ok: false, body: "Text RESUME from your paired phone to turn texts back on." };
+      if (c.plan.status === "paused") return { ok: false, body: "Your plan is paused." };
+      await ctx.db.patch(c._id, { messagingPausedAt: undefined, updatedAt: Date.now() });
+    }
     return { ok: true, body: a.paused ? "paused: you won't text first until they say resume; replies still flow" : "resumed: you text first again" };
   },
 });
@@ -175,7 +183,7 @@ export const runOne = internalAction({
     // Their day, set by the claim (never a UTC date: core/cadence owns day keys).
     const day = r.lastRunDay ?? "unclaimed";
     if (r.builtin === "comment_picks") {
-      const out = await ctx.runAction(internal.engage.round.sendText, { creatorId: a.creatorId, now: a.now, asked: true });
+      const out = await ctx.runAction(internal.engage.round.sendText, { creatorId: a.creatorId, now: a.now, asked: true, routineId: r.id });
       return { sent: out.sent, reason: out.reason };
     }
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId });
@@ -190,7 +198,7 @@ export const runOne = internalAction({
     // Operator preview: the text she'd send, written and checked, never sent.
     if (a.preview) return { sent: false, reason: verdict.pass ? "preview" : `preview (critic: ${verdict.problems.join(", ")})`, text };
     if (!verdict.pass) console.warn(`[routines] ${r.id} for ${a.creatorId} critic: ${verdict.problems.join(", ")} (sent anyway: asked for, log-only)`);
-    const res = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: text, dedupeKey: `routine:${r.id}:${day}`, proactive: true, kind: "routine", ts: a.now });
+    const res = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: text, dedupeKey: `routine:${r.id}:${day}`, proactive: true, kind: "routine", request: { routineId: r.id }, ts: a.now });
     return { sent: res.sent, reason: res.sent ? "sent" : res.held ?? "already sent today" };
   },
 });

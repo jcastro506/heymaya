@@ -525,7 +525,9 @@ private struct MeetStep: View {
           } else if model.preview { waiting = true }
         }
       }
-      Text("By texting Maya you agree to get texts from her. Message and data rates may apply. Reply STOP anytime.")
+      Text(model.progress?.beta == true
+        ? "Send to agree to texts from Maya. After setup, up to three check-ins a week, plus replies and requested reminders. Change this in You. Reply STOP anytime. Message and data rates may apply."
+        : "By texting Maya you agree to get texts from her. Message and data rates may apply. Reply STOP anytime.")
         .font(MayaFont.caption).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
     }
   }
@@ -724,8 +726,8 @@ private struct DoneStep: View {
       FlowerMark(size: 88).padding(.bottom, 24)
       Text("You're in.").font(MayaFont.display).foregroundStyle(Palette.ink)
       Text(paired
-        ? "She's watching your posts now. Look out for her first text; everything she makes shows up here."
-        : "She's watching your posts now, and everything she makes shows up here. She'll start texting once you text her from the app.")
+        ? "Your phone is paired. Open Today for your next step or text Maya a question."
+        : "Your work lives in Today. Pair in Messages to ask Maya about it.")
         .font(MayaFont.body).foregroundStyle(Palette.muted)
         .multilineTextAlignment(.center)
         .padding(.top, 10)

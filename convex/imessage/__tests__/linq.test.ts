@@ -166,7 +166,7 @@ describe("Linq on the rows, with the vendor's HTTP faked at fetch", () => {
     expect(held.held).toMatch(/phone rail: they opted out/);
   });
 
-  it("STOP: recorded, opted out, one courtesy with override_optout, no turn; their next text lifts it", async () => {
+  it("STOP: recorded, opted out, one courtesy with override_optout, no turn; only an explicit resume lifts it", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await paired(t);
     const r = await t.action(internal.core.imessage.handleText, { from: PHONE, text: "STOP", channelMessageId: "in-1" });
@@ -180,7 +180,27 @@ describe("Linq on the rows, with the vendor's HTTP faked at fetch", () => {
     await t.action(internal.core.imessage.handleText, { from: PHONE, text: "STOP", channelMessageId: "in-2" });
     expect(sent.filter((s) => s.url.endsWith("/v3/messages"))).toHaveLength(1);
     await t.action(internal.core.imessage.handleText, { from: PHONE, text: "ok i'm back", channelMessageId: "in-3" });
+    expect((await t.run((ctx) => ctx.db.get(creatorId)))?.channel.optedOutAt).toBeTypeOf("number");
+    const sourceMessageId = (await t.mutation(internal.core.imessage.receiveInbound, { creatorId, kind: "inbound", body: "RESUME", channelMessageId: "in-4" })).messageId!;
+    expect(await t.mutation(internal.agent.commands.apply, { creatorId, command: "resume", sourceMessageId })).toMatchObject({ resumed: true });
     expect((await t.run((ctx) => ctx.db.get(creatorId)))?.channel.optedOutAt).toBeUndefined();
+  });
+
+  it("rechecks permission between two parts and never retries a partial stop", async () => {
+    const t = convexTest(schema, modules);
+    const creatorId = await paired(t);
+    const messageId = await t.run(ctx => ctx.db.insert("messages", { creatorId, direction: "out", surface: "imessage", body: "one\n---\ntwo", ts: Date.now() }));
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await send(input, init);
+      if (String(input).endsWith("/v3/messages")) await t.mutation(internal.core.imessage.markOptedOut, { creatorId });
+      return response;
+    }));
+    const r = await t.action(internal.core.telegram.deliverMessage, { messageId });
+    expect(r.reason).toMatch(/permission/);
+    await t.action(internal.core.telegram.deliverMessage, { messageId });
+    expect(sent.filter(s => s.url.endsWith("/v3/messages"))).toHaveLength(1);
+    expect(await t.run(ctx => ctx.db.get(messageId))).toMatchObject({ heldReason: "contact permission changed", deliveredAt: expect.any(Number) });
   });
 
   it("the webhook: a signed text becomes a turn with typing; a redelivery is a no-op; forged, stale and unconfigured are refused", async () => {

@@ -28,8 +28,17 @@ export const markDelivered = internalMutation({
     telegramMessageId: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<null> => {
+    const message = await ctx.db.get(args.messageId);
+    if (!message || message.withdrawnAt) return null;
+    const deliveredAt = args.error ? undefined : (args.deliveredAt ?? Date.now());
+    if (message.proactive && deliveredAt) {
+      const c = await ctx.db.get(message.creatorId);
+      if (c?.attentionStarts?.some(e => e.id === args.messageId)) {
+        await ctx.db.patch(c._id, { attentionStarts: c.attentionStarts.map(e => e.id === args.messageId ? { ...e, ts: Math.max(deliveredAt, e.ts) } : e) });
+      }
+    }
     await ctx.db.patch(args.messageId, {
-      deliveredAt: args.error ? undefined : (args.deliveredAt ?? Date.now()),
+      deliveredAt,
       deliveryError: args.error,
       telegramMessageId: args.telegramMessageId,
     });
@@ -128,6 +137,8 @@ export const deliverMessage = internalAction({
     const parts = splitParts(target.body);
     let lastId: string | null = null;
     for (let i = 0; i < parts.length; i++) {
+      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: args.messageId, chatId: target.chatId, partial: i > 0 });
+      if (hold) return { delivered: true, reason: hold };
       const last = i === parts.length - 1;
       const result = await sendTelegramMessage(identity, {
         chatId: target.chatId,
@@ -148,6 +159,8 @@ export const deliverMessage = internalAction({
 
     // §22: the album after the text. Its failure is recorded as partial, never retried: the text already landed.
     if (target.frames?.length) {
+      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: args.messageId, chatId: target.chatId, partial: true });
+      if (hold) return { delivered: true, reason: hold };
       const album = await sendTelegramMediaGroup(identity, { chatId: target.chatId, media: target.frames });
       if (!album.ok) {
         const reason = `${album.description ?? "Telegram rejected the album"} (album, after ${parts.length} text${parts.length === 1 ? "" : "s"})`;

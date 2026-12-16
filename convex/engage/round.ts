@@ -209,7 +209,7 @@ export const markSent = internalMutation({
  * cap, quiet hours, pause, and the back-off when they aren't replying, inside messages.send).
  */
 export const sendText = internalAction({
-  args: { creatorId: v.id("creators"), now: v.optional(v.number()), asked: v.optional(v.boolean()) },
+  args: { creatorId: v.id("creators"), now: v.optional(v.number()), asked: v.optional(v.boolean()), routineId: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ sent: boolean; reason: string }> => {
     const now = a.now ?? Date.now();
     // Only when they asked for it, as a routine (2026-10-09, docs/CREATOR_REACH_OUT.md): an unasked list of
@@ -228,7 +228,7 @@ export const sendText = internalAction({
     // Each post goes out as our short link, so she learns which ones they opened (engage/links).
     const tracked = f.items.map((i) => ({ code: newCode(), key: `${i.platform}:${i.postId}`, handle: i.handle, url: i.url, fromLane: i.fromLane }));
     const { body, links } = engageText(f.items, f.day, tracked.map((l) => goUrl(l.code)));
-    const sent = (await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `engage:${f.day}`, ts: now, proactive: true, kind: "routine", links, criticSkipped: true, awaitingAnswer: false })) as { sent: boolean; held?: string };
+    const sent = (await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `engage:${f.day}`, ts: now, proactive: true, kind: "routine", request: a.routineId ? { routineId: a.routineId } : undefined, links, criticSkipped: true, awaitingAnswer: false })) as { sent: boolean; held?: string };
     if (!sent.sent) return { sent: false, reason: sent.held ?? "already sent today" };
     await ctx.runMutation(internal.engage.round.markSent, { creatorId: a.creatorId as Id<"creators">, keys: tracked.map((l) => l.key), now, links: tracked });
     return { sent: true, reason: "sent" };
