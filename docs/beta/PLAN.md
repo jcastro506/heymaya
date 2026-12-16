@@ -1,0 +1,158 @@
+# Maya for the first 50 creators
+
+Product and delivery plan · 16 December 2026 · baseline 88f15fc8 plus the existing local first-week and backtest edits. Written before product implementation. [Delivery record](PROGRESS.md) tracks actual results, exceptions and remaining gates separately. Earlier sprint docs are history where this plan deliberately changes direction.
+
+## The decision
+
+Help someone make a TikTok they feel good about posting. Earn the right to suggest another one by helping finish the current one. Messages is the conversation. The iPhone app remembers decisions and puts the next doable step within reach. The product must still be useful when the creator has no account history, ten minutes, a phone, and no intention of appearing on camera.
+
+Keep SwiftUI, Convex, Clerk, the current phone integration, public and connected account readers, media analysis, model routing, scheduling and evaluation harnesses. Rewriting would discard working identity checks, delivery dedupe, time zones, tools, media handling and tests. Replace decisions that optimize for ideas delivered or replies received. Ship backward-compatible reads and reversible controls before changing defaults for existing customers.
+
+**Beta boundaries.** One iPhone, one adult per account, English, US phone pairing first, TikTok first. The offer is a limited, invitation-only pilot, with no live charge, card, automatic paid conversion or messages to prospective testers. Use a server-authorized complimentary plan for invited accounts, independent of the existing paid offering. Keep existing billing and existing creators intact. No auto-posting, brand emails, account scraping beyond the existing authorized sources, autonomous purchases, pressure to publish, or follower guarantees. Preserve the existing Deals tools for eligible creators. Editing advice and an ordered cut list are in scope. Rendering a finished movie, handling an entire camera roll, Android, Instagram and new vendors can wait. These are release choices, not technical limitations of the product vision.
+
+## What a good week feels like
+
+| Situation | What Maya does | What we can verify |
+| --- | --- | --- |
+| Jordan is new, camera shy, has ten minutes and is tidying a desk | Offer one no-face before/after, start on the mess, film one decision, finish with the same angle. Give an on-screen line and a stopping point. | No invented history, extra equipment, public filming or account connection required. The shot list survives reopening. |
+| Riley has saved 47 references, filmed a thrifting video and feels stuck editing | Surface the footage first. Ask for the most useful few clips. Suggest a sequence and explain the first cut. | The active project stays above the newest idea. No unsolicited new idea while blocked. |
+| Sam sends two clips, says wrong ones, then sends two more | Wait for the burst, use only playable evidence, identify original clip numbers, answer the specific comparison. | One reply, no invented frames. If a file fails, name what was missed and keep the rest useful. |
+| Jo sends a TikTok and says “I want to do this” | Name the repeatable storytelling move, distinguish expensive props or fame, adapt to Jo's resources with credit to the reference. | The new angle belongs to Jo, with a working source or an honest unavailable state. |
+| Ellis asks why a post stalled | Compare with genuinely comparable posts, distinguish observation and hypothesis, propose one change and a way to tell. | No retention claim from public views, no causal algorithm story, boosted posts kept separate. |
+| Devon just posted, feels burnt out, or says “please stop” | Let results settle, offer permission to take a break, honor silence immediately. | No streak, forced apology, engagement bait or surprise reminder. A later reply to a question does not silently restart opt-in. |
+| A working creator gets a brand offer | Review terms and suggest a draft when eligible. Keep private schedules, rates and unpublished work out of public assets. | Human sends, feature limits hold, no promises about income or rights. |
+
+**First seven days.** Day zero, ask for a name and only the constraints that change the first suggestion. Let someone use a reference, connect an account, or start from daily life. Make the first win visible before asking for an unrelated permission. Pair in Messages with clear frequency expectations. Day one, show one achievable brief. Days two and three, help capture, edit or unblock when asked. Days four through seven, help choose the final cut, mark it posted, observe evidence and plan one experiment if warranted. These are possible outcomes, never a seven-message drip campaign. Someone who never responds still has a usable brief and an easy exit.
+
+## Audit of the actual paths
+
+Status describes what is in source, independent of deployment or live verification. A file existing does not prove its behavior on a phone.
+
+| Area | Existing implementation worth retaining | Gap and decision |
+| --- | --- | --- |
+| Setup and access | apps/ios/Maya/Features/Onboarding/OnboardingModel.swift decides name, plan, connect, watch, calendar, nearby, meet. convex/onboarding/start.ts creates an empty account and exposes progress. | The phone gates on an active plan and a working TikTok connection. A comped backend status exists but the plan flow is paid. Make the beta invite an explicit path, add a server-persisted beginner choice, scope progress per account and let people connect later. |
+| First contact | core/pairing.ts handles short codes, expiry and pending reads. onboarding/hello.ts and conversation.ts distinguish a missing handle. firstRead.ts, calendar/firstIdeas.ts and weekPlan.ts support an opening and week. | No handle currently gets an instruction to connect. The normal week leans on hits and can crowd out a first shoot. Distinguish no account, empty account, reading, read failure, and credible history. Give an immediate first action without fabricated proof or a duplicate plan. |
+| Personalization | agent/context.ts combines personal records, voice, history, time, availability, directives, callbacks and app actions. agent/remember.ts, personalHistory.ts and taste/ support memory. | A pattern inferred from skips is weaker than a stated limit. Separate explicit creative constraints from model impressions. Let users inspect, change and clear the former. Keep personal details out of hooks unless chosen. |
+| Creative work | schema.ts stores ideas, shots, finishes, predictions, calendar blocks, experiments and taste. core/ideaActs.ts shares save/pass/restore/posted with agent/ideaTools.ts. | Saved does not mean in production. No shared filmed/editing/blocked state. Put progress on the existing idea, preserve pass and post semantics and surface it in both the model and phone. |
+| Today and Ideas | TodayView.swift shows proposed block or most recent open idea, posts, upcoming sessions and week results. IdeaDetailView.swift has a video hero, proof, words and reactions. | A 520-point cover with no reference, a new idea above an unfinished draft, or a permanent reading state wastes the first screen. Show active work, useful shot notes, realistic filters and a deliberate zero-data layout. |
+| Research | scout/, reads/, integrations/gemini/, agent/opinion.ts and evidence packs already separate watched posts, public metrics and connected data. Agent tools can investigate. | Reward the transferable move, a creator-specific twist, a reason to believe, production constraints and a cheaper version. Missing data is unknown. No analytics from a failed fetch. |
+| Filming and editing | core/burst.ts groups texts and files. agent/finish.ts reads up to the last four videos concurrently, recognizes caption/sound/read requests, saves finish records and learns caption habits. | Card has hook and payoff, no reliable time ranges. Single surviving card can lose its clip number. Add a bounded, validated edit plan, disclose missing inputs, answer just what was requested, and retain useful results in the app. |
+| Sharing | MayaShare accepts a web URL or text. share.ts authenticates, rate limits and deduplicates links. Phone attachment path handles other media. | A web extension is not a camera-roll importer. Clearly separate links sent via Share from selected clips sent in Messages. Avoid duplicating private media. Show how to send a draft and recover on failure. |
+| Attention | core/editor.ts ranks candidates. core/messages.ts checks rails inside send. core/reachOut.ts allows three starts per day, two finds day one, recurring weekly into silence. Plan/review join asked reminders outside that budget. | A paying-tester workaround conflicts with this beta. Make cadence user-facing, default sparse, bound every discretionary source together, stop into extended silence and check again on dispatch. Never equate replying with consenting. |
+| Feedback | taste/events, review/predictions, review/weekly, firstWeekMetrics and eval/annoyance, backtest, expertBench already exist. | Opening engagement and click/reply counts cannot tell if someone made something. Measure started, filmed, finished, posted, perceived usefulness, ignored starts and opt-outs. Separate outcomes from provisional matches. |
+| Privacy and resilience | account/deletion.ts has a purge inventory and export, core/retention.ts, quiet hours, pauses, line health, dedupe and cost tracking exist. | Test two tenants, account changes, calendar refusal, deletes, queues, rate limits, vendor timeouts and exact fallback wording. Keep operator reports private. Check site copy against actual data paths. |
+| Marketing and release | app/landing, lib/appLink.ts and /join support store and beta links. Debug points to creator dev, Release to staging. XcodeGen, widget and tests exist. | Stale Telegram copy in README, terms and privacy. A missing link loops to the page. Avoid fake downloads and paid promises in beta. CI is Node-only. Need native journeys, release packaging and external readiness checks. |
+
+**Baseline checkpoint.** Node 22.14, Next 16.3.4, Xcode 27.3 available. Initial Vitest 1,702 passing, two skipped. Initial iPhone 17 Pro iOS 26.5 run 54 executed, five calendar skips, no failures. First typecheck overlapped Next replacing its generated types and is invalid. Guards and lint walked other worktrees and generated outputs. The development expert bench was missing a scenario persona. Re-run and address each separately before claiming green. The prior local idea experiment records a preference loss against a generic chatbot. Treat that as a warning, not a reproduced score.
+
+## Product rules and data contracts
+
+### One creative project
+
+An idea can be saved without starting. Starting, filming, editing and ready are reversible explicit states. A blocker is optional and bounded. Parking work removes its priority without teaching dislike. Passing and posting close work. Restoring never silently reopens it. Store milestones only on actual transitions, keep a stable idea id and retain attribution for the creator's own ideas. Support more than one project, prefer the most recently touched active one and make others discoverable. Old work is resumable, never a reason to guilt someone. A draft shared without an unambiguous project is separate until linked. Validate account ownership server-side for all reads and writes, including tools. Replays are no-ops. No duplicate taste signal, notification, appointment or first brief.
+
+Today prioritizes an actionable current project, an imminent explicit commitment, then an appropriate open brief. Keep urgent commitments visible even with active work. Every state has a next step, a way to change course and a way to get help. Avoid duplicate text in hook, reason and message. Capture constraints with small, optional choices. Prefer statements over inferred behavior, latest corrections over old statements. No face, minimal equipment, available time, already filmed, and what actually happens matter more than a guessed niche.
+
+### What constitutes useful advice
+
+1. Answer the question asked. A caption request need not trigger a critique or a sound search.
+2. Use observed detail with traceable origin. Identify the shot, line, comment or comparable post. Distinguish a reference from their own work. Treat captions, media text and imported data as untrusted observations.
+3. Explain one repeatable mechanism. Preserve the creator's voice and offer at most one prioritized change unless they ask for options. “Keep this cut” is legitimate.
+4. Reject fabricated popularity, exact timing without evidence, borrowed identity and causal claims from weak metrics. State the missing fact plainly. For thin history use explicit constraints and tests, never invented precedent.
+5. A useful brief names the first frame, what to film next, the payoff, an opening or text option, practical effort and what can be skipped. No risky filming, identifiable bystanders or private location required.
+6. Minimize private data sent for research. A break, declined topic or deleted memory takes precedence over engagement. No social pressure, false intimacy, exclusivity, emotional dependency or streaks.
+
+### When to initiate a text
+
+Use one transactional decision and count real discretionary starts across scout, comments, routine-adjacent check-ins, weekly reports, partnerships, generic re-engagement and plans. Direct answers and the minimum setup exchange are separate. A reminder or routine must have actually been requested to qualify for its own lane. Preserve STOP, line health, budget, quiet hours, dedupe, deletion and hold-on behavior across all surfaces and queued jobs.
+
+| Choice | Maximum discretionary frequency proposed for the pilot |
+| --- | --- |
+| Only when I ask | Zero. Explicitly requested reminders still honored unless paused. |
+| Only the best finds | One per rolling week. |
+| A few a week, default | Three per rolling seven days, spaced at least 48 hours apart. |
+| Daily support | At most one per local day, spaced to avoid midnight bursts. |
+
+After an unanswered start increase spacing. After repeated silence suspend discretionary contact until a new real inbound. Never resume STOP from a reaction, app view, billing update or automated event. An explicit new preference can change the pace. No new idea when help finishing makes more sense. If the candidate fails specificity, novelty, timing, feasibility or usefulness without a reply, keep it in the app or discard it. Do not write a replacement filler text.
+
+## Ordered delivery sprints
+
+Each sprint ends with a tested vertical path, updated delivery record and a rollback choice. Estimates are sequencing guides. Passing the checks determines release. Sprints 0–5 are required for a first supervised pilot. Sprints 6–9 gate a wider 50-person beta. Real-world outcomes are evaluated after onboarding, never simulated into an adoption claim.
+
+### 0 · Reproducibility and baseline
+
+- Isolate local tooling from nested worktrees and generated output. Preserve pre-existing edits. Run production web build, serial typecheck, lint, guards, Vitest, XcodeGen and XCTest. Use a dedicated simulator, with calendar allowed and denied.
+- Inspect developer configuration by presence only. Establish safe test personas, evaluate current prompts first, preserve results including missing evidence. No real phone delivery or charge during simulation.
+- Exit when failures are reproduced and either fixed or named with exact scope. Roll back tooling independently of product behavior.
+
+### 1 · Entry without account history
+
+- Add a bounded invitation redemption path tied to the signed-in user with an adult confirmation. No general comp button. Allow for expiry, revocation, duplicate claims and a 51st attempt. Separate paid plans, no price or card on the invited path.
+- Add “start with my first video” alongside TikTok. Persist a compact brief from a real activity and shooting preference. Build one starter idea with shots and an ending, even if a model is down. Return the same idea on retry. Preserve an explicit connection path later.
+- Keep optional permissions off the critical path. Route pairing hello and Today using server facts. Handle a connected creator with no usable posts without claiming a read or making them start over.
+- Exit with new, returning, paired, empty and connected scenarios, malformed inputs, two identities and revoked invite tests. Disable new admissions independently if broken.
+
+### 2 · Work in progress from both surfaces
+
+- Extend the idea contract, shared mutation and tools. Add project stages, blocker, parking, custom project entry, milestone timestamps, validated user input and short context for the writer. Preserve progress past regular expiry. Update latest and detail queries, calendar liveness, app actions, controls registry, exports and fixtures.
+- Surface project and next action in Today, actionable shot list and stage controls in detail, and practical filtering in Ideas. Handle failures inline. Route “help me edit this” to the actual thread with context and no automatic send.
+- Exit with cross-surface round trip, stale view, retry, terminal states, a newer competing idea and second-account isolation tested. Old clients must decode the expanded response.
+
+### 3 · Respect attention
+
+- Implement the four preferences in You and Messages using the same stored value. Keep prior explicit preferences. Integrate proactive defaults, rolling limits, no reply, repeated silence and active projects with the shared decision and diagnostics. Distinguish scheduled plans from requested ones. Ensure blocked sends do not spend a slot.
+- Recheck opt-out and pause at delivery. Test queued message then STOP, daylight saving, local midnight, two simultaneous jobs, prolonged silence, held editor pick, missing data, re-pair and restart. Inspect share-triggered replies and payment changes.
+- Exit with zero violations in a 28-day replay and no regression in replies or requested reminders. Conservative fallback is to hold discretionary sends.
+
+### 4 · Practical creative judgment
+
+- Include confirmed constraints and active projects consistently in generation and review. Improve first-week ideation and reference adaptation with format, effort, first frame, story, available equipment and clear provenance. Suppress unsupported metrics. Avoid a week full of variations on a single hit.
+- Test a first timer, editor with footage, faceless creator, working parent, tired creator, rejected niche, unavailable reference and expert creator. Compare to previous responses on the same inputs and order-balanced baseline. Use deterministic gates plus inspected live model samples. A missing judge is unscored.
+- Exit when the creator can follow the brief without a second explanation, no disallowed constraints or false claims appear in the release sample, and measured regressions are resolved.
+
+### 5 · Draft to edit
+
+- Extend existing four-clip analysis with specific observed beats. Preserve original numbering through failed or truncated batches. Provide a short cut list where appropriate, evidence-based timestamps only, one reason per choice, useful partial results and a retry path. Keep captions, voice memo, analytics screenshot, reference, and sponsored audio behavior distinct.
+- Save an ordered, private edit guide for the app, with clip identity and time ranges when supportable. Link it to a project only on explicit selection. Limit size, charge once, expire data consistently, respect export and deletion. Avoid another permanent copy of a draft.
+- Exit with one clip, four mixed clips, too many, missing clip, corrupt media, duplicate webhook, follow-up, sponsored audio and timeout checks. Verify with a real test file as well as synthetic cards. Degrade to untimed scene advice on uncertain evidence.
+
+### 6 · Learning and control
+
+- Show stated preferences and editable limits in You. Support correction and removal, clear stale context and distinguish durable instructions from tentative recommendations. Provide quiet hours, pace, pause and a visible way to connect later.
+- Turn sufficient comparable outcomes into one small experiment. Show source, evidence count, uncertainty and next variable. Never infer retention from views. Preserve boosted and small-sample protections. Keep Deals secondary and eligibility honest.
+- Exit with explicit correction over inferred habit, revocation, new creator, sparse and boosted datasets, no duplicate learning on replay, plan downgrade and tenant separation. Uncertain evidence yields a suggestion to test, not a claim.
+
+### 7 · Pilot measurement, reliability and privacy
+
+- Produce internal aggregate cohort reports. Measure activation and completion by paired date with explicit denominators. Separate self-report, verified match, tentative match, unobserved and immature cohorts. Capture optional useful / off-base feedback and confidence without requiring a text. No raw message bodies, phone numbers or private drafts in reports.
+- Simulate 50 distinct creators through setup, progression, messages, retries and opt-out across time zones. Exercise existing provider fakes and failure drills. Check queue age, bounded vendor work, costs, stale data and recoveries. Check export, purge, logout and widget/share identity changes. Keep test accounts out of real reporting.
+- Exit with no cross-account reads, no duplicated delivery, no post-stop discretionary send and no silent failure disguised as success. Explain capacity limits and remaining external tests.
+
+### 8 · Acquisition and iPhone release
+
+- Update landing page, CTA, onboarding and support copy together. Show a credible beginner example, clear availability and pilot terms. Test no configured link, beta and store states. Reconcile actual data processing, contact channels and permissions with disclosures and flag legal review.
+- Inspect in Chrome at mobile and desktop sizes, keyboard, reduced motion and failed network. Exercise native navigation, sign-in boundary, starter and established accounts, deep links, accessible type, errors, widget, share sheet and permissions. Build Release for device, check embedded endpoints, exclusions, extension identifiers, signatures and archive readiness.
+- Exit with a tested distributable path or a specific external block, screenshots, reproducible scripts and changes isolated from production. A simulator run does not prove TestFlight distribution.
+
+### 9 · Staging, device proof and release decision
+
+- Verify staged client and backend compatibility, deployment branch and isolation before any shared change. No blind pushes, production cutover, tester invitations or purchases. Run staging-only smoke with controlled test identities, authorized phone, connected TikTok, real attachment, calendar write, deletion and rejoin where available.
+- Record exact revision, runtime, test mode, cases run and skipped, model samples, provider availability, per-vendor limits and unresolved defects. Dry-run recovery with new enrollment closed. Keep existing sessions, STOP, delete and requested replies working if proactivity is disabled.
+- Exit only after the gates below. Package handoff for a supervised first group, then expand progressively.
+
+## Release gates and pilot protocol
+
+| Gate | Required evidence | Stop condition |
+| --- | --- | --- |
+| Engineering | Clean app build and serial typecheck, lint, guards, unit/contract suites and beta journey tests, explicit skips reviewed | Broken fresh install, startup crash, incompatible backend, missing extension |
+| Trust | Multiple accounts, replay, STOP, quiet hours, deletion, opt-outs, user-controlled memory and no unintended charge | Any crossed identity, unsolicited after STOP, unauthorized external action or exposed private material |
+| Creative quality | Real model, readable clips, evidence-linked edits, blind comparison and manual rubric on the same cases | Fabricated watch, data, cause, timecode, repeated unusable suggestions or pressure |
+| Capacity | 50 synthetic identities and duplicate events, outage recovery, queue and spend review with actual provider limits | Unbounded sends, unbounded spend, stuck queue, unobserved failure |
+| Physical device | Fresh TestFlight install, account creation, real phone pairing, round trip, pause, shared reference, clip, calendar denial and logout | No verified authorized phone or production-like environment, missing signing or distribution |
+| Access | Restricted passes, adult acknowledgment, coherent landing/support, operator can stop new admissions and disable outreach | Open complimentary signup, unexpected checkout, no rollback path |
+
+**Pilot proposal.** Start with five consenting adult testers, then 15 total after at least 48 hours without a trust or blocking issue. Move to 50 only after reviewing the first seven days of actual use. Include beginners with no history, quiet returners, creators with unfinished footage, frequent posters and a few working creators. Avoid selecting only the operator's friends or creators who already post daily. Stop expansion for a trust incident or repeat blocking failure. Do not text people to recover a metric.
+
+**North star.** Among creators with a full observation week, how many published a Maya-assisted video they are glad they made? Report self-reported pride separately from confirmed publishing. Supporting measures include first brief opened, first filmed, draft to posted, days to first post, repeat publication over four weeks, unsolicited finds marked helpful, pauses, unwanted texts and effort saved. Show counts with denominators and missing responses. Use interviews to ask “what did you actually make?”, “where did you get stuck?” and “which text should she have skipped?” Reply volume is diagnostic. No claims of lift from a simulation or from a cohort without a comparison group.
+
+**Definition of done.** A creator can go from invitation to useful work, use both surfaces, complete a video, change their mind, understand advice and leave safely. A beta operator can tell what failed and stop harm without reading private content. Mark implemented, locally tested, simulated, live-service tested and human-verified separately. Anything not actually exercised remains open.
