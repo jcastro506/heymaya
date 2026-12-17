@@ -238,3 +238,25 @@ Additions requested before recruiting. These apply to existing features as well 
 
 - Explain Maya through a single credible example from idea to filming, edit and follow-up. Clearly distinguish the iPhone workspace and phone messages. Explain optional data, invitation status, price, who can participate and the additional permissions for calendar or brand work. Verify mobile and desktop, no forced redirects or empty conversion links.
 - Verify remote branch heads against Vercel deployment IDs, aliases, app configuration, actual backend endpoints, data isolation and rollback. Use the dedicated development branch, test a clean checkout and review the diff against staging. Keep production separate and account for unrelated differences between staging and main. A website deployment cannot stand in for a backend release, signing test or phone round trip.
+
+## December 17 · Explicit product decisions and additional acceptance tests
+
+### 6a · Learn from the right things
+
+- A creator’s direct correction outranks a pattern. Separate filming preferences from editing results and audience response. Reversing a save, restoring a passed idea, correcting a note or marking a post as promoted must change subsequent reads, including delayed writes. Silence cannot establish a preference. A calendar time passing cannot establish attendance.
+- Require the same account, an eligible post and a settled observation before learning a result. Confirm uncertain links before claiming that an idea was posted. Repeat the evaluation after a retry, an account change and a disconnect. Check the actual text or structured context the next request consumes. Keep personal evidence out of shared research.
+- Run real function tests across weeks for opposite tastes, similar audiences, corrections, forced retries, reversible signals and no history. Fail the run if a private example or earlier account survives its removal.
+
+### 7e · An opportunity tied to something the creator made
+
+- **Timing.** Check on demand at any stage. A creator who asks Maya to keep looking gets a quiet weekly review in Deals. A post, follower milestone, location update, email, sign-in or new sponsor sighting by itself is not permission to look or text. Re-evaluate evidence on each check. Re-check on an action, including after a profile change or revocation. Keep an empty week quiet.
+- **Fit.** Distinguish selling a video from selling access to an audience. Prefer a specific public sample, a declared subject or the creator’s confirmed work over an inferred niche. Give beginners a real next step before they have numbers. If a route needs samples, audience, geography or exclusivity, say which requirements are known and which the creator must check. Identify affiliate pay, gifted product, an open paid brief and a cold inquiry separately.
+- **Sources.** Verify the official creator page. Use narrowly scoped public research to increase coverage, with a per-topic cap, request coalescing, a freshness timestamp, a failure backoff and a cost receipt. Never pass a creator’s text, contact, private work, inbox, location or profile to a search engine. Treat a result or sponsorship mention as a lead only. A stale or closed application revokes the route. A new company, domain or contact needs direct evidence. An unknown pay rate stays unknown.
+- **Judgment.** Give the chooser a bounded shortlist, goals, constraints, an eligible example and the earlier decisions for that account. Allow zero recommendations. Ask which single opportunity can use a demonstrated skill, why this creator now and what they can do next. Reject outside brands, invalid evidence references and unsupported claims. An unavailable model or search provider must never invent a match or stop a creator using their saved work.
+- **Control.** Show the source and last check. The creator can pass, hide, save, undo and turn future checks off. Draft only by request. A user-owned email composer is the last step. Do not read mail, send, infer a response from a click or add guessed addresses. Test no following, exact thresholds, missing permission, stale post, mixed domains, malicious page content, source outage, changed fit, hidden brand, duplicate jobs and an empty result.
+
+### 8c · One conversation, one iPhone workspace
+
+- Keep conversation in Apple Messages. The companion app organizes the next shoot, notes, references, results and Deals. No simulated incoming chat, second composer or in-app typing indicator. A handoff leaves a draft for the creator to review and send. Email to a brand stays separate.
+- Review actual iPhone screenshots. Use legible ink and brand purple on warm surfaces, generous space, a single primary action and restrained illustration. Test a compact phone, large Dynamic Type, reduced motion, long names, success, error and empty states. Retain the one-time invitation, consent and personal TikTok reassurance.
+- Prove a signed-in restart, a blocked device connection, restored connectivity, an interrupted pairing, opt-out, withdrawal and a signed-out restart. Keep authentication, loopback phone simulation, provider traffic and physical device evidence distinct.
