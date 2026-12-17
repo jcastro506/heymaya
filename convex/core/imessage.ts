@@ -1,5 +1,5 @@
 import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
-import { asksForSilence } from "./burst";
+import { asksForSilence, phoneMenu, PHONE_MENU_TTL_MS } from "./burst";
 /**
  * The phone-number channel (plan §23, Sprint 6): iMessage, RCS and SMS through Claw
  * Messenger. Everything on this side of the vendor client: who a phone belongs to, the
@@ -35,7 +35,7 @@ export const OPT_OUT_REPLY = "I’ll stop texting you first, including reminders
 export const CARD_SHARE_EVERY_MS = 24 * 60 * 60_000;
 
 /** A menu (the buttons of an outbound) is answerable for this long; after that a "1" is just text. */
-export const MENU_TTL_MS = 24 * 60 * 60_000;
+export const MENU_TTL_MS = PHONE_MENU_TTL_MS;
 /** A photo, a voice note or a draft bigger than this is not fetched; she says so instead. */
 export const ATTACHMENT_MAX_BYTES = 150 * 1024 * 1024; // iMessage sends phone videos at full quality; downloaded in Node (core/bigMedia)
 
@@ -62,7 +62,8 @@ export function menuPick(text: string, buttons: Array<{ id: string; label: strin
   if (Number.isInteger(n) && n >= 1 && n <= buttons.length) return buttons[n - 1].id;
   const yesNo = buttons.length === 2 && /:yes$/.test(buttons[0].id) && /:no$/.test(buttons[1].id);
   if (yesNo) {
-    if (/^(yes|yeah|yep|yup|sure|ok|okay|do it|book it|block it)$/.test(t)) return buttons[0].id;
+    if (/^(yes|yeah|yep|yup)$/.test(t)) return buttons[0].id;
+    if (/^(book it|block it)$/.test(t) && /^block:/.test(buttons[0].id)) return buttons[0].id;
     if (/^(no|nope|nah|not now|skip)$/.test(t)) return buttons[1].id;
   }
   const byLabel = buttons.find((b) => b.label.trim().toLowerCase() === t);
@@ -122,10 +123,18 @@ export function pairingSmsLink(lineNumber: string, token: string, platform: "ios
 export function parseStartText(text: string): string | null {
   const m = text.trim().match(/^start\s+([0-9a-f]{16,64})\s*$/i);
   if (m) return m[1].toLowerCase();
-  const short = text.trim().match(/^start\s+([a-z0-9]{6})\s*$/i);
-  if (short && isPairingCode(short[1].toUpperCase())) return short[1].toUpperCase();
-  const c = text.match(new RegExp(`\\bcode\\s*:?\\s*([${PAIRING_CODE_ALPHABET}]{6})\\b`, "i"));
-  return c && isPairingCode(c[1].toUpperCase()) ? c[1].toUpperCase() : null;
+  // The generated SMS opens with "hey Maya! 👋 (code K7P29X)". Only a full
+  // pairing message can move a number. Do not search captions for promo codes.
+  const command = text.trim().match(/^(?:start\s+|code(?:\s*:\s*|\s+))([a-z0-9]{6})$/i);
+  if (command) {
+    const code = command[1].toUpperCase();
+    // "start makeup" is a plausible creator request, not a pairing command.
+    return isPairingCode(code) && (/\d/.test(code) || command[1] === code) ? code : null;
+  }
+  const prefill = text.trim().match(/^hey[ ,]+maya[!.,\s]*(?:👋\s*)?(?:\(code\s+([a-z0-9]{6})\)|code(?:\s*:\s*|\s+)([a-z0-9]{6}))$/iu);
+  if (!prefill) return null;
+  const code = (prefill[1] ?? prefill[2]).toUpperCase();
+  return isPairingCode(code) ? code : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -148,15 +157,31 @@ export const seenVendorMessage = internalQuery({
   handler: async (ctx, a): Promise<boolean> => (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first()) !== null,
 });
 
-/** The most recent outbound with buttons, if it is still a live menu. */
+/** Only a displayed, unanswered menu from this pairing may interpret a number or yes. */
 export const liveMenu = internalQuery({
   args: { creatorId: v.id("creators"), now: v.number() },
-  handler: async (ctx, a): Promise<Array<{ id: string; label: string }> | null> => {
-    const recent = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", a.creatorId).gte("ts", a.now - MENU_TTL_MS)).order("desc").take(30)) as Doc<"messages">[];
-    const last = recent.find((m) => m.direction === "out" && m.buttons?.length);
-    return last?.buttons ?? null;
-  },
+  handler: async (ctx, a): Promise<Array<{ id: string; label: string }> | null> =>
+    (await phoneMenu(ctx, a.creatorId, a.now, a.now))?.buttons ?? null,
 });
+
+const confirmationText = (text: string) =>
+  /^(?:yes|yeah|yep|yup|ok(?:ay)?|k|sure|do it|maybe|book it|block it|no|nah|nope|\d{1,2})[.?!？]*$/i.test(text.trim());
+
+function needsConfirmation(text: string, buttons: NonNullable<Doc<"messages">["buttons"]>, pick: string | null) {
+  if (pick) return /[?？]\s*$/.test(text);
+  const consequential = buttons.some(b => !b.id.startsWith("idea:"));
+  return consequential && confirmationText(text);
+}
+
+function clarify(buttons: NonNullable<Doc<"messages">["buttons"]>) {
+  if (buttons.length !== 2 || !/:yes$/.test(buttons[0].id) || !/:no$/.test(buttons[1].id))
+    return "Which option did you mean?";
+  if (/^block:/.test(buttons[0].id)) return "Do you want me to book that filming time?";
+  if (/^shot:/.test(buttons[0].id)) return "Did you film it?";
+  if (/^favpicks:/.test(buttons[0].id)) return "Do you want me to watch those creators for you?";
+  if (/^lanedrift:/.test(buttons[0].id)) return "Should I widen what I look for?";
+  return "Did you mean yes or no?";
+}
 
 /**
  * Record an inbound from a phone. Same rules as the Telegram door: an unknown number creates
@@ -403,8 +428,20 @@ export const acceptText = internalMutation({
       }
 
       if (known.blocked && !RESUME.test(a.text)) return {ok:true,reason:"phone stopped"};
-      const menu = await ctx.runQuery(internal.core.imessage.liveMenu, { creatorId: known.creatorId, now: Date.now() });
-      const pick = menuPick(a.text, menu ?? undefined);
+      const now = Date.now();
+      const prompt = silent || PAUSE.test(a.text) || RESUME.test(a.text) ? null
+        : await phoneMenu(ctx, known.creatorId, now, a.ts ?? now);
+      const menu = prompt?.buttons;
+      const candidate = menuPick(a.text, menu);
+      let unclear = menu && needsConfirmation(a.text, menu, candidate);
+      // A bare reply to a missing, stale or undelivered menu must not become
+      // an instruction for the model to guess at a calendar action either.
+      if (!menu && !silent && confirmationText(a.text)) {
+        const latest = await ctx.db.query("messages")
+          .withIndex("by_creator", q => q.eq("creatorId", known.creatorId)).order("desc").first();
+        unclear = latest?.surface === "imessage" && latest.direction === "out" && !!latest.buttons?.length;
+      }
+      const pick = unclear ? null : candidate;
       const kind = pick ? "button" : silent ? "no_reply" : "inbound";
       const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
       if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
@@ -419,7 +456,21 @@ export const acceptText = internalMutation({
           await ctx.db.patch(known.creatorId, { hushedAt: now, hushMessageId: undefined });
         return { ok: true, reason: "no reply requested" };
       }
-      if (pick) await notify({ to: phone, owner:known.creatorId, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
+      if (unclear) {
+        // One clarification at most. A second "ok" is not consent and should
+        // not start a loop. The regular delivery gate can still suppress it.
+        const asked = prompt?.dedupeKey?.startsWith("menu-clarify:") === true;
+        await ctx.runMutation(internal.core.messages.send, {
+          creatorId: known.creatorId, surface: "imessage", kind: "reply", proactive: false,
+          body: !menu ? "What did you want me to do? I don’t have a current choice to confirm."
+            : asked ? "Okay, I’ll leave that alone." : clarify(menu),
+          buttons: asked ? undefined : menu, awaitingAnswer: !asked, answering: r.messageId,
+          dedupeKey: `menu-clarify:${r.messageId}`,
+        });
+        await ctx.runMutation(internal.core.jobs.kick, { kind: "deliver_message" });
+        return { ok: true, reason: "no menu action confirmed" };
+      }
+      // No premature "on it" receipt. The selected task reports its actual outcome.
       // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
       await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
       if (!pick && !PAUSE.test(a.text)) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });

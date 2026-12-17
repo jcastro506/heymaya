@@ -114,12 +114,63 @@ async function around(ctx: QueryCtx | MutationCtx, messageId: Id<"messages">): P
   return { target, burst: burstOf(asc, target._id), newer:[...tied,...newer] };
 }
 
+/** The latest displayed choices on this phone, bounded by the original one-day
+ * expiry. Inspect storage order as well as provider time. An older webhook with
+ * a newer arrival time must not authorize a choice they could not have seen.
+ * The same checks apply just before a queued button is allowed to run. */
+export const PHONE_MENU_TTL_MS = 24 * 60 * 60_000;
+const independentTap = (id: string) => /^idea:[^:]+:(?:shotlist|save|notme|frames|blocknow)$/.test(id);
+
+export async function phoneMenu(
+  ctx: QueryCtx | MutationCtx,
+  creatorId: Id<"creators">,
+  now: number,
+  sentAt: number,
+  selection?: Doc<"messages">,
+): Promise<Doc<"messages"> | null> {
+  const owner = await ctx.db.get(creatorId);
+  if (!owner || owner.plan.status === "deleting" || !owner.channel.paired ||
+      owner.channel.kind !== "imessage" || owner.channel.optedOutAt !== undefined) return null;
+  const recent = await ctx.db.query("messages").withIndex("by_creator", q => q.eq("creatorId", creatorId))
+    .order("desc").take(32);
+  let start = 0;
+  if (selection) {
+    const index = recent.findIndex(row => row._id === selection._id);
+    if (index < 0 || selection.withdrawnAt !== undefined || selection.memoryExcludedAt !== undefined ||
+        (selection.contactEpoch ?? 0) !== (owner.contactEpoch ?? 0)) return null;
+    // A newer correction, STOP or change of subject supersedes a pending
+    // confirmation. Distinct idea tasks can be requested in quick succession.
+    if (!independentTap(selection.body) && recent.slice(0, index).some(row => row.direction === "in")) return null;
+    start = index + 1;
+  }
+  const before = recent.slice(start).filter(row => row.surface === "imessage");
+  const prompt = before.find(row => row.direction === "out");
+  if (!prompt?.buttons?.length || prompt.deliveredAt === undefined || prompt.withdrawnAt !== undefined ||
+      prompt.failedReceiptAt !== undefined || prompt.deliveryError !== undefined || prompt.heldReason !== undefined ||
+      (prompt.contactEpoch ?? 0) !== (owner.contactEpoch ?? 0) || prompt.ts < (owner.channel.pairedAt ?? 0) ||
+      prompt.deliveredAt < now - PHONE_MENU_TTL_MS || prompt.deliveredAt > now ||
+      !Number.isFinite(sentAt) || sentAt < prompt.deliveredAt) return null;
+  const inBetween = before.slice(0, before.indexOf(prompt));
+  if (inBetween.length && (!prompt.buttons.every(b => independentTap(b.id)) ||
+      !inBetween.every(m => m.kind === "button" && prompt.buttons?.some(b => b.id === m.body)))) return null;
+  if (selection && !prompt.buttons.some(b => b.id === selection.body)) return null;
+  return prompt;
+}
+
 /** For the turn's dispatcher: run, wait, or skip. */
 export const decide = internalQuery({
   args: { messageId: v.id("messages"), now: v.number() },
   handler: async (ctx, a): Promise<TurnDecision> => {
     const r = await around(ctx, a.messageId);
     if (!r) return { act: "run" };
+    if (r.target.surface === "imessage" && r.target.kind === "button") {
+      const live = await phoneMenu(ctx, r.target.creatorId, a.now, r.target.ts, r.target);
+      if (!live) return { act: "skip", reason: "the phone choice is no longer current" };
+      // Leave room for an immediate correction before an action such as booking.
+      const settle = Math.round(1_500 * settleScale());
+      const age = Math.max(0, a.now - r.target._creationTime);
+      if (!independentTap(r.target.body) && settle > age) return { act: "wait", ms: Math.ceil(settle - age) };
+    }
     const command = r.target.kind === "inbound" && classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command";
     const until = Math.max(0,...r.burst.map(m=>m.draftIncomingUntil??0));
     if (!command && until>a.now && !r.newer.some(inBurst)) return {act:"wait",ms:Math.min(4000,until-a.now)};

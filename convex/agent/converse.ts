@@ -367,6 +367,11 @@ export const run = internalAction({
 
     // One-tap options on an idea (§7 S3). Handled here without a model call where the answer is code.
     if (target.kind === "button") {
+      if (target.surface === "imessage") {
+        // A correction or failed receipt can arrive while this turn gathers context.
+        const choice = await ctx.runQuery(internal.core.burst.decide, { messageId: target._id, now: Date.now() });
+        if (choice.act !== "run") return { ok: true, reason: "phone choice no longer current" };
+      }
       // A copied, malformed or obsolete calendar button is never authority to move a session.
       const calendar = target.body.match(/^(?:cal|push|shot|missed|block):([^:]+):/);
       if (calendar) {
@@ -441,11 +446,21 @@ export const run = internalAction({
       if (pl) {
         let body: string;
         if (pl[2] === "book") {
-          const r = await ctx.runAction(internal.calendar.weekPlan.book, { creatorId: creator._id, planKey: pl[1] });
-          body = r.booked === 0 ? "couldn't find that plan; ask me for the week again." : r.written === r.booked ? "booked. it's all on your calendar, and i'll check in before each one." : r.written === 0 ? bookedNoGoogle(creator.deviceCalendar?.status ?? null) : `booked. ${r.written} of ${r.booked} made it onto your calendar; the rest live here and i'll remind you.`;
+          const r = await ctx.runAction(internal.calendar.weekPlan.book, {
+            creatorId: creator._id, planKey: pl[1], phoneApproval: target.surface === "imessage" ? target._id : undefined,
+          });
+          if (r.reason === "phone choice no longer current") return { ok: true, reason: r.reason };
+          body = r.reason === "phone plan changed" ? "That plan changed, so I left the week alone. Want a fresh plan?"
+            : r.booked === 0 ? "couldn't find that plan; ask me for the week again." : r.written === r.booked ? "booked. it's all on your calendar, and i'll check in before each one." : r.written === 0 ? bookedNoGoogle(creator.deviceCalendar?.status ?? null) : `booked. ${r.written} of ${r.booked} made it onto your calendar; the rest live here and i'll remind you.`;
         } else {
-          await ctx.runMutation(internal.calendar.weekPlan.skip, { creatorId: creator._id, planKey: pl[1] });
-          body = "ok, no plan this week. the ideas are still in Ideas; say the word and i'll lay it out again.";
+          const decision = target.surface === "imessage" ? await ctx.runMutation(internal.calendar.weekPlan.phoneDecision, {
+            creatorId: creator._id, planKey: pl[1], choice: "skip", messageId: target._id,
+          }) : null;
+          if (decision && !decision.ok && decision.reason === "phone choice no longer current")
+            return { ok: true, reason: decision.reason };
+          if (!decision) await ctx.runMutation(internal.calendar.weekPlan.skip, { creatorId: creator._id, planKey: pl[1] });
+          body = decision && !decision.ok ? "That plan changed, so I left the week alone."
+            : "ok, no plan this week. the ideas are still in Ideas; say the word and i'll lay it out again.";
         }
         await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
         await deliverNow(ctx as never);
@@ -550,10 +565,15 @@ export const run = internalAction({
         const blockId = b[1] as Id<"calendarBlocks">;
         let body: string;
         const blk = await ctx.runQuery(internal.calendar.blocks.byId, { blockId });
-        if (blk?.ideaId) await ctx.runMutation(internal.taste.events.record, { creatorId: creator._id, kind: b[2] === "yes" ? "blocked" : "idea_only", ideaId: blk.ideaId, messageId: target._id, extraKeys: [`blockhour:${hourBucket(blk.start, creator.timezone)}`] });
+        let recordChoice = true;
         if (b[2] === "yes") {
-          const r = await ctx.runAction(internal.calendar.blocks.confirm, { blockId });
-          body = r.ok
+          const r = await ctx.runAction(internal.calendar.blocks.confirm, {
+            blockId, phoneApproval: target.surface === "imessage" ? target._id : undefined,
+          });
+          if (!r.ok && r.reason === "phone choice no longer current") return { ok: true, reason: r.reason };
+          recordChoice = r.ok || (r.reason !== "phone proposal changed" && r.reason !== "block not found");
+          body = !recordChoice ? "That time is no longer available. What time would work instead?"
+            : r.ok
             ? `blocked ${r.when}. it's on your calendar; move it and i'll follow.${r.htmlLink ? `\n${r.htmlLink}` : ""}`
             : r.reason === "calendar not connected" ? blockedNoGoogle(r.when, creator.deviceCalendar?.status ?? null)
             : `blocked ${r.when}, and i'll remind you before. your Google calendar didn't take it just now.`;
@@ -561,6 +581,7 @@ export const run = internalAction({
           await ctx.runMutation(internal.calendar.blocks.decline, { blockId });
           body = "idea only. it's in Ideas whenever you want it.";
         }
+        if (recordChoice && blk?.ideaId) await ctx.runMutation(internal.taste.events.record, { creatorId: creator._id, kind: b[2] === "yes" ? "blocked" : "idea_only", ideaId: blk.ideaId, messageId: target._id, extraKeys: [`blockhour:${hourBucket(blk.start, creator.timezone)}`] });
         await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
         await deliverNow(ctx as never);
         return { ok: true };

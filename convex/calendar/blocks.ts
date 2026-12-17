@@ -19,6 +19,7 @@ import { createEvent, deleteEvent, patchEvent, GoogleCalendarApiError } from "..
 import { formatLocal } from "./time";
 import { clip, clipWords } from "../lib/clip";
 import { liveBlocks, retireMootFor } from "./liveness";
+import { phoneMenu } from "../core/burst";
 
 const KIND = v.union(v.literal("film"), v.literal("edit"), v.literal("post"));
 
@@ -127,10 +128,21 @@ export const backfillGoogle = internalAction({
 
 /** Their yes, as a row. Idempotent. */
 export const consent = internalMutation({
-  args: { blockId: v.id("calendarBlocks") },
-  handler: async (ctx, a): Promise<null> => {
+  args: { blockId: v.id("calendarBlocks"), phoneApproval: v.optional(v.id("messages")) },
+  handler: async (ctx, a): Promise<null | "phone choice no longer current" | "phone proposal changed"> => {
     const b = (await ctx.db.get(a.blockId)) as Doc<"calendarBlocks"> | null;
     if (!b) throw new Error("block not found");
+    if (a.phoneApproval) {
+      // Read the prompt, the tap, their pairing and any newer feedback in
+      // the same transaction as consent. No phone authority crosses accounts.
+      const selection = await ctx.db.get(a.phoneApproval);
+      if (!selection || selection.creatorId !== b.creatorId || selection.direction !== "in" ||
+          selection.kind !== "button" || selection.surface !== "imessage" ||
+          selection.body !== `block:${a.blockId}:yes` ||
+          !await phoneMenu(ctx, b.creatorId, Date.now(), selection.ts, selection))
+        return "phone choice no longer current";
+      if (b.status !== "proposed" || (b.rev ?? 0) !== 0 || b.start <= Date.now()) return "phone proposal changed";
+    }
     if (!b.consentAt) await ctx.db.patch(a.blockId, { consentAt: Date.now() });
     return null;
   },
@@ -194,7 +206,7 @@ export const CHANGED = "that block just changed (they may have moved it in the a
 
 /** The creator said yes: consent row first, then the Google write, then the id on the row. */
 export const confirm = internalAction({
-  args: { blockId: v.id("calendarBlocks"), grant: v.optional(v.string()) },
+  args: { blockId: v.id("calendarBlocks"), grant: v.optional(v.string()), phoneApproval: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ ok: true; htmlLink: string; when: string } | { ok: false; reason: string; when: string }> => {
     const b = await ctx.runQuery(internal.calendar.blocks.byId, { blockId: a.blockId });
     if (!b || b.status === "deleted") return { ok: false, reason: "block not found", when: "" };
@@ -205,7 +217,8 @@ export const confirm = internalAction({
     const tz = creator?.timezone ?? "UTC";
     const when = formatLocal(b.start, tz);
     if (b.status === "confirmed" && b.externalEventId) return { ok: true, htmlLink: "", when };
-    await ctx.runMutation(internal.calendar.blocks.consent, { blockId: a.blockId });
+    const refused = await ctx.runMutation(internal.calendar.blocks.consent, { blockId: a.blockId, phoneApproval: a.phoneApproval });
+    if (refused) return { ok: false, reason: refused, when: "" };
     const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: b.creatorId });
     if (!usable(conn) || (a.grant !== undefined && generation(conn) !== a.grant)) return { ok: false, reason: "calendar not connected", when };
     const calendarId = conn.calendarIds?.[0] ?? "primary";

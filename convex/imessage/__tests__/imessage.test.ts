@@ -201,7 +201,8 @@ describe("her number: rows and doors, on the fake vendor", () => {
     expect(one.ok).toBe(true);
     let rows = await t.run((ctx) => ctx.db.query("messages").collect());
     expect(rows.find((m) => m.channelMessageId === "v6")?.kind, "no menu: a bare number is text").toBe("inbound");
-    await t.mutation(internal.core.messages.send, { creatorId, surface: "telegram", body: "an idea", dedupeKey: "idea:1", proactive: true, kind: "scout", buttons: [{ id: "idea:x:shotlist", label: "shot list" }, { id: "idea:x:notme", label: "not me" }] });
+    const offered = await t.mutation(internal.core.messages.send, { creatorId, surface: "telegram", body: "an idea", dedupeKey: "idea:1", proactive: true, kind: "scout", buttons: [{ id: "idea:x:shotlist", label: "shot list" }, { id: "idea:x:notme", label: "not me" }] });
+    await t.mutation(internal.core.telegram.markDelivered, { messageId: offered.messageId! });
     const two = await t.action(internal.core.imessage.handleText, { from: PHONE, text: "2", channelMessageId: "v7" });
     expect(two.ok).toBe(true);
     rows = await t.run((ctx) => ctx.db.query("messages").collect());

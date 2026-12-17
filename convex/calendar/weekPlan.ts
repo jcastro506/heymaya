@@ -9,6 +9,8 @@
 
 import { APP_LINE } from "../onboarding/conversation";
 import { pausedByThem } from "../core/paused";
+import { phoneMenu } from "../core/burst";
+import { liveBlocks } from "./liveness";
 import { deviceBusyOf } from "./device";
 import { v } from "convex/values";
 import { HOURLY_SPREAD_MS, spreadDelays } from "../core/fanout";
@@ -307,11 +309,67 @@ export const blocksOf = internalQuery({
     ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(300)) as Doc<"calendarBlocks">[]).filter((b) => b.planKey === a.planKey && b.status !== "deleted"),
 });
 
+/** One phone choice covers exactly the version of the week they were offered.
+ * Validate the entire set before changing the first block. Calendar providers
+ * run afterwards and can still fail independently of this local transaction. */
+export const phoneDecision = internalMutation({
+  args: {
+    creatorId: v.id("creators"), planKey: v.string(), messageId: v.id("messages"),
+    choice: v.union(v.literal("book"), v.literal("skip")),
+  },
+  handler: async (ctx, a): Promise<
+    { ok: true; blocks: Doc<"calendarBlocks">[] } |
+    { ok: false; reason: "phone choice no longer current" | "phone plan changed" }
+  > => {
+    const stale = { ok: false, reason: "phone choice no longer current" } as const;
+    const changed = { ok: false, reason: "phone plan changed" } as const;
+    const now = Date.now();
+    const selection = await ctx.db.get(a.messageId);
+    if (!selection || selection.creatorId !== a.creatorId || selection.direction !== "in" ||
+        selection.surface !== "imessage" || selection.kind !== "button" ||
+        selection.body !== `plan:${a.planKey}:${a.choice}`) return stale;
+    const display = await phoneMenu(ctx, a.creatorId, now, selection.ts, selection);
+    if (!display) return stale;
+    // A clarification may repeat the labels. It must never approve a replacement
+    // plan with the same date, or revive a withdrawn/failed original message.
+    const original = await ctx.db.query("messages").withIndex("by_creator_and_dedupe",
+      q => q.eq("creatorId", a.creatorId).eq("dedupeKey", `plan:${a.planKey}`)).first();
+    if (!original || original.kind !== "plan" || original.direction !== "out" || original.surface !== "imessage" ||
+        (original._id !== display._id && !display.dedupeKey?.startsWith("menu-clarify:")) ||
+        (original.contactEpoch ?? 0) !== (selection.contactEpoch ?? 0) || original.deliveredAt === undefined ||
+        original.deliveredAt > selection.ts || original.withdrawnAt !== undefined || original.failedReceiptAt !== undefined ||
+        original.heldReason !== undefined || original.deliveryError !== undefined ||
+        !original.buttons?.some(b => b.id === selection.body)) return stale;
+
+    // A plan key can have retired versions. All blocks written together share
+    // createdAt. Include deleted rows so a partial week never passes as intact.
+    const versions = await ctx.db.query("calendarBlocks").withIndex("by_creator", q => q.eq("creatorId", a.creatorId))
+      .filter(q => q.eq(q.field("planKey"), a.planKey)).take(65);
+    if (!versions.length || versions.length > 64) return changed;
+    const latest = Math.max(...versions.map(b => b.createdAt));
+    const blocks = versions.filter(b => b.createdAt === latest);
+    if (versions.some(b => b.createdAt !== latest && b.status !== "deleted") ||
+        blocks.some(b => b._creationTime > original._creationTime || b.status !== "proposed" ||
+          b.consentAt !== undefined || (b.rev ?? 0) !== 0 || b.start <= now || b.end <= b.start) ||
+        (await liveBlocks(ctx, a.creatorId, blocks)).length !== blocks.length) return changed;
+
+    for (const block of blocks) {
+      if (a.choice === "book") await ctx.db.patch(block._id, { consentAt: now });
+      else await ctx.db.patch(block._id, { status: "deleted", rev: (block.rev ?? 0) + 1 });
+    }
+    return { ok: true, blocks };
+  },
+});
+
 /** Their tap: consent on every block, the calendar writes where connected, reminders scheduled. */
 export const book = internalAction({
-  args: { creatorId: v.id("creators"), planKey: v.string() },
+  args: { creatorId: v.id("creators"), planKey: v.string(), phoneApproval: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ booked: number; written: number; reason?: string }> => {
-    const blocks = await ctx.runQuery(internal.calendar.weekPlan.blocksOf, { creatorId: a.creatorId, planKey: a.planKey });
+    const authorized = a.phoneApproval ? await ctx.runMutation(internal.calendar.weekPlan.phoneDecision, {
+      creatorId: a.creatorId, planKey: a.planKey, choice: "book", messageId: a.phoneApproval,
+    }) : null;
+    if (authorized && !authorized.ok) return { booked: 0, written: 0, reason: authorized.reason };
+    const blocks = authorized?.blocks ?? await ctx.runQuery(internal.calendar.weekPlan.blocksOf, { creatorId: a.creatorId, planKey: a.planKey });
     if (blocks.length === 0) return { booked: 0, written: 0, reason: "no plan under that key" };
     let written = 0;
     for (const b of blocks) {
@@ -324,7 +382,7 @@ export const book = internalAction({
      * this is why Apple Calendar via CalDAV is cut). Best effort, and only when there is a
      * real chat to send it to; the reminders work either way.
      */
-    if (written === 0) {
+    if (written === 0 && !a.phoneApproval) {
       const chat = await ctx.runQuery(internal.calendar.weekPlan.chatFor, { creatorId: a.creatorId });
       if (chat?.telegramChatId) {
         const { resolveTelegramBotIdentity, sendTelegramDocument } = await import("../integrations/telegram/client");
@@ -349,7 +407,7 @@ export const chatFor = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ telegramChatId: string | null } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    return c ? { telegramChatId: c.telegramChatId ?? null } : null;
+    return c?.channel.paired && c.channel.kind !== "imessage" ? { telegramChatId: c.telegramChatId ?? null } : null;
   },
 });
 
