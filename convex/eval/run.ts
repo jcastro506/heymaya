@@ -1,13 +1,8 @@
-/**
- * The suites (plan Sprint 3c). `recent`: last night's real outbound through the
- * checks and the judge, nightly. `scout`: dry runs over the seeded scenario creators,
- * before any prompt or model change. `one`: a single message, from the console.
- * Every result is an evalRuns row; the console reads them; labels come from people.
- */
-
+/** Quality evaluation is an internal tool for controlled test accounts.
+ * Production creators do not participate in an automatic content review. */
 import { v } from "convex/values";
-import { internalAction, internalQuery, query } from "../_generated/server";
-import { internalMutation, mutation } from "../lib/functions";
+import { internalAction, internalQuery } from "../_generated/server";
+import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { passed, runChecks } from "./checks";
@@ -42,11 +37,11 @@ export const recentOutbound = internalQuery({
     const done = new Set((await ctx.db.query("evalRuns").withIndex("by_at", (q) => q.gte("at", a.since)).collect()).map((r) => r.messageId).filter(Boolean));
     const out: Array<{ messageId: Id<"messages">; creatorId: Id<"creators">; skill: string; text: string; evidence: unknown; usesEmoji: boolean; actionTaken?: boolean }> = [];
     for (const r of await allRows(ctx)) {
+      if (!r.isEval) continue;
+      const c = await ctx.db.get(r.creatorId);
+      if (!c?.clerkUserId.startsWith("eval:") || c.beta) continue;
       const rows = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", r.creatorId).gte("ts", a.since)).collect()) as Doc<"messages">[];
       if (!rows.some((m) => m.direction === "out" && EVAL_KINDS.has(m.kind ?? "reply") && !done.has(m._id))) continue;
-      // The full document only for creators with something to judge (S0 #1).
-      const c = (await ctx.db.get(r.creatorId)) as Doc<"creators"> | null;
-      if (!c) continue;
       const inbound = rows.filter((m) => m.direction === "in");
       const usesEmoji = inbound.some((m) => /[\u{1F300}-\u{1FAFF}]/u.test(m.body));
       for (const m of rows) {
@@ -152,12 +147,16 @@ export const scout = internalAction({
   },
 });
 
-/** The console's read: the last runs, the pass rate and judge means per skill, the worst five. */
-export const report = query({
-  args: { token: v.string(), limit: v.optional(v.number()) },
+/** Internal QA for the declared scenarios, separate from the product report. */
+export const report = internalQuery({
+  args: { limit: v.optional(v.number()) },
   handler: async (ctx, a) => {
-    if (!process.env.OPS_TOKEN || a.token !== process.env.OPS_TOKEN) return null;
-    const rows = (await ctx.db.query("evalRuns").withIndex("by_at").order("desc").take(a.limit ?? 200)) as Doc<"evalRuns">[];
+    const ids = await Promise.all(SCENARIO_HANDLES.map(handle => ctx.db.query("creators")
+      .withIndex("by_clerkUserId", q => q.eq("clerkUserId", "eval:" + handle)).first()));
+    const allowed = new Set(ids.flatMap(c => c && !c.beta ? [c._id] : []));
+    const rows = (await ctx.db.query("evalRuns").withIndex("by_at").order("desc")
+      .take(Math.max(1, Math.min(200, Math.floor(a.limit ?? 200)))))
+      .filter(row => row.creatorId && allowed.has(row.creatorId));
     const bySkill = new Map<string, { n: number; pass: number; corny: number; generic: number; specific: number; wouldSend: number; soundsLikeThem: number; judged: number }>();
     for (const r of rows) {
       const s = bySkill.get(r.skill) ?? { n: 0, pass: 0, corny: 0, generic: 0, specific: 0, wouldSend: 0, soundsLikeThem: 0, judged: 0 };
@@ -191,15 +190,16 @@ export const report = query({
   },
 });
 
-/** The operator's word. Token-gated; becomes the golden set. */
-export const label = mutation({
-  args: { token: v.string(), evalRunId: v.optional(v.id("evalRuns")), messageId: v.optional(v.id("messages")), skill: v.string(), label: v.union(v.literal("good"), v.literal("bad")), reason: v.string() },
+/** Operator CLI labels are bound to a declared scenario and the actual evaluation. */
+export const label = internalMutation({
+  args: { evalRunId: v.id("evalRuns"), label: v.union(v.literal("good"), v.literal("bad")), reason: v.string() },
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
-    if (!process.env.OPS_TOKEN || a.token !== process.env.OPS_TOKEN) return { ok: false };
-    let creatorId: Id<"creators"> | undefined;
-    if (a.evalRunId) creatorId = ((await ctx.db.get(a.evalRunId)) as Doc<"evalRuns"> | null)?.creatorId;
-    if (a.messageId) creatorId = ((await ctx.db.get(a.messageId)) as Doc<"messages"> | null)?.creatorId ?? creatorId;
-    await ctx.db.insert("evalLabels", { evalRunId: a.evalRunId, messageId: a.messageId, creatorId, skill: a.skill, label: a.label, reason: a.reason.slice(0, 300), by: "operator", at: Date.now() });
+    const run = await ctx.db.get(a.evalRunId);
+    const owner = run?.creatorId ? await ctx.db.get(run.creatorId) : null;
+    if (!run || !owner || owner.beta || !SCENARIO_HANDLES.some(h => owner.clerkUserId === "eval:" + h))
+      return {ok: false};
+    await ctx.db.insert("evalLabels", { evalRunId: run._id, creatorId: owner._id, skill: run.skill,
+      label: a.label, reason: a.reason.slice(0, 300), by: "operator", at: Date.now() });
     return { ok: true };
   },
 });

@@ -51,14 +51,14 @@ describe("route boundaries", () => {
     "/api/site-usage/stats",
     "/api/admin",
     "/ops-new",
+    "/ops",
+    "/ops/taste",
   ])("still checks the signed-in session on %s", async (path) => {
     await run(path);
     expect(session).toHaveBeenCalledTimes(1);
     expect(protect).toHaveBeenCalledTimes(1);
   });
   it.each([
-    "/ops",
-    "/ops/taste",
     "/sign-in",
     "/g/one-use",
     "/m/one-use",
@@ -70,6 +70,15 @@ describe("route boundaries", () => {
     await run(path);
     expect(session).toHaveBeenCalledTimes(1);
     expect(protect).not.toHaveBeenCalled();
+  });
+  it.each(["/ops", "/ops/taste"])("drops retired secrets before sign-in on %s", async path => {
+    const res = await run(path + "?token=retired&foo=1");
+    if (!(res instanceof Response)) throw new Error("expected a redirect");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("Location")).toBe("https://site.test" + path);
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(session).not.toHaveBeenCalled();
   });
   it.each(["/app", "/app/settings", "/sign-up", "/sign-up/complete", "/start"])(
     "retired %s cannot open old checkout or forward an invite parameter",

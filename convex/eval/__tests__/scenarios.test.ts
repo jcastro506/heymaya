@@ -36,17 +36,26 @@ describe("scenario creators are their own rows, never customers (2026-09-06)", (
     const t = convexTest(schema, modules);
     const sourceId = await t.run((ctx) => ctx.db.insert("creators", { clerkUserId: subjectFor("vanessaalopezz"), email: "source@example.com", phone: "+15555550123", telegramChatId: "123", handles: { tiktok: "vanessaalopezz" }, ownership: "unverified", niche: "running", timezone: "UTC", quietHours: { start: "22:00", end: "07:00" }, tone: "friend", mode: "full", dossierVersion: 1, dossier: { persona: { summary: "runner" } }, notes: [{ id: "n", text: "training for chicago", kind: "life", at: 1 }], affinities: [], experiments: [], channel: { paired: true, kind: "telegram" }, plan: { status: "active", founding: true, tier: "partner" }, createdAt: 1 } as never));
     await t.run((ctx) => ctx.db.insert("messages", { creatorId: sourceId, direction: "in", surface: "telegram", body: "old conversation", ts: 2, dedupeKey: "old" } as never));
+    await t.run(ctx => ctx.db.patch(sourceId, {shareToken: {hash: "secret", issuedAt: 1},
+      whereNow: {place: "Raleigh", at: 1}, messageConsentAt: 1, contactEpoch: 1,
+      firstName: "private", ownership: "verified"}));
     const cloneId = await t.mutation(internal.eval.scenarios.cloneForRun, { sourceId, runId: "isolated" });
     const clone = await t.run((ctx) => ctx.db.get(cloneId));
     expect(clone?.dossier).toEqual({ persona: { summary: "runner" } });
     expect(clone?.notes[0]?.text).toBe("training for chicago");
     expect(clone?.phone).toBeUndefined();
     expect(clone?.telegramChatId).toBeUndefined();
+    expect(clone?.ownership).toBe("unverified");
+    for (const field of ["shareToken", "whereNow", "messageConsentAt", "contactEpoch", "firstName"])
+      expect(clone).not.toHaveProperty(field);
     expect(clone?.channel.paired).toBe(false);
     expect(clone?.plan).toMatchObject({ status: "paused", tier: "partner" });
     const messages = await t.run((ctx) => ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", cloneId)).collect());
     expect(messages).toEqual([]);
     expect(await t.mutation(internal.eval.scenarios.cloneForRun, { sourceId, runId: "isolated" })).toBe(cloneId);
+    await t.run(ctx => ctx.db.patch(sourceId, {clerkUserId: "user_paying"}));
+    for (const runId of ["isolated", "other"]) await expect(t.mutation(
+      internal.eval.scenarios.cloneForRun, {sourceId, runId})).rejects.toThrow(/test persona/);
   });
 });
 

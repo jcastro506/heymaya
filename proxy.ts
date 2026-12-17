@@ -16,10 +16,8 @@ const isWebsite = createRouteMatcher([
   "/apple-icon",
 ]);
 
-// Preserve the existing gates on operational and one-time link pages.
+// Operational routes require a session. One-time links have their own gates.
 const isPublic = createRouteMatcher([
-  "/ops",
-  "/ops/(.*)",
   "/sign-in(.*)",
   "/onboarding-preview",
   "/mission-control-preview",
@@ -37,6 +35,17 @@ const account = clerkMiddleware(async (auth, req) => {
 });
 
 export function proxy(req: NextRequest, event: NextFetchEvent) {
+  // Old bookmarks sometimes contained a shared secret. Do not put it in
+  // a sign-in redirect URL or pass it to authenticated client code.
+  if ((req.nextUrl.pathname === "/ops" || req.nextUrl.pathname.startsWith("/ops/")) &&
+    req.nextUrl.searchParams.has("token")) {
+    const clean = req.nextUrl.clone();
+    clean.search = "";
+    const response = NextResponse.redirect(clean, 303);
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
   if (isWebsite(req)) {
     const response = NextResponse.next();
     response.headers.set("Referrer-Policy", "no-referrer");

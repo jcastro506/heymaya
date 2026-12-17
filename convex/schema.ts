@@ -857,7 +857,7 @@ export default defineSchema({
     flags: v.optional(v.array(v.string())),
     by: v.string(),
     at: v.number(),
-  }).index("by_at", ["at"]).index("by_creator", ["creatorId"]),
+  }).index("by_at", ["at"]).index("by_creator", ["creatorId"]).index("by_eval_run", ["evalRunId"]),
 
   // -------------------------------------------------------------- oauthStates
   // Single-use, 15-minute state tokens for OAuth round trips; the token is the auth.
