@@ -268,6 +268,7 @@ export default defineSchema({
     // X1: Linq's chat events name the chat, not the person.
     .index("by_chat", ["channel.chatId"])
     .index("by_pairing_token", ["pairingToken"])
+    .index("by_device_busy_at", ["deviceCalendar.busyAt"])
     .index("by_tiktok", ["handles.tiktok"])
     .index("by_instagram", ["handles.instagram"]),
 
@@ -660,6 +661,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_creator_start", ["creatorId", "start"])
+    .index("by_start", ["start"])
     .index("by_creator_external", ["creatorId", "externalId"]),
 
   // -------------------------------------------------------------- localEvents
@@ -806,6 +808,7 @@ export default defineSchema({
   }).index("by_creator", ["creatorId"])
     .index("by_creator_key", ["creatorId", "key"])
     .index("by_creator_kind", ["creatorId", "kind", "at"])
+    .index("by_kind_at", ["kind", "at"])
     .searchIndex("by_text", { searchField: "text", filterFields: ["creatorId", "active"] }),
 
   // ------------------------------------------------------------------ memories
@@ -896,7 +899,8 @@ export default defineSchema({
     expiresAt: v.number(),
     claimedAt: v.optional(v.number()),
     createdAt: v.number(),
-  }).index("by_token", ["token"]).index("by_creator", ["creatorId"]),
+  }).index("by_token", ["token"]).index("by_creator", ["creatorId"])
+    .index("by_expiry", ["expiresAt"]),
 
   // --------------------------------------------------------------- connections
   connections: defineTable({
