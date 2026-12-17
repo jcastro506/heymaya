@@ -193,11 +193,11 @@ struct IdeaDetailView: View {
 
   @ViewBuilder
   private var references: some View {
-    if !idea.evidenceLinks.isEmpty {
+    if idea.evidenceLinks.contains(where: { PostPreview.publicURL($0) != nil }) {
       VStack(alignment: .leading, spacing: 12) {
         SectionHeader(text: "Inspiration")
         ForEach(Array(idea.evidenceLinks.enumerated()), id: \.offset) { i, link in
-          if let url = URL(string: link), url.scheme == "https", url.host != nil {
+          if let url = PostPreview.publicURL(link) {
             Button { openURL(url) } label: {
               HStack(spacing: 14) {
                 PostCover(url: link, stored: idea.evidenceCovers?[safe: i] ?? nil, cornerRadius: 12)
@@ -370,6 +370,6 @@ extension Idea {
 enum EvidenceLabel {
   static func text(_ link: String) -> String {
     if let handle = PostPreview.handle(of: link) { return "\(handle) on TikTok" }
-    return "Watch the post"
+    return "The post"
   }
 }
