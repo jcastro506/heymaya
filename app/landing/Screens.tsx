@@ -1,4 +1,4 @@
-import { Flower } from "./Site";
+import { MayaMark } from "./Identity";
 import { CoffeeScene } from "./CoffeeScene";
 
 /** Illustrated example. All messages are static and readable without JS. */
@@ -48,7 +48,7 @@ export function PhoneScene() {
           </div>
           <div className="contact-head">
             <div className="contact-avatar">
-              <Flower />
+              <MayaMark />
             </div>
             <b>Maya</b>
           </div>
@@ -86,7 +86,7 @@ export function ShotList() {
     <figure className="shotlist" aria-label="Example of the Maya iPhone app’s shot list">
       <div className="project-head">
         <span>Today</span>
-        <Flower />
+        <MayaMark />
       </div>
       <div className="project-sheet">
         <div className="project-row">

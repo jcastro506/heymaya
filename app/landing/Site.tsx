@@ -3,21 +3,8 @@ import type { ReactNode } from "react";
 import { supportEmail } from "@/lib/appLink";
 import { siteCounters } from "@/lib/siteConfig";
 import { SiteConsent } from "../analytics";
+import { MayaWordmark } from "./Identity";
 import "./landing.css";
-
-export function Flower() {
-  return (
-    <svg className="flower" viewBox="0 0 80 80" fill="none" aria-hidden="true">
-      <path
-        d="M40 9C49-9 62 4 58 20C77 13 88 29 70 40C88 49 77 66 59 59C65 77 49 89 40 71C30 89 14 77 21 59C2 66-9 49 9 40C-9 30 3 14 21 21C14 3 30-9 40 9Z"
-        fill="currentColor"
-      />
-      <circle cx="31" cy="36" r="3" fill="#29233F" />
-      <circle cx="49" cy="36" r="3" fill="#29233F" />
-      <path d="M31 47Q40 56 49 47" stroke="#29233F" strokeWidth="3" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 export function Arrow({ direction = "next" }: { direction?: "next" | "down" | "back" }) {
   return (
@@ -37,8 +24,7 @@ export function Arrow({ direction = "next" }: { direction?: "next" | "down" | "b
 function Brand() {
   return (
     <Link href="/" className="site-brand" aria-label="Maya home">
-      <Flower />
-      maya
+      <MayaWordmark />
     </Link>
   );
 }

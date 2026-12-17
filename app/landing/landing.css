@@ -1,4 +1,4 @@
-/* Public site. Keep the app’s paper, ink, violet and flower in light and dark mode. */
+/* Keep the app’s paper, ink and violet across all public pages. */
 .maya-site {
   --paper:#fcfbf8;
   --ink:#29233f;
@@ -41,11 +41,12 @@
 .maya-site .site-label {font:600 .82rem/1.5 var(--mono);letter-spacing:.105em;text-transform:uppercase;color:var(--grape)}
 .maya-site .fine {font-size:.945rem;line-height:1.52;color:var(--muted)}
 .maya-site .site-label + h2 {margin-top:1rem}
-.maya-site .flower {width:2.4rem;height:2.4rem;flex:none;color:var(--coral);overflow:visible}
+.maya-site .maya-mark {width:2.4rem;height:2.4rem;flex:none}
 .maya-site .site-arrow {display:inline-block;flex:none;width:1.15em;height:1.15em}
 .maya-site .arrow-down {transform:rotate(90deg)}
 .maya-site .arrow-back {transform:rotate(180deg)}
-.maya-site .site-brand {display:inline-flex;align-items:center;gap:.48rem;font:800 2rem/1 var(--display);letter-spacing:-.042em;color:var(--ink);padding-block:.15rem}
+.maya-site .site-brand {display:inline-flex;align-items:center;min-height:44px}
+.maya-site .site-brand .maya-wordmark {width:7.7rem;height:auto}
 .maya-site .site-nav,.maya-site .site-footer {display:flex;align-items:center;justify-content:space-between;gap:1.75rem}
 .maya-site .site-nav {padding-block:1.5rem}
 .maya-site nav {display:flex;align-items:center;gap:clamp(1.5rem,3vw,2.8rem);font-size:1.006rem;font-weight:560}
@@ -116,7 +117,7 @@
 .maya-site .contact-head b {font-weight:520}
 .maya-site .contact-head::before {content:"";position:absolute;top:3.6cqw;left:3cqw;width:2cqw;height:2cqw;transform:rotate(45deg);border:solid #1270e0;border-width:0 0 .36cqw .36cqw;border-radius:.35cqw}
 .maya-site .contact-avatar {display:grid;place-items:center;background:var(--wash);width:7.1cqw;height:7.1cqw;border-radius:50%}
-.maya-site .contact-avatar .flower {width:5.5cqw;height:5.5cqw}
+.maya-site .contact-avatar .maya-mark {width:5.25cqw;height:5.25cqw}
 .maya-site .sample-thread {display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:1.3cqw;flex:1;padding:0 2.7cqw}
 .maya-site .sample-thread small {align-self:center;font-size:1.95cqw;font-weight:550;line-height:1.1;color:#726f78;margin:.7cqw 0 0}
 .maya-site .sample-thread p {position:relative;isolation:isolate;border-radius:3.2cqw;padding:1.38cqw 1.9cqw;max-width:86%;background:#ebebed;font-size:2.88cqw;font-weight:400;letter-spacing:-.03em;line-height:1.22;text-wrap:pretty}
@@ -172,7 +173,7 @@
 .maya-site .continuity>div>h3+p {font-size:1.09rem;color:var(--muted)}
 .maya-site .shotlist {justify-self:end;width:min(100%,32rem);position:relative;isolation:isolate;padding:clamp(1.2rem,3.3vw,3rem);background:#fbe6d6;border-radius:2rem;overflow:hidden}
 .maya-site .project-head {display:flex;align-items:center;justify-content:space-between;margin-bottom:1.35rem;font:740 2.4rem/1.1 var(--display);letter-spacing:-.055em}
-.maya-site .project-head .flower {width:2.8rem;height:2.8rem;transform:rotate(12deg)}
+.maya-site .project-head .maya-mark {width:2.8rem;height:2.8rem}
 .maya-site .project-sheet {padding:clamp(1.2rem,2.3vw,2rem);border-radius:1.35rem;background:#fffdfb;box-shadow:0 .4rem 1.1rem -.65rem #8c40273d}
 .maya-site .project-row {display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:.9rem;font-weight:520}
 .maya-site .project-state {font-weight:650;border-radius:999px;background:var(--wash);color:var(--grape);padding:.27rem .73rem}
@@ -189,7 +190,7 @@
 .maya-site .invitation>div>p:not(.site-label) {max-width:28em}
 .maya-site .invitation .primary-action {background:#fff;color:var(--grape);margin-top:1.8rem}
 .maya-site .invitation :focus-visible {outline-color:#fff}
-.maya-site .invitation>.flower {position:absolute;right:-6%;top:12%;width:38%;height:auto;transform:rotate(-15deg)}
+.maya-site .invitation>.maya-mark {position:absolute;right:4%;top:50%;width:28%;height:auto;transform:translateY(-50%) rotate(-8deg)}
 .maya-site .questions {grid-template-columns:.83fr 1.3fr;align-items:start}
 .maya-site .questions .plain-action {margin-top:1.4rem}
 .maya-site .questions details {border-bottom:1px solid var(--line)}
@@ -274,12 +275,11 @@
   .maya-site .questions {grid-template-columns:1fr;gap:1.4rem}
   .maya-site .questions .plain-action {margin-top:.55rem}
   .maya-site .invitation {padding:2.55rem}
-  .maya-site .invitation>.flower {top:auto;bottom:-2%;width:36%}
+  .maya-site .invitation>.maya-mark {right:4%;width:28%}
 }
 @media (max-width:40rem) {
   .maya-site .site-nav {padding-block:1.1rem;gap:.5rem}
-  .maya-site .site-brand {font-size:1.8rem;gap:.32rem}
-  .maya-site .site-brand .flower {width:2.1rem;height:2.1rem}
+  .maya-site .site-brand .maya-wordmark {width:6.15rem}
   .maya-site .nav-action {font-size:.9rem;padding:.68rem 1rem;gap:.45rem}
   .maya-site .site-hero {padding-block:1.15rem 2.8rem;gap:1.4rem}
   .maya-site .site-hero h1 {font-size:clamp(2.8rem,12.15vw,4.45rem)}
@@ -303,11 +303,11 @@
   .maya-site .shotlist {border-radius:1.5rem;padding:1.4rem 1rem}
   .maya-site .shotlist .project-sheet {padding:1.15rem;font-size:1rem}
   .maya-site .project-head {font-size:2rem;margin:0 .35rem 1rem}
-  .maya-site .project-head .flower {width:2.3rem;height:2.3rem}
+  .maya-site .project-head .maya-mark {width:2.3rem;height:2.3rem}
   .maya-site .shotlist h3 {font-size:1.53rem}
   .maya-site .invitation {padding:2rem 1.5rem;border-radius:1.55rem}
   .maya-site .invitation div {max-width:100%}
-  .maya-site .invitation>.flower {bottom:-2.3rem;right:-1.8rem;width:8.5rem}
+  .maya-site .invitation>.maya-mark {top:auto;bottom:1.35rem;right:1.3rem;width:4.45rem;transform:rotate(-8deg)}
   .maya-site .invitation h2 {max-width:7em}
   .maya-site .questions details p {padding-right:0}
   .maya-site .site-footer {display:grid;grid-template-columns:1fr auto;gap:.8rem}
@@ -320,11 +320,11 @@
   .maya-site .install-qr {display:none}
 }
 @media (max-width:23rem) {
-  .maya-site .site-brand {font-size:1.55rem}
+  .maya-site .site-brand .maya-wordmark {width:5.35rem}
   .maya-site .site-hero h1 {font-size:12.1vw}
   .maya-site .hero-actions {flex-direction:column;margin-bottom:.4rem}
   .maya-site .site-footer nav {gap:1rem}
-  .maya-site .invitation>.flower {width:7rem;right:-2.55rem}
+  .maya-site .invitation>.maya-mark {bottom:1.85rem;right:.95rem;width:3.4rem}
   .maya-site .nav-action {padding:.63rem .7rem}
   .maya-site .playback {gap:.4rem}
   .maya-site .playback time {font-size:.73rem}

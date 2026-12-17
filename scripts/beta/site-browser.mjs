@@ -4,7 +4,7 @@
  * calls beyond the loopback server. See docs/beta/WEBSITE.md to reproduce.
  */
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -219,6 +219,9 @@ async function interactions() {
   await load(page);
   await page.waitForSelector('.sample-edit[data-ready="true"]');
   assert.equal(await page.locator("main h1").count(), 1);
+  assert.equal(await page.locator(".site-nav .maya-wordmark path").count(), 5);
+  assert.equal(await page.locator(".contact-avatar .maya-mark path").count(), 2);
+  assert.equal(await page.locator(".site-footer .maya-wordmark path").count(), 5);
   assert.equal(new URL(await page.locator('link[rel="canonical"]').getAttribute("href")).href, "https://hey-maya.ai/");
   assert.match(await page.locator('meta[name="robots"]').getAttribute("content"), /noindex/);
   assert.equal(await page.locator('meta[property="og:image"]').count(), 1);
@@ -435,8 +438,7 @@ async function brandAssets() {
     content: [
       "body{background:#fcfbf8}",
       ".site-nav{position:absolute;top:60px;left:64px;padding:0!important}",
-      ".maya-site .site-brand{font-size:48px}",
-      ".maya-site .site-brand .flower{width:54px;height:54px}",
+      ".maya-site .site-brand .maya-wordmark{width:172px;height:auto}",
       ".site-nav nav,.site-nav .nav-action,.hero-actions,.hero-kicker,.hero-text .fine{display:none!important}",
       ".maya-site .site-hero{width:1072px;height:630px;padding:0}",
       ".maya-site .hero-text{padding:76px 0 0}",
@@ -448,40 +450,6 @@ async function brandAssets() {
     el.textContent = "Plan your first post with Maya on iPhone and in Messages.";
   });
   await page.screenshot({ path: resolve(capture, "opengraph-image.png") });
-  const svg = await page.locator(".site-nav .flower").evaluate((el) => {
-    const clone = el.cloneNode(true);
-    clone.removeAttribute("class");
-    clone.removeAttribute("aria-hidden");
-    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    clone.querySelector("path").setAttribute("fill", "#ff795f");
-    return clone.outerHTML;
-  });
-  await writeFile(resolve(capture, "icon.svg"), svg + "\n");
-  async function icon(size, background) {
-    await page.setViewportSize({ width: size, height: size });
-    await page.evaluate(
-      ({ svg, background }) => {
-        document.head.replaceChildren();
-        document.body.style.cssText =
-          "margin:0;background:" + background + ";display:grid;place-items:center;height:100vh";
-        document.body.innerHTML = svg;
-        document.querySelector("svg").style.width = background === "transparent" ? "100%" : "83%";
-      },
-      { svg, background },
-    );
-    return page.screenshot({ omitBackground: true });
-  }
-  await writeFile(resolve(capture, "apple-icon.png"), await icon(180, "#fcfbf8"));
-  const png = await icon(64, "transparent");
-  const header = Buffer.alloc(22);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(1, 4);
-  header[6] = header[7] = 64;
-  header.writeUInt16LE(1, 10);
-  header.writeUInt16LE(32, 12);
-  header.writeUInt32LE(png.length, 14);
-  header.writeUInt32LE(22, 18);
-  await writeFile(resolve(capture, "favicon.ico"), Buffer.concat([header, png]));
   await page.context().close();
 }
 

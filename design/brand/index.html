@@ -1,0 +1,99 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Maya · Folded m</title>
+  <style>
+    * {box-sizing:border-box}
+    :root {--ink:#29233f;--ground:#fcfbf8;--line:#ded9e7;--muted:#685f7a;--purple:#6345aa}
+    @media(prefers-color-scheme:dark){:root{--ink:#fffdf8;--ground:#1b1626;--line:#4b4359;--muted:#c8bfd8;--purple:#d6c6ff}}
+    body {margin:0;background:var(--ground);color:var(--ink);font:16px/1.48 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+    main {max-width:78rem;width:92%;margin:2rem auto}
+    header,footer,section,article,.icons,figure {display:flex;align-items:center}
+    header,footer {justify-content:space-between;gap:1.5rem}
+    h1,h2,p,figure {margin:0}
+    h1 {font-size:1.7rem;letter-spacing:-.04em}
+    h2,figcaption {font:550 .78rem/1.3 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em}
+    h2 {color:var(--muted)}
+    a {color:var(--purple);font-weight:590;text-underline-offset:.22em}
+    section {margin-block:1.3rem;gap:1.15rem}
+    .words figure {flex:1;flex-direction:column;justify-content:center;gap:1.6rem;border-radius:1.15rem;height:12.3rem;min-width:0}
+    .words figure:first-child {background:#f0eafa;color:#5c438e}
+    .words figure:last-child {background:#29233f;color:#fffdf8}
+    .words img {width:min(70%,15.5rem);height:auto}
+    .icons {align-items:stretch;justify-content:space-between;gap:1.2rem;padding:1.5rem 0 2rem;border-block:1px solid var(--line)}
+    article {flex:1;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:1rem}
+    article div {display:flex;gap:clamp(.9rem,1.6vw,1.6rem);align-items:center}
+    article img {border-radius:24%;height:auto}
+    article:last-child img {border-radius:50%}
+    section:last-of-type {align-items:center;gap:2.5rem}
+    .share {width:51%;height:auto;border:1px solid var(--line);border-radius:1rem}
+    .proofs {display:grid;gap:1rem}
+    .small {display:flex;align-items:center;gap:1rem}
+    .small img {display:block;width:16px;height:16px}
+    .small img:nth-child(2){width:24px;height:24px}
+    .small img:nth-child(3){width:40px;height:40px}
+    p,footer {font-size:.92rem;color:var(--muted)}
+    footer{border-top:1px solid var(--line);padding-top:1rem}
+    @media(max-width:76rem){
+      .icons{display:grid;grid-template-columns:1fr 1fr;row-gap:2rem}
+      article{align-items:center}
+    }
+    @media(max-width:43rem){
+      header,footer,section{flex-direction:column;align-items:flex-start;gap:1rem}
+      .words figure,.share{width:100%}
+      .words figure{padding-block:1.9rem}
+      h2,figcaption {font-size:.68rem}
+      article img:first-child {width:min(18vw,6rem)}
+      article img:nth-child(2){width:2rem}
+      article img:nth-child(3){display:none}
+      .icons{gap:1rem .9rem}
+      article div {gap:.8rem}
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Maya · Folded m</h1><a href="concepts/index.html">Compare the three studies</a></header>
+    <section class="words" aria-label="Wordmark">
+      <figure><img src="masters/wordmark.svg" alt="Maya"><figcaption>Light surfaces</figcaption></figure>
+      <figure><img src="masters/wordmark-dark.svg" alt="Maya"><figcaption>Dark surfaces</figcaption></figure>
+    </section>
+    <section class="icons" aria-label="Application and Messages artwork">
+      <article><h2>iPhone · Default</h2><div>
+        <img width="132" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Purple app icon">
+        <img width="60" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="">
+        <img width="29" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="">
+      </div></article>
+      <article><h2>iPhone · Dark</h2><div>
+        <img width="132" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconDark.png" alt="Dark app icon">
+        <img width="60" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconDark.png" alt="">
+        <img width="29" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconDark.png" alt="">
+      </div></article>
+      <article><h2>iPhone · Tint source</h2><div>
+        <img width="132" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconTinted.png" alt="Grayscale app icon">
+        <img width="60" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconTinted.png" alt="">
+        <img width="29" src="../../apps/ios/Maya/Resources/Assets.xcassets/AppIcon.appiconset/AppIconTinted.png" alt="">
+      </div></article>
+      <article><h2>Messages · Contact</h2><div>
+        <img width="132" src="masters/contact.png" alt="Maya contact illustration">
+        <img width="60" src="masters/contact.png" alt="">
+        <img width="29" src="masters/contact.png" alt="">
+      </div></article>
+    </section>
+    <section aria-label="Website and social previews">
+      <img class="share" src="../../app/opengraph-image.png" alt="Maya link preview showing a conversation about how to film an iced coffee.">
+      <div class="proofs">
+        <h2>Browser · 16 / 24 / 40 px</h2>
+        <div class="small"><img src="../../app/icon.svg" alt="Adaptive tab icon"><img src="../../app/icon.svg" alt=""><img src="../../app/icon.svg" alt=""></div>
+        <p>The diagonal opens a gap in the last stroke of the m. It stays visible in one color. The coral corner picks it out in the full palette.</p>
+        <p>The wordmark uses that same m as its first letter. All four letters are original paths.</p>
+      </div>
+    </section>
+    <footer><span>Local artwork with simulated corner and contact masks. The operating system applies the final tint and crop.</span><a href="masters/wordmark.svg" download>Wordmark SVG</a></footer>
+  </main>
+</body>
+</html>

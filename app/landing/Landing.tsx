@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { appLink } from "@/lib/appLink";
 import { siteCounters } from "@/lib/siteConfig";
-import { Arrow, Flower, Site } from "./Site";
+import { Arrow, Site } from "./Site";
+import { MayaMark } from "./Identity";
 import { pilot } from "./platformCopy";
 import { PhoneScene, ShotList } from "./Screens";
 import { ExampleEdit } from "./ExampleEdit";
@@ -122,7 +123,7 @@ export default function Landing() {
             {paused ? "Check access" : "I have an invite"} <Arrow />
           </Link>
         </div>
-        <Flower />
+        <MayaMark reversed />
       </section>
 
       <section id="faq" className="site-width questions" aria-labelledby="questions-title">

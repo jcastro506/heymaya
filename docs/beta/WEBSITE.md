@@ -85,8 +85,8 @@ Repeat with `NEXT_PUBLIC_APP_STORE_URL=https://apps.apple.com/us/app/maya/id6740
 
 ### Assets and evidence
 
-The coffee scene, envelope stamp, phone, app illustration and provisional coral flower are original hand-authored SVG and CSS. All people and brand examples are fictional. Fonts use the existing local project packages. No third-party images, customer screenshots or endorsements were used.
+The coffee scene, envelope stamp, phone, app illustration and folded m are original hand-authored SVG and CSS. All people and brand examples are fictional. Fonts use the existing local project packages. No third-party images, customer screenshots or endorsements were used.
 
-To regenerate the static preview card and icons from that artwork in a local build, run `node scripts/beta/site-browser.mjs --brand --out "$qa/brand"`. Inspect the result, then copy the four files into `app/` if appropriate. Update the alt description when changing the subject.
+The [identity source](../../design/brand/README.md) supplies the website, iPhone icons, widget and contact art. Use `node design/brand/render.mjs` to check the generated files. To regenerate the social preview from the latest local site build, run `node scripts/beta/site-browser.mjs --brand --out "$qa/brand"`. Inspect the result before replacing `app/opengraph-image.png`. Update the alt description when changing the subject.
 
 Browser checks cover five public pages across 320, 390, 430, 768, 1024, 1280 and 1440 CSS pixels. The script also checks keyboard navigation and playback, reduced motion, no JavaScript, the editable example, footer controls, billing disclosures, rejection of untrusted redirects and no external requests. These are local browser and synthetic transport checks. They do not verify Apple distribution, deployed database credentials, ad hoc third-party settings, connected creator accounts or phone delivery.
