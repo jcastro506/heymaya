@@ -19,6 +19,20 @@ beforeEach(()=>{vi.stubEnv("SCRAPE_FIXTURES","spec");vi.stubEnv("ENVIRONMENT_NAM
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();resetFixtureClients()});
 
 describe("one source, two surfaces",()=>{
+  it("a spent tool budget can use fresh evidence without triggering or refreshing a read",async()=>{
+    vi.useFakeTimers({now});
+    const t=make(), [creatorId]=await people(t);
+    const params={...acct,slot:"investigate"};
+    const warm=()=>t.action(read,{creatorId,kind:"account.posts",params,cacheOnly:true});
+    await expect(warm()).rejects.toThrow(/credit budget/);
+    expect(fixtureCallCount()).toBe(0);
+    const live=await t.action(read,{creatorId,kind:"account.posts",params});
+    expect(await warm()).toMatchObject({cached:true,value:live.value});
+    vi.setSystemTime(now+16*MINUTE);
+    await expect(warm()).rejects.toThrow(/credit budget/);
+    expect(fixtureCallCount()).toBe(1);
+    expect((await t.run(ctx=>ctx.db.query("readCache").collect()))[0].inFlightSince).toBeUndefined();
+  });
   it("joins simultaneous owner, watcher, profile, setup and chat reads but keeps cursors distinct",async()=>{
     const t=make(), ids=await people(t);
     const calls=["sample-1","sample-2","profile","onboarding","readback-1","investigate",undefined,"onboarding"];

@@ -67,6 +67,7 @@ export const REGISTRY: Record<ModelRole, ModelSpec> = {
  */
 export const MODEL_REASONING: Array<[prefix: string, reasoning: { effort: "low" }]> = [
   ["z-ai/glm", { effort: "low" }],
+  ["anthropic/claude-haiku-5.5", { effort: "low" }],
   ["openai/gpt-oss", { effort: "low" }],
 ];
 export function reasoningFor(model: string): { effort: "low" } | undefined {

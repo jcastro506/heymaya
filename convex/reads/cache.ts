@@ -1,5 +1,6 @@
 /** Internal cache. A claim can be replaced if its worker dies. Only the
  * current holder can publish or negatively cache a result. */
+import { recordExpense } from "../core/costs";
 import { KINDS } from "./kinds";
 import { internalQuery, type QueryCtx, type MutationCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -132,18 +133,19 @@ export const store = internalMutation({
   },
   handler:async(ctx,a):Promise<boolean>=>{
     const row=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",a.kind).eq("key",a.key)).unique();
-    const id=a.creatorId;
-    const c=id ? await ctx.db.query("schedule").withIndex("by_creator",q=>q.eq("creatorId",id)).first() : null;
-    const alive=c && c.status!=="deleting";
-    // The provider charged even if we lost the lease. Never resurrect an erased identity.
-    if(a.credits>0 || a.costUsd>0) await ctx.db.insert("costEvents",{
-      creatorId:alive?a.creatorId:undefined,vendor:"scrapecreators",kind:a.kind,units:a.credits,
-      costUsd:a.costUsd,costSource:a.costSource,environment:a.environment,at:a.now,
+    // A lost claim can still have incurred a charge. The ledger and personal
+    // budget share one transaction, even if the result is no longer useful.
+    if (a.credits>0 || a.costUsd>0) await recordExpense(ctx, {
+      creatorId:a.creatorId, vendor:"scrapecreators", kind:a.kind, purpose:a.kind, resource:a.kind,
+      unit:"credits", units:a.credits, costUsd:a.costUsd, costSource:a.costSource, environment:a.environment, at:a.now, succeeded:true,
     });
     if(!row || row.token!==a.token || row.inFlightSince===undefined) return false;
-    if(row.creatorId && (!alive || row.creatorId!==a.creatorId)) {
-      await ctx.db.delete(row._id);
-      return false;
+    if(row.creatorId) {
+      const owner = await ctx.db.get(row.creatorId);
+      if(!owner || owner.plan.status === "deleting" || row.creatorId!==a.creatorId) {
+        await ctx.db.delete(row._id);
+        return false;
+      }
     }
     await ctx.db.patch(row._id,{value:a.value,fetchedAt:a.now,expiresAt:a.now+a.ttlMs,token:undefined,
       inFlightSince:undefined,error:undefined,credits:a.credits,fixture:a.fixture});
@@ -159,10 +161,10 @@ export const fail = internalMutation({
     const error=safeIssue(a.error);
     if(a.charge && a.charge.credits>0){
       const {credits,costUsd,costSource,creatorId}=a.charge;
-      const c=creatorId?await ctx.db.get(creatorId):null;
-      await ctx.db.insert("costEvents",{vendor:"scrapecreators",kind:a.kind,at:a.now,units:credits,costUsd,costSource,
-        creatorId:c && c.plan.status!=="deleting"?creatorId:undefined,environment:process.env.ENVIRONMENT_NAME??"local",
-        succeeded:false,failureKind:"payload"});
+      await recordExpense(ctx, {
+        creatorId, vendor:"scrapecreators", kind:a.kind, purpose:a.kind, resource:a.kind,
+        unit:"credits", units:credits, costUsd, costSource, at:a.now, succeeded:false, failureKind:"payload",
+      });
     }
     if(!row || row.token!==a.token || row.inFlightSince===undefined) return false;
     await backoff(ctx,a,error);

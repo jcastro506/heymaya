@@ -250,10 +250,11 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
     return `refused: no tool named ${call.name}`;
   }
   const spent = trace.reduce((s, t) => s + (t.credits ?? 0), 0);
-  if (spent + price > budget.credits) {
+  const cacheOnly = price > 0 && spent + price > budget.credits;
+  const refuseCredit = () => {
     record(false, 0, "credit budget");
     return `refused: the credit budget (${budget.credits}) would be exceeded. Answer with what you have.`;
-  }
+  };
   try {
     if (call.name === "mission_control_link") {
       // An object link only for an object that is theirs: a foreign or made-up id is refused.
@@ -575,10 +576,12 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
         record(false, 0);
         return `refused: no tool named ${call.name}`;
     }
-    const r = await ctx.runAction(internal.reads.read.read, { kind, params, creatorId });
+    const r = await ctx.runAction(internal.reads.read.read, { kind, params, creatorId, cacheOnly });
+    if (cacheOnly && !r.cached) return refuseCredit();
     record(true, r.cached ? 0 : price);
     return summarize(call.name, r.value);
   } catch (e) {
+    if (cacheOnly) return refuseCredit();
     const detail = e instanceof Error ? clip(e.message, 160) : "error";
     record(false, 0, detail);
     return `failed: ${clip(detail, 120)}`;

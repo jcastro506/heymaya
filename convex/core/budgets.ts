@@ -8,7 +8,7 @@
  */
 
 import { v } from "convex/values";
-import { internalQuery } from "../_generated/server";
+import { internalQuery, type MutationCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { dayKeyInZone } from "./cadence";
@@ -46,17 +46,29 @@ export function budgetExhausted(row: Pick<Doc<"budgets">, "spentUsd" | "watches"
   return null;
 }
 
+/** A charged lookup and the ledger entry must update the same day's cap
+ * atomically. A late job must never recreate a deleted creator's budget. */
+export async function addExpense(ctx: MutationCtx, creator: Pick<Doc<"creators">,"_id"|"timezone">,
+  at: number, kind: BudgetKind, units: number, usd: number) {
+  const creatorId = creator._id;
+  const day = dayKeyInZone(at, creator.timezone);
+  const existing = await ctx.db.query("budgets").withIndex("by_creator_day", q=>q.eq("creatorId",creatorId).eq("day",day)).first();
+  const next = applyBump(existing ?? emptyDay(creatorId,day),kind,units,usd);
+  if (existing) await ctx.db.patch(existing._id, {
+    screenerTokens:next.screenerTokens,writerTokens:next.writerTokens,watches:next.watches,
+    onboardingWatches:next.onboardingWatches,marginalCredits:next.marginalCredits,messages:next.messages,spentUsd:next.spentUsd,
+  });
+  else await ctx.db.insert("budgets",next);
+  return {day,spentUsd:next.spentUsd};
+}
+
 export const bump = internalMutation({
   args: { creatorId: v.id("creators"), kind: v.union(v.literal("screener"), v.literal("writer"), v.literal("watch"), v.literal("onboarding_watch"), v.literal("credits"), v.literal("message")), units: v.optional(v.number()), usd: v.optional(v.number()), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ day: string; spentUsd: number }> => {
     const creator = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    const day = dayKeyInZone(a.now ?? Date.now(), creator?.timezone ?? "UTC");
-    const existing = (await ctx.db.query("budgets").withIndex("by_creator_day", (q) => q.eq("creatorId", a.creatorId).eq("day", day)).first()) as Doc<"budgets"> | null;
-    const base = existing ?? emptyDay(a.creatorId, day);
-    const next = applyBump(base, a.kind, a.units ?? 0, a.usd ?? 0);
-    if (existing) await ctx.db.patch(existing._id, { screenerTokens: next.screenerTokens, writerTokens: next.writerTokens, watches: next.watches, onboardingWatches: next.onboardingWatches, marginalCredits: next.marginalCredits, messages: next.messages, spentUsd: next.spentUsd });
-    else await ctx.db.insert("budgets", next);
-    return { day, spentUsd: next.spentUsd };
+    const now = a.now ?? Date.now();
+    if (!creator || creator.plan.status === "deleting") return { day:dayKeyInZone(now,"UTC"), spentUsd:0 };
+    return await addExpense(ctx,creator,now,a.kind,a.units??0,a.usd??0);
   },
 });
 

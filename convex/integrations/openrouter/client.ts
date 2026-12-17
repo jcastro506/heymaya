@@ -84,30 +84,32 @@ export type OpenRouterResult =
       content: string;
       /** Present when the model asked for tools; content may then be empty. */
       toolCalls?: OpenRouterToolCall[];
-      usage?: {
-        promptTokens: number;
-        completionTokens: number;
-        /**
-         * ⭐ What this call ACTUALLY cost, in USD, as reported by OpenRouter.
-         *
-         * Asked for rather than computed. A local price table is a second
-         * source of truth that rots silently — one already claimed Lite was
-         * $0.075 when it was $0.25, a 3.3× error nobody noticed because
-         * nothing reconciled it against a bill. The vendor knows the real
-         * number for the real model actually served, including any fallback
-         * routing we didn't choose.
-         *
-         * Absent when OpenRouter omits it; callers must treat undefined as
-         * "unknown", never as zero. A cost ledger that records 0 for unknown
-         * reads as free, and this product has already shipped a ledger that
-         * reported $0.025 against a $22 bill.
-         */
-        costUsd?: number;
-        /** Prompt tokens billed at the cached rate. */
-        cachedTokens?: number;
-      };
+      usage?: CompletionUsage;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; usage?: CompletionUsage };
+
+type CompletionUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  /**
+   * ⭐ What this call ACTUALLY cost, in USD, as reported by OpenRouter.
+   *
+   * Asked for rather than computed. A local price table is a second
+   * source of truth that rots silently — one already claimed Lite was
+   * $0.075 when it was $0.25, a 3.3× error nobody noticed because
+   * nothing reconciled it against a bill. The vendor knows the real
+   * number for the real model actually served, including any fallback
+   * routing we didn't choose.
+   *
+   * Absent when OpenRouter omits it; callers must treat undefined as
+   * "unknown", never as zero. A cost ledger that records 0 for unknown
+   * reads as free, and this product has already shipped a ledger that
+   * reported $0.025 against a $22 bill.
+   */
+  costUsd?: number;
+  /** Prompt tokens billed at the cached rate. */
+  cachedTokens?: number;
+};
 
 /**
  * Where her prompt stops being the same from turn to turn (2026-10-01). Measured: Gemini through
@@ -167,11 +169,11 @@ export async function callOpenRouter(
 
     const raw = await res.text();
     if (!res.ok) {
-      return { ok: false, reason: `openrouter ${res.status}: ${raw.slice(0, 200)}` };
+      return { ok: false, reason: `openrouter ${res.status}` };
     }
 
     let parsed: {
-      choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; type?: string; function?: { name?: string; arguments?: string } }> } }>;
+      choices?: Array<{ finish_reason?: string; message?: { content?: string | null; tool_calls?: Array<{ id?: string; type?: string; function?: { name?: string; arguments?: string } }> } }>;
       usage?: {
         prompt_tokens?: number;
         completion_tokens?: number;
@@ -185,18 +187,9 @@ export async function callOpenRouter(
       return { ok: false, reason: "openrouter returned non-JSON" };
     }
 
-    const message = parsed.choices?.[0]?.message;
-    const content = message?.content;
-    const toolCalls = (message?.tool_calls ?? []).filter((t) => t.function?.name).map((t, i) => ({ id: t.id ?? `call_${i}`, name: t.function!.name!, arguments: t.function!.arguments ?? "{}" }));
-    if ((typeof content !== "string" || content.trim().length === 0) && toolCalls.length === 0) {
-      return { ok: false, reason: "openrouter returned an empty completion" };
-    }
-
-    return {
-      ok: true,
-      content: typeof content === "string" ? content : "",
-      ...(toolCalls.length ? { toolCalls } : {}),
-      usage: parsed.usage
+    // Partial output is neither a finished answer nor an instruction to
+    // execute a tool. Preserve the billed usage even on these failures.
+    const usage = parsed.usage
         ? {
             promptTokens: parsed.usage.prompt_tokens ?? 0,
             completionTokens: parsed.usage.completion_tokens ?? 0,
@@ -205,7 +198,22 @@ export async function callOpenRouter(
             costUsd:
               typeof parsed.usage.cost === "number" ? parsed.usage.cost : undefined,
           }
-        : undefined,
+        : undefined;
+    if (parsed.choices?.[0]?.finish_reason === "length") {
+      return { ok:false, reason:"openrouter completion truncated", usage };
+    }
+    const message = parsed.choices?.[0]?.message;
+    const content = message?.content;
+    const toolCalls = (message?.tool_calls ?? []).filter((t) => t.function?.name).map((t, i) => ({ id: t.id ?? `call_${i}`, name: t.function!.name!, arguments: t.function!.arguments ?? "{}" }));
+    if ((typeof content !== "string" || content.trim().length === 0) && toolCalls.length === 0) {
+      return { ok: false, reason: "openrouter returned an empty completion", usage };
+    }
+
+    return {
+      ok: true,
+      content: typeof content === "string" ? content : "",
+      ...(toolCalls.length ? { toolCalls } : {}),
+      usage,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

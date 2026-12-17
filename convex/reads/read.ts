@@ -149,8 +149,9 @@ export const read = internalAction({
     creatorId: v.optional(v.id("creators")),
     force: v.optional(v.boolean()),
     refreshOf: v.optional(v.number()),
+    cacheOnly: v.optional(v.boolean()),
   },
-  handler: async (ctx, { kind, params, creatorId, force, refreshOf }): Promise<{ value: unknown; cached: boolean; key: string; fetchedAt:number; simulated?:boolean }> => {
+  handler: async (ctx, { kind, params, creatorId, force, refreshOf, cacheOnly }): Promise<{ value: unknown; cached: boolean; key: string; fetchedAt:number; simulated?:boolean }> => {
     if (!Object.prototype.hasOwnProperty.call(KINDS,kind)) throw new Error(`unknown read kind: ${kind}`);
     const k = kind as ReadKind;
     const specEntry = KINDS[k] as (typeof KINDS)[ReadKind];
@@ -193,6 +194,9 @@ export const read = internalAction({
       const request={...lookup,now:Date.now(),force:attempt===0 && Boolean(force || fault),refreshOf};
       const hit=await ctx.runQuery(internal.reads.cache.getFresh,request);
       if(hit.state==="fresh") return {value:hit.value,cached:true,key,fetchedAt:hit.fetchedAt};
+      // No claim, polling, network call or reservation when all that is
+      // authorized is an already-warm answer. Same partition and max age.
+      if (cacheOnly) throw new ReadFailed(k,key,"no fresh cached result within the credit budget");
       if(hit.state==="failed") throw new ReadFailed(k,key,"remembered: "+hit.error);
       if(attempt===MAX_WAITS) break;
       if(hit.state==="inFlight") {

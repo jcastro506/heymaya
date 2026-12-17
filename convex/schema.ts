@@ -1085,7 +1085,14 @@ export default defineSchema({
     kind: v.string(),
     units: v.number(), // credits or tokens
     costUsd: v.number(),
-    costSource: v.union(v.literal("vendor_reported"), v.literal("endpoint_table"), v.literal("tier_table")),
+    // Historical rows can have zero in costUsd when the vendor omitted cost.
+    // New writes explicitly mark unknown amounts and distinguish measured zero.
+    costSource: v.union(v.literal("vendor_reported"), v.literal("endpoint_table"), v.literal("tier_table"), v.literal("unknown")),
+    cohort: v.optional(v.union(v.literal("pilot"), v.literal("member"), v.literal("sample"), v.literal("shared"), v.literal("unassigned"))),
+    promptTokens: v.optional(v.number()),
+    completionTokens: v.optional(v.number()),
+    mediaSeconds: v.optional(v.number()),
+    unit: v.optional(v.union(v.literal("tokens"), v.literal("credits"), v.literal("requests"), v.literal("images"))),
     environment: v.string(),
     latencyMs: v.optional(v.number()),
     succeeded: v.optional(v.boolean()),
