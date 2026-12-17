@@ -76,7 +76,7 @@ export function reasoningFor(model: string): { effort: "low" } | undefined {
 
 /** The watch model is called direct (Google), never through OpenRouter. */
 export const WATCH_MODEL = env("MODEL_WATCH", "gemini-3.1-flash-lite");
-export const WATCH_MODEL_TOP = env("MODEL_WATCH_TOP", "gemini-3.7-flash");
+export const WATCH_MODEL_TOP = env("MODEL_WATCH_TOP", "gemini-3.8-flash");
 
 /** Registry invariant, asserted by the model-swap test: the critic never shares the writer's family. */
 export function criticFamilyDiffersFromWriter(): boolean {

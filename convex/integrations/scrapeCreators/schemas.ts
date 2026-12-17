@@ -91,6 +91,8 @@ export const NormalizedPostSchema = z.object({
    * TODO(s7): derive from videoUrl HEAD + Composio media-info when missing.
    */
   videoDurationSec: z.number().nullable().optional(),
+  /** Set on detail only. Missing flags never authorize a shared watch. */
+  visibility: z.enum(["public", "restricted", "unknown"]).optional(),
   raw: z.unknown(),
 });
 export type NormalizedPost = z.infer<typeof NormalizedPostSchema>;

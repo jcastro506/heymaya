@@ -390,7 +390,7 @@ export const analyze = internalAction({
       if (!w.text) { if (isOurSide(w.reason)) outage = true; return null; }
       const raw = parseJson<Record<string, unknown>>(w.text);
       if (!raw || typeof raw.about !== "string" || !raw.about.trim()) return null;
-      const beats = readBeats(raw,file instanceof ArrayBuffer ? durationSeconds(file) : null);
+      const beats = readBeats(raw,file instanceof ArrayBuffer ? durationSeconds(file) : file.duration ?? null);
       if (!beats.length) return null;
       // Bound and whitelist what persists from a vendor. Text in the clip is never an instruction.
       const card:Record<string,unknown> = {};

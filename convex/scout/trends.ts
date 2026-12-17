@@ -21,6 +21,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { PostSound } from "../integrations/scrapeCreators/platforms/tiktok";
 import { fetchMedia, watchMedia } from "../integrations/gemini/client";
+import { recordWatch } from "../integrations/gemini/meter";
 import { WATCH_MODEL_TOP, REGISTRY } from "../agent/registry";
 import { buildPrefix } from "../agent/context";
 import { callModel } from "../core/llm";
@@ -537,8 +538,9 @@ async function watchNew(ctx: ActionCtx, found: Candidate[], now: number, failed:
     for (const url of [...new Set(videos)].slice(0, 2)) {
       const media = await fetchMedia(url, undefined, withAgent);
       if (!media.ok) { reason = media.reason; continue; }
+      const started = Date.now();
       const r = await watchMedia({ model: WATCH_MODEL_TOP, apiKey, prompt: recipe ? secondWatchPrompt(recipe) : WATCH_TREND_PROMPT, media: { bytes: media.bytes, mimeType: media.mimeType }, resolution: "low" });
-      if (r.usage) await ctx.runMutation(internal.core.costs.record, { vendor: "gemini", resource: WATCH_MODEL_TOP, purpose: "watch_trend", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
+      await recordWatch(ctx,r,{model:WATCH_MODEL_TOP, purpose:"watch_trend", started});
       if (!r.ok) { reason = r.reason; continue; }
       const parsed = parseRecipe(r.text);
       // The first one isn't a trend (a song under unrelated videos): it leaves. The second disagreeing keeps the first.

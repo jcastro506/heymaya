@@ -468,7 +468,8 @@ export default defineSchema({
     modelOverride: v.optional(v.object({ rung: v.string(), why: v.string() })),
     produced,
     createdAt: v.number(),
-  }).index("by_creator", ["creatorId", "createdAt"]),
+  }).index("by_creator", ["creatorId", "createdAt"])
+    .index("by_post", ["creatorId", "ownPostId"]),
 
   // ------------------------------------------------------------------- signals
   signals: defineTable({

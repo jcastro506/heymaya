@@ -31,6 +31,8 @@ A slot chooses the maximum age a reader accepts. It never identifies a different
 | Public account page | 15 min for direct comparison, 1 h at setup or own readback, 6 h for regular watching, 24 h for inactive accounts and explicit older pages | Same platform, normalized handle and cursor. One public page cannot establish all-time performance. |
 | Public profile | 24 h | Same handle on same platform |
 | Public post with signed URL | 15 min if new, age unknown or refreshing metrics, otherwise 2 h | Same verified TikTok permalink. Drop tracking parameters. A failed media URL can request one replacement of the specific fetched version. |
+| Third-party TikTok video observations | 24 h for the craft notes, always require matching public metadata under 15 minutes old | Versioned by source ID, platform, author, publish time, caption, duration, prompt and model pair. A shared observation contains no answer, requesting creator, message, profile, stats, caption, media bytes, URL or private upload. |
+| Own work | Reuse a completed observation of that same post inside its owner’s account while the post remains in their library. Draft retention is independent. | Require the same owner and post on read and write. Upgrade a partial observation in place. |
 | Transcript / comments | 7 days for nonempty transcript, 15 min if empty / 2 h for comments | Same public post. Never use text as proof of a watch. |
 | TikTok search / trending feed | 24 h, yesterday-only search 6 h / 6 h | Same normalized terms, operation, market, window and sort as applicable |
 | Sound details and related videos | 24 h | Same sound ID, separate operations |
@@ -68,3 +70,26 @@ node scripts/beta/local-backend.mjs cli "$DIR" run qaScale:dispatch '{"cohort":"
 ```
 
 Save the returned `started` time. Use `qaScale:check` with that value as `since` to follow scheduled work, then `qaScale:audit` with `cohort` and the start time as `now` to check saved signals, recipients, ads, messages and the independent request counter. Repeat seed, dispatch and audit with `low` and `distinct`. The first run uses the real watch and search clocks. Later cohorts isolate watchlist overlap on the same backend by filtering the production index pages for that cohort before scheduling production workers. Stop both processes when done. Local elapsed time measures the test machine and simulator only.
+
+### Linked examples · checked December 17, 2026
+
+Maya verifies the canonical permalink, post ID and handle. A missing, restricted or different source cannot unlock an older observation or its transcript. The public path also needs explicit public status, playable media, duration and a recent post detail. If visibility is unknown the current request can be inspected in isolation. An explicit restriction blocks it. A change that has not reached the detail cache yet can take up to 15 minutes to be noticed. Public notes have a one-day limit, including if a creator requests the post again at hour 23. Profiles, answers and fit are composed separately. A public observation is never the creator's personal critique.
+
+The reusable description has a dedicated prompt and a small validated schema for visible opening, major changes, rough editing technique and pacing. Times must be within the file. Remove identifiers, URLs and free-form model properties before saving, and validate again when serving. This reduces risk. Filtering cannot guarantee perfect recognition of personal details in arbitrary video. Do not make private media eligible or use a common model output for different creators' judgments. A late media worker cannot publish after another worker replaced its claim. Renew a rejected CDN URL once against the same version. A waiter can receive an honest delay while the first watch is in progress.
+
+| Exercise | Observed result |
+| --- | --- |
+| Live ScrapeCreators post detail only | Two synthetic owners requested the same published TikTok with different referral parameters. One cold, one warm, one external call. The record qualified for sharing. The table estimate is 10 credits, $0.0188 at the configured rate. No media downloaded or forwarded. |
+| Live Gemini on original eight-second blocks, controlled metadata and media transport | Two owners, one inference, one cache row, no message. The previous alias used 739 input and 698 output tokens, $0.00317175 estimated. Explicit 3.8 Flash with low thinking used 739 and 298, $0.00167175. One sample each cannot predict average savings. |
+| Live Gemini Files API on the same small draft | Forced the upload path. The direct model described the opening and ending, the ledger assigned a private eight-second watch, $0.00092475 estimated. Provider deletion succeeded and access failed on follow-up. This does not prove a large upload on a real phone. |
+| Local races and safety | Four simultaneous requests across two accounts produced one watch. Changed stats did not force another watch. Changed caption did. Tested restriction, missing source, signed URL failure, faulty reply, post removal, unsupported fields and model fallback. |
+
+Only run explicit paid checks with a development key. They use disposable local databases and fixed inputs. Each command names one check. The app does not require these tests to run.
+
+```sh
+npx vitest run --config tests/beta/live.config.ts tests/beta/metadata.live.ts
+npx vitest run --config tests/beta/live.config.ts tests/beta/publicWatch.live.ts
+npx vitest run --config tests/beta/live.config.ts tests/beta/fileWatch.live.ts
+```
+
+The last two require ffmpeg and ffprobe. Google's [Files API](https://ai.google.dev/gemini-api/docs/files) also removes files automatically after 48 hours. Maya tries to remove the temporary vendor reference after the final attempt and on failed processing. A crash or a failed removal can still leave the copy until provider expiry. This is separate from the creator's project and storage retention.

@@ -8,6 +8,7 @@
  */
 
 import { v } from "convex/values";
+import { linkedWatch, matchesPost } from "./publicWatch";
 import { asksToAdapt } from "./sharedVideo";
 import { BRIEF_SKILL, parseBriefs } from "./filmable";
 import type { NormalizedPost } from "../integrations/scrapeCreators/schemas";
@@ -23,7 +24,9 @@ import { critique, tooLong } from "./critic";
 import { CAUTIOUS_ASK, judgeLadder, ownPostFloor } from "./guarded";
 import { buildEvidencePack, supportedHypotheses, type EvidencePack } from "../core/evidencePack";
 import { deliverNow } from "../core/scheduler";
-import { fetchMedia, INLINE_MAX_BYTES, watchMedia } from "../integrations/gemini/client";
+import { durationSeconds, MAX_CLIPS } from "../lib/cutList";
+import { fetchMedia, INLINE_MAX_BYTES, releaseFile, watchMedia } from "../integrations/gemini/client";
+import { recordWatch, isOverloaded } from "../integrations/gemini/meter";
 import { faultFetch, faultFor } from "../eval/faults";
 import { WATCH_PROMPT } from "../onboarding/watch";
 import type { ParsedLink } from "./inbound";
@@ -161,19 +164,19 @@ export const WATCH_OUR_SIDE = "couldn't watch that one just now. that's on my si
 /** The writer was down (the model call failed), not "a read i'd stand behind": said as ours, and never "i watched it" when she didn't. */
 export const READ_WRITER_DOWN = "couldn't put a read together just now. that's on my side, not the post. send it again in a bit?";
 
-/** Pure: a failure that another model would likely not have (capacity), not one about the file. */
-export function isOverloaded(reason: string | undefined): boolean {
-  return /high demand|overloaded|unavailable|try again later|resource.?exhausted|timed? ?out|timeout|\b(429|503|504)\b/i.test(reason ?? "");
-}
+export { isOverloaded };
+
+type MediaReference = { fileUri:string; duration?:number };
 
 /** A stored file, ready to watch: inline bytes when small, an uploaded file reference when big (a phone video). */
-export async function storedMedia(ctx: Parameters<typeof callModel>[0], storageId: Id<"_storage">, mimeType: string): Promise<ArrayBuffer | { fileUri: string } | null> {
-  const c = ctx as unknown as { runQuery: (f: unknown, a: unknown) => Promise<number | null>; runAction: (f: unknown, a: unknown) => Promise<{ ok: boolean; uri?: string }>; storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } };
+export async function storedMedia(ctx: Parameters<typeof callModel>[0], storageId: Id<"_storage">, mimeType: string): Promise<ArrayBuffer | MediaReference | null> {
+  const c = ctx as unknown as { runQuery: (f: unknown, a: unknown) => Promise<number | null>; runAction: (f: unknown, a: unknown) => Promise<{ ok: boolean; uri?: string; duration?:number }>; storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } };
   const size = await c.runQuery(internal.agent.opinion.storedSize, { storageId });
   if (size === null) return null;
-  if (size <= INLINE_MAX_BYTES) { const blob = await c.storage.get(storageId); return blob ? await blob.arrayBuffer() : null; }
+  // A draft group can contain four simultaneous watches. Keep their combined raw bytes bounded.
+  if (size <= INLINE_MAX_BYTES / MAX_CLIPS) { const blob = await c.storage.get(storageId); return blob ? await blob.arrayBuffer() : null; }
   const up = await c.runAction(internal.core.bigMedia.uploadStoredForWatch, { storageId, mimeType });
-  return up.ok && up.uri ? { fileUri: up.uri } : null;
+  return up.ok && up.uri ? { fileUri: up.uri, duration: up.duration } : null;
 }
 
 export const storedSize = internalQuery({
@@ -181,21 +184,50 @@ export const storedSize = internalQuery({
   handler: async (ctx, a): Promise<number | null> => ((await ctx.db.system.get(a.storageId)) as { size?: number } | null)?.size ?? null,
 });
 
-export async function watchBytes(ctx: Parameters<typeof callModel>[0], creatorId: Id<"creators">, purpose: string, bytes: ArrayBuffer | { fileUri: string }, mimeType: string, prompt: string, maxOutputTokens = 900): Promise<{ text: string | null; reason?: string }> {
+export async function watchBytes(
+  ctx: Parameters<typeof callModel>[0],
+  creatorId: Id<"creators">,
+  purpose: string,
+  bytes: ArrayBuffer | MediaReference,
+  mimeType: string,
+  prompt: string,
+  maxOutputTokens = 900,
+  options: { shared?: boolean; seconds?: number; format?: "text" | "json"; resolution?: "default" | "low" } = {},
+): Promise<{text: string | null; reason?: string; model?: string}> {
   const apiKey = process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "";
-  // Outage drill (eval/faults.ts): Gemini failing for this eval creator, both models. Undefined in production.
-  const fault = await faultFor(ctx, creatorId, "gemini", { purpose });
-  const fetchImpl = fault ? faultFetch(fault) : undefined;
-  // One draft at a time deserves the top model (§3.3 escalation); when it's overloaded, the everyday
-  // watcher still sees and hears the video (living sim: ~1 in 5 drafts failed on "high demand").
-  let r = await watchMedia({ model: WATCH_MODEL_TOP, apiKey, prompt, media: bytes instanceof ArrayBuffer ? { bytes, mimeType } : { fileUri: bytes.fileUri, mimeType }, resolution: "default", maxOutputTokens, fetchImpl });
-  let model = WATCH_MODEL_TOP;
-  if (!r.ok && isOverloaded(r.reason)) {
-    model = WATCH_MODEL;
-    r = await watchMedia({ model, apiKey, prompt, media: bytes instanceof ArrayBuffer ? { bytes, mimeType } : { fileUri: bytes.fileUri, mimeType }, resolution: "default", maxOutputTokens, fetchImpl });
+  try {
+    const fault = await faultFor(ctx,creatorId,"gemini",{purpose});
+    const fetchImpl = fault ? faultFetch(fault) : undefined;
+    const seconds = options.seconds ?? (bytes instanceof ArrayBuffer
+      ? mimeType.startsWith("video/") ? durationSeconds(bytes) ?? undefined : undefined
+      : bytes.duration);
+    const observe = async (model: string) => {
+      const started = Date.now();
+      const r = await watchMedia({
+        model, apiKey, prompt, fetchImpl, maxOutputTokens,
+        media: bytes instanceof ArrayBuffer ? {bytes,mimeType} : {fileUri:bytes.fileUri,mimeType},
+        resolution: options.resolution ?? "default", format: options.format,
+        timeoutMs: purpose==="watch_link" ? 29_000 : purpose==="media_kind" ? 12_000 : undefined,
+      });
+      if (apiKey || r.usage) await recordWatch(ctx,r,{
+        creatorId: options.shared ? undefined : creatorId,
+        purpose: options.shared ? "watch_public" : purpose,
+        model, started, seconds,
+      });
+      return r;
+    };
+    let model = WATCH_MODEL_TOP;
+    let r = await observe(model);
+    if (!r.ok && isOverloaded(r.reason) && model!==WATCH_MODEL) {
+      model = WATCH_MODEL;
+      r = await observe(model);
+    }
+    model = r.usage?.model ?? model;
+    return r.ok ? {text:r.text,model} : {text:null,reason:r.reason,model};
+  } finally {
+    // The same reference can be needed for a lighter fallback. Delete only after the last attempt.
+    if (!(bytes instanceof ArrayBuffer)) await releaseFile(bytes.fileUri,apiKey);
   }
-  if (r.usage) await ctx.runMutation(internal.core.costs.record, { creatorId, vendor: "gemini", resource: model, purpose, costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
-  return r.ok ? { text: r.text } : { text: null, reason: r.reason };
 }
 
 export function parseJson<T>(text: string): T | null {
@@ -326,25 +358,57 @@ export const run = internalAction({
         own = await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId });
         if (own) subject.ownPostId = own.id;
       }
+      let transcriptOK = false;
       try {
-        const info = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: link.platform, url: link.url }, creatorId: creator._id });
-        const value = info.value as NormalizedPost | null;
-        metadata = metadataFor(value, link.postId);
-        if (value?.videoUrl && (!link.postId || !value.postId || value.postId === link.postId)) {
-          const media = await fetchMedia(value.videoUrl);
-          if (media.ok) {
-            const w = await watchBytes(ctx, creator._id, "watch_link", media.bytes, media.mimeType, WATCH_PROMPT);
-            card = watchedCard(w.text);
-            // Said in the evidence (`card: {unavailable}`), so a read from the transcript never sounds like she watched it.
-            if (!card) cannotWatch = w.reason ?? "the watch failed";
-            if (card && value.caption) card.caption = value.caption;
-            if (card && value.metrics) card.stats = value.metrics;
-          } else cannotWatch = media.reason;
-        } else cannotWatch = "no playable url";
+        if (a.mode === "link") {
+          const seen=await linkedWatch(ctx,creator._id,link,(bytes,mime,prompt,shared,seconds)=>
+            watchBytes(ctx,creator._id,"watch_link",bytes,mime,prompt,900,{shared,seconds}));
+          metadata=metadataFor(seen.post,link.postId);
+          // Merge the newest metadata only for this answer. It is never stored
+          // alongside the reusable craft observations.
+          card=seen.card ? {...seen.card,caption:seen.post?.caption,stats:seen.post?.metrics} : null;
+          transcriptOK=seen.transcriptOK===true;
+          cannotWatch=seen.reason??null;
+        } else {
+          const prior=own ? await ctx.runQuery(internal.onboarding.watch.priorWatch,{creatorId:creator._id,ownPostId:own.id}) : null;
+          if (prior) card=prior.card;
+          const lookup=(refreshOf?:number)=>ctx.runAction(internal.reads.read.read,{
+            kind:"post.info",params:{platform:link.platform,url:link.url,slot:"metrics"},creatorId:creator._id,
+            ...(refreshOf===undefined?{}:{force:true,refreshOf}),
+          });
+          const info=await lookup();
+          const value=info.value;
+          if (matchesPost(link,value)) {
+            metadata=metadataFor(value,link.postId);
+            if (!card && value.videoUrl && !info.simulated) {
+              let media=await fetchMedia(value.videoUrl);
+              if(!media.ok && /media fetch 40[13]/.test(media.reason)){
+                const fresh=await lookup(info.fetchedAt);
+                const p=fresh.value;
+                metadata=null;
+                if(matchesPost(link,p) && p.videoUrl && !fresh.simulated) {
+                  metadata=metadataFor(p,link.postId);
+                  media=await fetchMedia(p.videoUrl);
+                }
+              }
+              if (media.ok) {
+                transcriptOK=true;
+                const w=await watchBytes(ctx,creator._id,"watch_link",media.bytes,media.mimeType,WATCH_PROMPT,900,
+                  {seconds:metadata?.duration??undefined});
+                card=watchedCard(w.text);
+                if (!card) cannotWatch=w.reason??"the watch failed";
+                else if (own) await ctx.runMutation(internal.onboarding.watch.storeRead,{
+                  creatorId:creator._id,ownPostId:own.id,depth:"watch",model:w.model??WATCH_MODEL_TOP,
+                  card:{...card,depth:"watch",postId:link.postId,platform:link.platform},
+                });
+              } else cannotWatch=media.reason;
+            }
+          } else cannotWatch="no matching post";
+        }
       } catch (e) {
         cannotWatch = e instanceof Error ? clip(e.message, 80) : "read failed";
       }
-      if (!card) try {
+      if (!card && transcriptOK) try {
         const t = await ctx.runAction(internal.reads.read.read, { kind: "post.transcript", params: { platform: link.platform, url: link.url }, creatorId: creator._id });
         transcript = ((t.value as { transcript?: string | null } | null)?.transcript ?? null)?.slice(0, 1500) ?? null;
       } catch {

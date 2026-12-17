@@ -10,6 +10,7 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { watchMedia, fetchMedia } from "../integrations/gemini/client";
+import { recordWatch } from "../integrations/gemini/meter";
 import { WATCH_MODEL, WATCH_MODEL_TOP } from "../agent/registry";
 
 export const WATCH_CAP = 40;
@@ -53,17 +54,46 @@ export const sampledPosts = internalQuery({
   },
 });
 
+function usableCard(card:unknown) {
+  const c = card as { firstSecond?:unknown;firstThree?:unknown }|null;
+  return [c?.firstSecond,c?.firstThree].some(x=>typeof x==="string" && x.trim().length>=3 && !/^(unknown|none)$/i.test(x));
+}
+
+export const priorWatch = internalQuery({
+  args:{creatorId:v.id("creators"),ownPostId:v.id("ownPosts")},
+  handler:async(ctx,a):Promise<Doc<"ownPostReads">|null>=>{
+    const post=await ctx.db.get(a.ownPostId);
+    if (!post || post.creatorId!==a.creatorId || post.contentType!=="video") return null;
+    const rows=await ctx.db.query("ownPostReads").withIndex("by_post", q=>
+      q.eq("creatorId",a.creatorId).eq("ownPostId",a.ownPostId)).order("desc").take(10);
+    return rows.find(r=>r.depth==="watch" && usableCard(r.card) &&
+      (!r.card?.postId || r.card.postId===post.postId))??null;
+  },
+});
+
 export const storeRead = internalMutation({
   args: { creatorId: v.id("creators"), ownPostId: v.id("ownPosts"), card: v.any(), depth: v.union(v.literal("read"), v.literal("watch")), model: v.string() },
-  handler: async (ctx, a): Promise<Id<"ownPostReads">> =>
-    await ctx.db.insert("ownPostReads", {
-      creatorId: a.creatorId,
-      ownPostId: a.ownPostId,
-      card: a.card,
-      depth: a.depth,
+  handler: async (ctx, a): Promise<Id<"ownPostReads">|null> => {
+    const [creator,post]=await Promise.all([ctx.db.get(a.creatorId),ctx.db.get(a.ownPostId)]);
+    if (!creator || creator.plan.status==="deleting" || !post || post.creatorId!==a.creatorId ||
+        post.contentType!=="video" || (a.card?.postId && a.card.postId!==post.postId)) return null;
+    if (a.depth==="watch" && !usableCard(a.card)) return null;
+    const rows=await ctx.db.query("ownPostReads").withIndex("by_post", q=>
+      q.eq("creatorId",a.creatorId).eq("ownPostId",a.ownPostId)).order("desc").take(10);
+    const previous=rows.find(r=>r.depth==="watch" && usableCard(r.card) &&
+      (!r.card?.postId || r.card.postId===post.postId));
+    if (previous) return previous._id;
+    const fields = {
+      card: a.card, depth: a.depth,
       produced: { skillVersion: "watch-1", model: a.model, thresholdsVersion: "thresholds-0" },
       createdAt: Date.now(),
-    }),
+    };
+    if (rows[0]) {
+      if (a.depth==="watch") await ctx.db.patch(rows[0]._id,fields);
+      return rows[0]._id;
+    }
+    return await ctx.db.insert("ownPostReads",{ creatorId:a.creatorId, ownPostId:a.ownPostId, ...fields });
+  },
 });
 
 export const readsFor = internalQuery({
@@ -73,11 +103,17 @@ export const readsFor = internalQuery({
 });
 
 /** Watch the sample. Returns counts; failures degrade to a `read`-depth card with the reason. */
-type WatchablePost = { _id: Id<"ownPosts">; platform: "tiktok" | "instagram"; url: string; postId: string; sample?: string[] };
+type WatchablePost = { _id: Id<"ownPosts">; platform: "tiktok" | "instagram"; url: string; postId: string; durationSec?:number; sample?: string[] };
 
 /** One post, watched or degraded, the same way for onboarding and for every new post after (2026-09-07). */
 async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post: WatchablePost; isTop: boolean; apiKey: string }): Promise<{ watched: boolean; costUsd: number }> {
   const { post, isTop, apiKey } = args;
+  const already = await ctx.runQuery(internal.onboarding.watch.priorWatch,{creatorId:args.creatorId,ownPostId:post._id});
+  if (already) return {watched:true,costUsd:0};
+  const playable = (v:unknown) => {
+    const p = v as {videoUrl?:string; postId?:string; visibility?:string; mediaType?:string} | null;
+    return p?.postId===post.postId && p.visibility!=="restricted" && p.mediaType==="video" ? p.videoUrl??null : null;
+  };
   const model = isTop ? WATCH_MODEL_TOP : WATCH_MODEL;
   let costUsd = 0;
   let reason = "";
@@ -85,7 +121,7 @@ async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post:
       try {
         // The playable URL comes from the post read; it is signed and expiring, so fetch at once.
         const info = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: post.platform, url: post.url }, creatorId: args.creatorId });
-        let videoUrl = (info.value as { videoUrl?: string | null } | null)?.videoUrl ?? null;
+        let videoUrl = playable(info.value);
         if (!videoUrl) reason = "no playable url";
         else {
           let media = await fetchMedia(videoUrl);
@@ -93,25 +129,24 @@ async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post:
           // 403 on re-watch. One fresh read, one more try, then it degrades honestly.
           if (!media.ok && /40[13]/.test(media.reason)) {
             const fresh = await ctx.runAction(internal.reads.read.read, { kind: "post.info", params: { platform: post.platform, url: post.url }, creatorId: args.creatorId, force:true,refreshOf:info.fetchedAt });
-            videoUrl = (fresh.value as { videoUrl?: string | null } | null)?.videoUrl ?? videoUrl;
-            media = await fetchMedia(videoUrl);
+            videoUrl = playable(fresh.value);
+            media = videoUrl ? await fetchMedia(videoUrl) : {ok:false, reason:"no playable url"};
           }
           if (!media.ok) reason = media.reason;
           else {
+            const started = Date.now();
             const r = await watchMedia({ model, apiKey, prompt: WATCH_PROMPT, media: { bytes: media.bytes, mimeType: media.mimeType }, resolution: isTop ? "default" : "low" });
-            if (r.usage) {
-              costUsd += r.usage.costUsd;
-              await ctx.runMutation(internal.core.costs.record, { creatorId: args.creatorId, vendor: "gemini", resource: model, purpose: "watch_own", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
-            }
+            costUsd += r.usage?.costUsd ?? 0;
+            await recordWatch(ctx,r,{creatorId:args.creatorId,model,purpose:"watch_own",started,seconds:post.durationSec});
             if (!r.ok) reason = r.reason;
             else {
               const m = r.text.match(/\{[\s\S]*\}/);
               let card: unknown = null;
               try { card = m ? JSON.parse(m[0]) : null; } catch { card = null; }
-              if (!card) reason = "watch returned no JSON";
+              if (!usableCard(card)) reason = "watch returned no observations";
               else {
-                await ctx.runMutation(internal.onboarding.watch.storeRead, { creatorId: args.creatorId, ownPostId: post._id, card: { ...(card as object), depth: "watch", postId: post.postId, platform: post.platform }, depth: "watch", model });
-                return { watched: true, costUsd };
+                const saved = await ctx.runMutation(internal.onboarding.watch.storeRead, { creatorId: args.creatorId, ownPostId: post._id, card: { ...(card as object), depth: "watch", postId: post.postId, platform: post.platform }, depth: "watch", model });
+                return { watched: Boolean(saved), costUsd };
               }
             }
           }

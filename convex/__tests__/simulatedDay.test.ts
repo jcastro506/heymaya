@@ -7,13 +7,13 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import schema from "../schema";
+import { readKey } from "../reads/key";
 import { internal } from "../_generated/api";
 import { modules } from "../../tests/_modules";
 import { seedCreator } from "../../tests/lib/creatorRow";
 import type { Id } from "../_generated/dataModel";
 
-// The spec post id must match the actual fixture so a transcript for a different post
-// cannot accidentally stand in for footage. Keep media on this test runner.
+// The opinion case has a complete synthetic detail record. Keep media on this test runner.
 vi.mock("../integrations/gemini/client", async orig => ({
   ...(await orig<typeof import("../integrations/gemini/client")>()),
   fetchMedia: async () => ({ ok:true, bytes:new ArrayBuffer(4), mimeType:"video/mp4" }),
@@ -27,7 +27,7 @@ beforeAll(() => {
   process.env.MODEL_FAKE = "1";
   process.env.SCRAPE_FIXTURES = "spec";
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 async function scenario() {
   const t = convexTest(schema, modules);
@@ -96,7 +96,17 @@ describe("a simulated day", () => {
 
   it("a link from them → the opinion skill → a prediction on the record and a reply, no proactive row", async () => {
     const { t, creatorId } = await scenario();
-    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "telegram", body: "what do you think https://www.tiktok.com/@runwithcarly/video/7517114944362499342" });
+    // Fixture reads cannot authorize Gemini. Exercise the full watch logic on
+    // a synthetic fresh post in this isolated database with no network access.
+    vi.stubEnv("SCRAPE_FIXTURES",undefined);
+    vi.stubGlobal("fetch",vi.fn().mockRejectedValue(new Error("unexpected network call")));
+    const params={platform:"tiktok",url:"https://www.tiktok.com/@runwithcarly/video/7517114944362499342"};
+    await t.run(ctx=>ctx.db.insert("readCache",{
+      kind:"post.info",key:readKey("post.info",params),params,fetchedAt:Date.now(),expiresAt:Date.now()+15*60_000,
+      value:{...params,visibility:"public",postId:"7517114944362499342",authorHandle:"runwithcarly",postedAt:Date.now()-86400000,
+        mediaType:"video",metrics:{viewCount:500},videoDurationSec:8,videoUrl:"https://fixture.invalid/runner.mp4"},
+    }));
+    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "telegram", body: "what do you think "+params.url });
     const c = await t.action(internal.agent.converse.run, { creatorId, messageId });
     expect(c.ok, c.reason ?? "").toBe(true);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -108,7 +118,8 @@ describe("a simulated day", () => {
     const out = (await t.run((ctx) => ctx.db.query("messages").collect())).filter((m) => m.direction === "out");
     expect(out).toHaveLength(1);
     expect(out[0].proactive).toBeFalsy();
-    // Every vendor read on the way was a fixture: cost rows carry zero dollars but name the vendor.
+    expect(await t.run(ctx=>ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind","public.watch.v1")).first())).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
     const costs = await t.run((ctx) => ctx.db.query("costEvents").collect());
     expect(costs.every((e) => e.costUsd === 0 && e.vendor)).toBe(true);
   });

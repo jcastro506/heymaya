@@ -398,6 +398,20 @@ function normalizeTikTokProfile(handle: string, raw: unknown): NormalizedProfile
   });
 }
 
+/** Only a public detail response with explicit status flags qualifies for
+ * a shared observation. Never infer visibility from an expiring CDN URL. */
+export function detailVisibility(detail: unknown): "public" | "restricted" | "unknown" {
+  if (!detail || typeof detail !== "object") return "unknown";
+  const row = detail as { status?: Record<string, unknown>; author?: Record<string, unknown>; [key:string]:unknown };
+  const status = row.status, author = row.author;
+  const flags = [status?.private_status, status?.is_delete, status?.is_prohibited, status?.in_reviewing,
+    row.privateItem, row.is_private, row.is_preview, row.prevent_download, author?.secret, author?.privateAccount,
+    author?.prevent_download];
+  if (flags.some(value => value != null && ![false, 0, "0"].includes(value as boolean|number|string))) return "restricted";
+  return status?.private_status === 0 && status.is_delete === false && status.is_prohibited === false &&
+    author?.secret === 0 ? "public" : "unknown";
+}
+
 function normalizeTikTokPosts(raw: unknown): NormalizedPost[] {
   const parsed = TikTokPostsResponseSchema.parse(raw);
   const list = parsed.aweme_list ?? parsed.itemList ?? parsed.items ?? [];
@@ -732,7 +746,10 @@ export const tiktok = {
      */
     const detail = (raw as { aweme_detail?: unknown })?.aweme_detail ?? raw;
     const list = normalizeTikTokPosts({ aweme_list: [detail] });
-    return list[0] ?? null;
+    if (!list[0]) return null;
+    const visibility = detailVisibility(detail);
+    if (visibility === "restricted") return null;
+    return {...list[0], visibility};
   },
   async comments(
     handle: string,

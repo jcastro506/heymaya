@@ -23,38 +23,80 @@ export const CUT_WATCH = [
   "Use literal descriptions, such as 'the lid pops off', never directions. No invented footage or estimated timecodes. If unreadable, return an empty object.",
 ].join("\n");
 
-/** Read only the movie header. Unfamiliar containers and missing or inconsistent times mean untimed advice. */
-export function durationSeconds(bytes: ArrayBuffer): number | null {
-  const view = new DataView(bytes);
-  function find(from: number, stop: number, type: number): [number,number] | null {
-    let offset = from;
-    for (let i = 0; i < 128 && offset + 8 <= stop; i++) {
-      let size = view.getUint32(offset);
-      const tag = view.getUint32(offset+4);
-      let header = 8;
-      if (size === 1) {
-        if (offset + 16 > stop || view.getUint32(offset+8) !== 0) return null;
-        header = 16;
-        size = view.getUint32(offset+12);
-      }
-      if (size < header || offset + size > stop) return null;
-      if (tag === type) return [offset + header, offset + size];
-      offset += size;
-    }
-    return null;
+/** MP4 / MOV stores sample lengths in a nested movie header. Skip mdat
+ * without reading it. A box can never extend beyond its enclosing file. */
+function box(view: DataView, offset: number, limit: number) {
+  if (offset + 8 > view.byteLength) return null;
+  let size = view.getUint32(offset);
+  const tag = view.getUint32(offset + 4);
+  let header = 8;
+  if (size === 1) {
+    if (offset + 16 > view.byteLength || view.getUint32(offset+8) !== 0) return null;
+    header = 16;
+    size = view.getUint32(offset+12);
   }
-  const movie = find(0,bytes.byteLength,0x6d6f6f76); // moov
-  if (!movie) return null;
-  const header = find(movie[0],movie[1],0x6d766864); // mvhd
-  if (!header || header[0] + 20 > header[1]) return null;
-  const version = view.getUint8(header[0]);
+  return size < header || size > limit ? null : { size, header, tag };
+}
+
+function readClock(view: DataView): number | null {
+  if (view.byteLength < 20) return null;
+  const version = view.getUint8(0);
   if (version > 1) return null;
-  const time = header[0] + (version ? 20 : 12);
-  if (time + (version ? 12 : 8) > header[1]) return null;
+  const time = version ? 20 : 12;
+  if (time + (version ? 12 : 8) > view.byteLength) return null;
   const scale = view.getUint32(time);
   const duration = version ? Number(view.getBigUint64(time+4)) : view.getUint32(time+4);
   const seconds = duration / scale;
   return Number.isSafeInteger(duration) && seconds > 0 && seconds <= 3600 ? seconds : null;
+}
+
+/** Unfamiliar containers and missing or inconsistent times mean untimed advice. */
+export function durationSeconds(bytes: ArrayBuffer): number | null {
+  const view = new DataView(bytes);
+  let from = 0, end = view.byteLength;
+  for (const tag of [0x6d6f6f76,0x6d766864]) { // moov then mvhd
+    let matched = false;
+    for (let i = 0; i < 128 && from + 8 <= end; i++) {
+      const b = box(view,from,end-from);
+      if (!b) return null;
+      if (b.tag === tag) {
+        end = from + b.size;
+        from += b.header;
+        matched = true;
+        break;
+      }
+      from += b.size;
+    }
+    if (!matched) return null;
+  }
+  return readClock(new DataView(bytes,from,end-from));
+}
+
+/** Large drafts can have the movie index at the end. Only copy tiny header
+ * slices, never the raw draft, into the action result or a second buffer. */
+export async function durationOfBlob(blob: Blob): Promise<number|null> {
+  let from=0, end=blob.size;
+  try {
+    for (const tag of [0x6d6f6f76,0x6d766864]) {
+      let matched=false;
+      for (let i=0; i<128 && from+8<=end; i++) {
+        const bytes=await blob.slice(from,Math.min(end,from+16)).arrayBuffer();
+        const b=box(new DataView(bytes),0,end-from);
+        if (!b) return null;
+        if (b.tag===tag) {
+          end=from+b.size;
+          from+=b.header;
+          matched=true;
+          break;
+        }
+        from+=b.size;
+      }
+      if (!matched) return null;
+    }
+    return readClock(new DataView(await blob.slice(from,Math.min(end,from+32)).arrayBuffer()));
+  } catch {
+    return null;
+  }
 }
 
 export function line(x: unknown, max = 120) {

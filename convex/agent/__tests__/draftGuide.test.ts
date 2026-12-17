@@ -5,7 +5,7 @@ import { api, internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { commercial, draftFollowup, draftRequest, durationSeconds, readBeats, resolveSteps, selection, DAY_MS } from "../../lib/cutList";
+import { commercial, draftFollowup, draftRequest, durationOfBlob, durationSeconds, readBeats, resolveSteps, selection, DAY_MS } from "../../lib/cutList";
 import { callModel } from "../../core/llm";
 import { signWebhook } from "../../integrations/linq/client";
 import { watchMedia } from "../../integrations/gemini/client";
@@ -96,6 +96,20 @@ describe("unposted footage",()=>{
     expect(draftRequest("[video 1]",true)).toBe("read");
     expect(draftRequest("[video 1]",false)).toBe("full");
     expect(commercial("gifted, for a brand deal")).toBe(true);
+  });
+  it("reads a tail movie header by range and never guesses a duration on malformed large files",async()=>{
+    const mdat = new Uint8Array(64_000);
+    const header = new DataView(mdat.buffer);
+    header.setUint32(0,mdat.length); header.setUint32(4,0x6d646174);
+    for(const version of [0,1,9]){
+      const blob = new Blob([mdat,movie(version)]);
+      const range = vi.spyOn(blob,"slice");
+      expect(await durationOfBlob(blob)).toBe(version===9 ? null : 6);
+      expect(range.mock.calls.every(([from,to])=>(to??blob.size)-(from??0)<=32)).toBe(true);
+      expect(await durationOfBlob(blob.slice(0,blob.size-1))).toBeNull();
+    }
+    header.setUint32(0,0);
+    expect(await durationOfBlob(new Blob([mdat,movie()]))).toBeNull();
   });
   it("ignores corrected files, keeps the surviving clip's number and produces only one answer and guide on retry",async()=>{
     const {send,run,guides,out,files,t}=await setup();

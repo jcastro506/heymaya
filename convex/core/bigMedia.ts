@@ -6,7 +6,8 @@
  */
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
-import { uploadFile } from "../integrations/gemini/client";
+import { durationOfBlob } from "../lib/cutList";
+import { releaseFile, uploadFile } from "../integrations/gemini/client";
 import { clip } from "../lib/clip";
 
 export const BIG_MEDIA_MAX_BYTES = 150 * 1024 * 1024;
@@ -35,12 +36,14 @@ export const fetchToStorage = internalAction({
 /** Upload a stored file to the video watcher; returns the file reference to watch by. */
 export const uploadStoredForWatch = internalAction({
   args: { storageId: v.id("_storage"), mimeType: v.string() },
-  handler: async (ctx, a): Promise<{ ok: true; uri: string } | { ok: false; reason: string }> => {
+  handler: async (ctx, a): Promise<{ ok: true; uri: string; duration?: number } | { ok: false; reason: string }> => {
     const blob = await ctx.storage.get(a.storageId);
     if (!blob) return { ok: false, reason: "the file is gone" };
     const apiKey = process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "";
     // The Blob goes straight into the request: copying 150 MB to an ArrayBuffer ran Node out of memory.
-    return await uploadFile({ apiKey, bytes: blob, mimeType: a.mimeType });
+    const duration = a.mimeType.startsWith("video/") ? await durationOfBlob(blob) : null;
+    const up = await uploadFile({ apiKey, bytes: blob, mimeType: a.mimeType });
+    return up.ok && duration!==null ? { ...up, duration } : up;
   },
 });
 
@@ -51,8 +54,12 @@ export const probeWatchByReference = internalAction({
     const up = await uploadFileFromStorage(ctx, a.storageId, a.mimeType);
     if (!up.ok) return { upload: `failed: ${up.reason}`, watch: "skipped" };
     const { watchMedia } = await import("../integrations/gemini/client");
-    const r = await watchMedia({ model: process.env.MODEL_WATCH ?? "gemini-3.1-flash-lite", apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", prompt: 'Return JSON {"about": "≤80 chars: what happens in this video"}', media: { fileUri: up.uri, mimeType: a.mimeType }, resolution: "low", maxOutputTokens: 200 });
-    return { upload: "ok", watch: r.ok ? clip(r.text, 200) : `failed: ${r.reason}` };
+    try {
+      const r = await watchMedia({ model: process.env.MODEL_WATCH ?? "gemini-3.1-flash-lite", apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", prompt: 'Return JSON {"about": "≤80 chars: what happens in this video"}', media: { fileUri: up.uri, mimeType: a.mimeType }, resolution: "low", maxOutputTokens: 200 });
+      return { upload: "ok", watch: r.ok ? clip(r.text, 200) : `failed: ${r.reason}` };
+    } finally {
+      await releaseFile(up.uri, process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "");
+    }
   },
 });
 

@@ -21,7 +21,8 @@ assert.equal(duration,8);
 const mp4=readFileSync(file).toString("base64");
 assert.ok(mp4.length<80000);
 console.error("Test file",file,"duration",duration,"s. Red from 0, blue from 2, yellow from 4, green from 6.");
-if (process.argv.includes("--live")) {
+if (process.argv.includes("--fixture")) console.log(mp4);
+else if (process.argv.includes("--live")) {
   const output=execFileSync("npx",["convex","run","--deployment-name","impressive-roadrunner-997",
     "eval/draftStudio:run",JSON.stringify({mp4})],{encoding:"utf8",timeout:180000});
   const r=JSON.parse(output);
