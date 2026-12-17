@@ -597,6 +597,7 @@ export default defineSchema({
   })
     .index("by_creator", ["creatorId", "createdAt"])
     .index("by_creator_status", ["creatorId", "status"])
+    .index("by_creator_matched", ["creatorId", "matchedPostId"])
     .index("by_project", ["creatorId", "status", "project.changedAt"])
     // S0 #5: the nightly ignore-expiry reads stale sent ideas by range, not by scanning every idea ever written.
     .index("by_status_created", ["status", "createdAt"]),
@@ -689,7 +690,11 @@ export default defineSchema({
     weight: v.number(),
     features: v.array(v.string()), // "format:skit", "account:@x", "source:breakout", …
     at: v.number(),
-  }).index("by_creator", ["creatorId", "at"]),
+  })
+    .index("by_creator", ["creatorId", "at"])
+    .index("by_creator_kind", ["creatorId", "kind", "at"])
+    .index("by_creator_idea", ["creatorId", "ideaId", "kind"])
+    .index("by_creator_message", ["creatorId", "messageId", "kind"]),
 
   // ------------------------------------------------------------------ syncState
   // Sprint 4e: fleet-wide cursors (the Zernio delta feed). Not per creator; never purged.
