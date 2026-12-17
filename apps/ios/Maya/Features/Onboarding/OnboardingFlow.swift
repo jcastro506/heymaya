@@ -504,6 +504,9 @@ private struct MeetStep: View {
           }
         }
         Problem(text: problem)
+        if model.progress?.beta == true && !model.preview && !Fixtures.enabled {
+          PilotFeedbackLink(setup: true)
+        }
       }
       .task {
         if reduceMotion { sent = true; return }

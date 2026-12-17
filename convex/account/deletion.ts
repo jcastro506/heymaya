@@ -18,6 +18,7 @@ import { disconnectFor as zernioDisconnectFor } from "../connections/zernio";
 
 /** Every table with a creatorId, and the index that reaches it. Adding a table without listing it here fails the deletion test. */
 export const TABLES_BY_CREATOR = [
+  "pilotUsage",
   "partnershipProfiles",
   "partnershipOpportunities",
   "partnershipDrafts",
@@ -95,6 +96,7 @@ const creatorFields = [
 ].join(" ");
 
 const portable = {
+  pilotUsage: "version since expiresAt alreadyPaired days useful feeling",
   ownPosts:
     "_id platform postId url promotedAt createTime contentType durationSec caption hashtags metrics metricsAsOf source multiple transcript",
   ownPostReads: "ownPostId card depth hypothesis createdAt",
@@ -389,6 +391,7 @@ export const run = internalAction({
  * account once there are many users. The type forces an entry for every table in TABLES_BY_CREATOR.
  */
 export const PURGE_INDEX: Record<(typeof TABLES_BY_CREATOR)[number], string> = {
+  pilotUsage: "by_creator",
   partnershipProfiles: "by_creator",
   partnershipOpportunities: "by_creator",
   partnershipDrafts: "by_creator",

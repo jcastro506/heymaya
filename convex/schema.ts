@@ -1,4 +1,5 @@
 import { beat, editGuide } from "./lib/cutList";
+import { permission, pride, usageMark, usefulness } from "./lib/usage";
 import { attentionPace, requestedContact } from "./lib/contact";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
@@ -27,9 +28,24 @@ export default defineSchema({
     tier: v.union(v.literal("solo"), v.literal("partner")),
   }).index("by_slot", ["slot"]).index("by_digest", ["digest"]),
 
+  // At most one voluntary study per seat. No copies of projects, messages,
+  // precise action times, filenames, contact information or opportunities.
+  pilotUsage: defineTable({
+    creatorId: v.id("creators"),
+    revision: v.number(),
+    version: v.number(),
+    since: v.number(),
+    expiresAt: v.number(),
+    alreadyPaired: v.boolean(),
+    days: v.array(v.object({day:v.number(), flags:v.array(usageMark)})),
+    useful: v.optional(usefulness),
+    feeling: v.optional(pride),
+  }).index("by_creator", ["creatorId"]).index("by_expiry", ["expiresAt"]),
+
   // ---------------------------------------------------------------- creators
   creators: defineTable({
     clerkUserId: v.string(),
+    usageConsent: v.optional(permission),
     beta: v.optional(v.object({ slot: v.number(), joinedAt: v.number(), adultConfirmedAt: v.number() })),
     betaAttempts: v.optional(v.object({ since: v.number(), count: v.number() })),
     starterIdea: v.optional(v.id("ideas")),

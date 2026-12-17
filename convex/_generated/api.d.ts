@@ -10,6 +10,7 @@
 
 import type * as account_deletion from "../account/deletion.js";
 import type * as account_setup from "../account/setup.js";
+import type * as account_usage from "../account/usage.js";
 import type * as agent_cadence from "../agent/cadence.js";
 import type * as agent_callbacks from "../agent/callbacks.js";
 import type * as agent_care from "../agent/care.js";
@@ -220,6 +221,7 @@ import type * as lib_functions from "../lib/functions.js";
 import type * as lib_operator from "../lib/operator.js";
 import type * as lib_personName from "../lib/personName.js";
 import type * as lib_scheduleRow from "../lib/scheduleRow.js";
+import type * as lib_usage from "../lib/usage.js";
 import type * as media from "../media.js";
 import type * as onboarding_access from "../onboarding/access.js";
 import type * as onboarding_admired from "../onboarding/admired.js";
@@ -314,6 +316,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   "account/deletion": typeof account_deletion;
   "account/setup": typeof account_setup;
+  "account/usage": typeof account_usage;
   "agent/cadence": typeof agent_cadence;
   "agent/callbacks": typeof agent_callbacks;
   "agent/care": typeof agent_care;
@@ -524,6 +527,7 @@ declare const fullApi: ApiFromModules<{
   "lib/operator": typeof lib_operator;
   "lib/personName": typeof lib_personName;
   "lib/scheduleRow": typeof lib_scheduleRow;
+  "lib/usage": typeof lib_usage;
   media: typeof media;
   "onboarding/access": typeof onboarding_access;
   "onboarding/admired": typeof onboarding_admired;

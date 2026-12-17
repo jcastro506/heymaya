@@ -4,6 +4,7 @@
  * Neither route accepts an address, a URL, a pitch body or a send instruction.
  */
 import { v } from "convex/values";
+import {observe, type Mark} from "../lib/usage";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, internalQuery, type ActionCtx, type MutationCtx } from "../_generated/server";
@@ -71,6 +72,7 @@ async function begin(ctx: MutationCtx, s: Session, a: Change, timer = false): Pr
   d.requestedAt = now;
   d.requestId = d.revision + 1;
   await commit(ctx, s);
+  if (!timer) await observe(ctx.db,s.c._id,[a.op === "weekly" ? "weekly" : "check"]);
   return {
     reply: {
       ...ok(a.op === "weekly" ? "Weekly checks are on. Results stay in Deals." : "Checking official pages."),
@@ -204,6 +206,12 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
       return stale();
   }
   await commit(ctx, s);
+  const event: Partial<Record<typeof a.op,Mark>> = {
+    open:"open", save:"save", pass:"pass", draft:"draft", handoff:"handoff",
+    sent:"sent", replied:"replied", booked:"outcome", declined:"outcome", noReply:"outcome",
+  };
+  const mark = event[a.op];
+  if (mark) await observe(ctx.db,s.c._id,[mark],now);
   return { ...result, revision: d.revision };
 }
 
@@ -285,6 +293,7 @@ export const complete = internalMutation({
     d.completedAt = Date.now();
     delete d.requestId;
     await commit(ctx, s);
+    if (d.available.length) await observe(ctx.db,c._id,["match"],d.requestedAt);
     return suggestion(await view(ctx, s), Date.now());
   },
 });

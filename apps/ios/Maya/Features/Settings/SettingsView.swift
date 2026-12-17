@@ -46,6 +46,9 @@ struct SettingsView: View {
       }
       if !Fixtures.enabled {
         NearbySection()
+        if settings.beta == true {
+          Section("Optional feedback") { PilotFeedbackLink() }
+        }
         AccountExportSection()
       }
       Section("Plan") {

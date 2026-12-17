@@ -10,6 +10,7 @@
  */
 
 import { v } from "convex/values";
+import {observe} from "../lib/usage";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -70,6 +71,7 @@ export const apply = internalMutation({
     if (a.confidence === "unsure") return { ok: true }; // the question was asked; their tap decides
     if (idea.matchedPostId && idea.matchedPostId !== post._id) return { ok: false, reason: "idea already matched" };
     await ctx.db.patch(idea._id, { matchedPostId: post._id, matchConfidence: a.confidence, postedAt: post.createTime, status: "posted" });
+    if (!idea.matchedPostId) await observe(ctx.db, idea.creatorId, ["inferredPost"], now);
     await retireMootFor(ctx, idea.creatorId, idea._id);
     return { ok: true };
   },

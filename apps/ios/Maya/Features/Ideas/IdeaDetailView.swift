@@ -65,6 +65,9 @@ struct IdeaDetailView: View {
         if let text = idea.version?.onScreenText, !text.isEmpty, text != idea.hook { onScreen(text) }
         if editable && (stage == nil || stage == .planned) { ask }
         references
+        if !Fixtures.enabled {
+          PilotBrief(idea: idea.id, posted: outcome == .posted || idea.status == "posted")
+        }
         if let message = idea.creatorMessage {
           DisclosureGroup("Maya’s message", isExpanded: $showingMessage) {
             MayaThread(text: message).padding(.top, 12)

@@ -240,6 +240,7 @@ export const prepare = internalMutation({
  * creator index (oauth states, the eval ledgers) are not aged: nothing in a day's jobs reads them.
  */
 export const CREATOR_INDEX: Record<(typeof TABLES_BY_CREATOR)[number], string | null> = {
+  pilotUsage: null,
   partnershipProfiles: "by_creator", partnershipOpportunities: "by_creator", partnershipDrafts: "by_creator", partnershipEvents: "by_creator", partnershipResearch: "by_creator", partnershipMailboxes: "by_creator",
   mediaKits: "by_creator", kitVariants: "by_creator",
   readCache: null, trackedAccounts: "by_creator", ownPosts: "by_creator", ownPostReads: "by_creator", signals: "by_creator", ideas: "by_creator", predictions: "by_creator",

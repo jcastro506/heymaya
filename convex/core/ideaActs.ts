@@ -15,6 +15,7 @@ import { recordAction } from "./act";
 import { applyEvent, featureKeys, WEIGHTS, type Affinity } from "../taste/affinities";
 import { ensureSeparated } from "../taste/separation";
 import { clip } from "../lib/clip";
+import {observe} from "../lib/usage";
 
 export const IDEA_ACTS = ["save", "unsave", "pass", "restore", "posted"] as const;
 export type IdeaAct = (typeof IDEA_ACTS)[number];
@@ -82,6 +83,13 @@ export async function applyIdeaAct(
   await ctx.db.patch(ideaId, { status: "posted", postedAt: now, matchConfidence: "certain", ...(matched ? { matchedPostId: matched } : {}) });
   // Its other film / edit / post blocks are done with: off the plan and their calendar (calendar/liveness).
   await retireMootFor(ctx, creatorId, ideaId);
+  const linked = matched ? await ctx.db.get(matched) : null;
+  // A self-report can be made without a TikTok account. Count corroboration
+  // only for an exact post on that creator's verified, connected account.
+  const corroborated = linked && linked.creatorId === creatorId && creator.ownership === "verified" &&
+    linked.platform === "tiktok" && (linked.source === "zernio" || linked.source === "official") &&
+    /^https:\/\/(?:www\.|m\.)?tiktok\.com\/@[\w.]+\/video\/(\d+)\/?(?:[?#]|$)/i.exec(opts.postUrl ?? "")?.[1] === linked.postId;
+  await observe(ctx.db, creatorId, corroborated ? ["posted","linkedPost"] : ["posted"], now);
   await aware("idea.posted", "marked as posted");
   return { ok: true, hook, changed: true };
 }

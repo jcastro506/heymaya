@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { UserButton, useAuth } from "@clerk/nextjs";
-import { useAction, useConvexAuth, useQuery } from "convex/react";
+import { useAction, useConvex, useConvexAuth, useQuery } from "convex/react";
 import Link from "next/link";
 import { api } from "@/convex/_generated/api";
-import type { Report } from "@/convex/ops";
+import type { PilotReport, Report } from "@/convex/ops";
 import type { Period } from "@/convex/core/opsReport";
+import type { Mark } from "@/convex/lib/usage";
 import "./ops.css";
 
 const periods = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 complete days"]] as const;
@@ -35,6 +36,7 @@ export default function Operations() {
       <h1>Service health</h1>
       <p>Only aggregate results appear here. Each day begins at midnight UTC.</p>
       <Ledger key={sessionId}/>
+      <Pilot key={"study-"+sessionId}/>
       <section>
         <h2>Background work</h2>
         <p>{warnings.length ? warnings.map(b => b.vendor + (b.open ? " paused" : " " + b.verdict)).join(" · ") :
@@ -118,4 +120,81 @@ function CostReport({report:r}:{report:Report}) {
     </>}
     <p>Reported credits use an estimated dollar rate. Times show the upper bound of each latency range. Totals can differ from invoices.</p>
   </>;
+}
+
+const activities:Record<Mark,string> = {
+  paired:"Paired a phone", briefOpened:"Opened a full brief", parked:"Set a video aside",
+  messageIn:"Texted Maya", messageDelivered:"Received a message", suggestion:"Received a proactive suggestion",
+  paused:"Paused contact", stopped:"Opted out of contact", recovered:"Recovered a failed delivery",
+  started:"Started or advanced a project", filmed:"Reached filming complete or later",
+  editing:"Marked editing", ready:"Marked ready", sharedDraft:"Sent a video", editGuide:"Got an edit guide",
+  posted:"Reported a post", linkedPost:"Also supplied a matching, verified post",
+  inferredPost:"New post associated by Maya", check:"Asked for a search", weekly:"Requested weekly finds",
+  match:"Had an opportunity match", open:"Opened an opportunity", save:"Saved an opportunity",
+  pass:"Passed on an opportunity", draft:"Made a pitch draft", handoff:"Opened the mail handoff",
+  sent:"Reported sending a pitch", replied:"Reported a response", outcome:"Recorded a decision",
+};
+
+function Pilot() {
+  const client = useConvex();
+  const [result,setResult] = useState<PilotReport | null>(null);
+  const [waiting,setWaiting] = useState(false);
+  const [error,setError] = useState("");
+  const load = async () => {
+    if (waiting) return;
+    setWaiting(true);
+    setError("");
+    setResult(null);
+    try {
+      const next = await client.query(api.ops.pilot,{});
+      if (next) setResult(next);
+      else setError("Operator access is required.");
+    } catch { setError("Couldn’t check feedback. Try again."); }
+    finally { setWaiting(false); }
+  };
+  return <section aria-busy={waiting}>
+    <h2>Creator pilot</h2>
+    <p>See what volunteers made in their first week and first four weeks after opting in.
+      Each person appears in one group. Windows begin at opt-in, even if they never pair a phone.</p>
+    <div className="ops-buttons"><button onClick={() => void load()} disabled={waiting}>
+      {waiting ? "Checking…" : "Check pilot progress"}</button></div>
+    {error && <p role="alert">{error}</p>}
+    {result && <>
+      <p className="ops-notice">Study v{result.version} · {result.admitted ?? "—"} redeemed invitations · {result.volunteers ?? "—"} active volunteers.
+        Small groups are hidden, including counts that could reveal them by subtraction. A dash means the count is withheld.</p>
+      {result.groups && <p>{result.groups.immature} under 7 days · {result.groups.week} at 7–27 days · {result.groups.month} at 28–34 days.</p>}
+      {result.usefulness && <p>Latest feedback from active volunteers · {result.usefulness.helpful} helpful · {result.usefulness.off} missed the mark · {result.usefulness.missing} unanswered.</p>}
+      {result.week && <PilotWindow report={result.week}/>}
+      {result.month && <PilotWindow report={result.month}/>}
+      {!result.week && !result.month && <p>No full window is large enough to display yet.</p>}
+    </>}
+  </section>;
+}
+
+function PilotWindow({report:r}:{report:NonNullable<PilotReport["week"]>}) {
+  const f = r.feeling;
+  const t = r.firstPost;
+  const published = r.counts.posted;
+  return <div>
+    <h3>First {r.horizon} days · {r.participants} creators</h3>
+    <div className="ops-metrics">
+      <div><span>Reported a post</span><strong>{published ?? "—"}</strong></div>
+      <div><span>Work on multiple days</span><strong>{r.repeat ?? "—"}</strong></div>
+      <div><span>Multiple posting days</span><strong>{r.repeatPost ?? "—"}</strong></div>
+      <div><span>No paired phone</span><strong>{r.appOnly ?? "—"}</strong></div>
+    </div>
+    {f && <p>Of {published} who reported posting, {f.proud} were glad they made their first video,
+      {" "}{f.unsure} were unsure, {f.no} said no and {f.missing} didn’t answer.</p>}
+    {t && <p>First reported post · {t.firstDay} on the first day · {t.restOfWeek} later in week one
+      {r.horizon > 7 && " · " + t.afterwards + " in weeks two through four"}.</p>}
+    {r.draftThenPosted !== null && <p>{r.draftThenPosted} reported a post on or after a day they sent a video. These may be different videos.</p>}
+    <details><summary>Activity in the first {r.horizon} days</summary>
+      <p>Each person counts once per activity. A post Maya associates automatically is an inference.
+        Opening a mail app cannot confirm sending.</p>
+      <div className="ops-table"><table>
+        <thead><tr><th>Activity</th><th>Creators out of {r.participants}</th></tr></thead>
+        <tbody>{(Object.keys(activities) as Mark[]).map(key => <tr key={key}><th scope="row">{activities[key]}</th><td>{r.counts[key] ?? "—"}</td></tr>)}</tbody>
+      </table></div>
+    </details>
+  </div>;
 }

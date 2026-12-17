@@ -7,6 +7,11 @@ import {accumulator, bounds, budgetUsd, compactCost, type Observation} from "./c
 import {readRecent} from "./core/timedJobs";
 import {isOperator} from "./lib/operator";
 
+import type {Doc} from "./_generated/dataModel";
+import {DAY_MS, marks, measured, type Mark, VERSION} from "./lib/usage";
+import {MIN_GROUP} from "./core/opsReport";
+import {CAPACITY} from "./onboarding/access";
+
 const period = v.union(v.literal("today"), v.literal("yesterday"), v.literal("week"));
 const MAX_PAGES = 300;
 const VENDORS = new Set(["scrapecreators", "gemini", "google", "openrouter", "groq", "claw", "linq",
@@ -58,5 +63,93 @@ export const report = action({
     }
     const daily = budgetUsd(process.env.MAYA_LEDGER_DAILY_USD);
     return {start, end, excludedOtherEnvironments, ...costs.result(complete, daily, days)};
+  },
+});
+
+type Sample = Doc<"pilotUsage">;
+
+function maskedCount(total:number, n:number): number|null {
+  return n >= MIN_GROUP && total-n >= MIN_GROUP ? n : null;
+}
+
+// Publish a partition only if every non-empty cell has enough people.
+// In particular, exposing the number answering must not reveal a small
+// number who declined or have not visited the setting.
+function partition<K extends string>(cells:Record<K,number>) {
+  return (Object.values(cells) as number[]).every(n => n === 0 || n >= MIN_GROUP) ? cells : null;
+}
+
+function sliceOf(rows:Sample[], horizon:7|28) {
+  if (rows.length < 2*MIN_GROUP) return null;
+  const observations = rows.map(r => r.days.filter(d => d.day >= 0 && d.day < horizon));
+  const counts = Object.fromEntries(marks.map(mark => [mark, maskedCount(rows.length,
+    observations.filter(days => days.some(d => d.flags.includes(mark))).length)])) as Record<Mark,number|null>;
+  // Linked posts are necessarily a subset of reports. Hide this cell when
+  // subtraction from the published total would reveal a small complement.
+  if (counts.posted === null || counts.linkedPost === null ||
+      maskedCount(counts.posted,counts.linkedPost) === null) counts.linkedPost = null;
+  const posts = observations.map(days => days.filter(d => d.flags.includes("posted")).map(d => d.day));
+  const postDays = posts.map(days => Math.min(...days));
+  const repeat = observations.filter(days => days.filter(d => d.flags.some(m =>
+    ["started","filmed","editing","ready","posted","sharedDraft","editGuide"].includes(m))).length >= 2).length;
+  const appOnly = observations.filter((days,i) => !rows[i].alreadyPaired && !days.some(d => d.flags.includes("paired"))).length;
+  const draftThenPosted = observations.filter((days,i) => days.some(d => d.flags.includes("sharedDraft") &&
+    posts[i].some(day => day >= d.day))).length;
+  // Pride is voluntary and explicitly about the first video reported as
+  // posted since joining. It cannot verify a publish or corroborate a post.
+  const publishers = rows.filter((_,i) => posts[i].length > 0);
+  const answered = (value: Sample["feeling"]) => publishers.filter(r => r.feeling === value).length;
+  const reporting = counts.posted !== null && publishers.length >= 2*MIN_GROUP;
+  return {
+    horizon, participants:rows.length, counts,
+    repeat:maskedCount(rows.length,repeat),
+    appOnly:maskedCount(rows.length,appOnly),
+    repeatPost:reporting ? maskedCount(publishers.length,posts.filter(p => p.length > 1).length) : null,
+    draftThenPosted:reporting && counts.sharedDraft !== null && maskedCount(counts.sharedDraft,draftThenPosted) !== null ?
+      maskedCount(publishers.length,draftThenPosted) : null,
+    firstPost:reporting ? partition({
+      firstDay:postDays.filter(d=>d===0).length, restOfWeek:postDays.filter(d=>d>0 && d<7).length,
+      afterwards:postDays.filter(d=>d>=7 && d<horizon).length,
+    }) : null,
+    feeling:reporting ? partition({proud:answered("proud"),unsure:answered("unsure"),no:answered("no"),missing:answered(undefined)}) : null,
+  };
+}
+
+/** Distinct observation periods. Never project a person's last event,
+ * identity, age, or pairing time. No joining with the cost ledger. */
+export function pilotSummary(rows:Sample[], admitted:number, now:number) {
+  const volunteers = rows.filter(r => measured(r,now));
+  const hidden = {version:VERSION,admitted:admitted >= MIN_GROUP ? admitted : null,
+    volunteers:null, groups:null, week:null, month:null, usefulness:null};
+  if (volunteers.length < 2*MIN_GROUP || volunteers.length > admitted ||
+    (volunteers.length !== admitted && admitted-volunteers.length < MIN_GROUP)) return hidden;
+  const week:Sample[] = [], month:Sample[] = [];
+  let early = 0;
+  for (const row of volunteers) {
+    if (now-row.since < 7*DAY_MS) early++;
+    else if (now-row.since < 28*DAY_MS) week.push(row);
+    else month.push(row);
+  }
+  const groups = partition({immature:early, week:week.length, month:month.length});
+  const useful = (value: Sample["useful"]) => volunteers.filter(r=>r.useful===value).length;
+  return {
+    version:VERSION, admitted, volunteers:volunteers.length, groups,
+    week:groups ? sliceOf(week,7) : null,
+    month:groups ? sliceOf(month,28) : null,
+    usefulness:partition({helpful:useful("helpful"),off:useful("off"),missing:useful(undefined)}),
+  };
+}
+
+export type PilotReport = ReturnType<typeof pilotSummary>;
+export const pilot = query({
+  args:{},
+  handler: async ctx => {
+    if (!await isOperator(ctx)) return null;
+    const now = Date.now();
+    const admissions = await ctx.db.query("betaInvites").withIndex("by_slot",q => q.gt("slot",0).lte("slot",CAPACITY)).take(CAPACITY+1);
+    const rows = await ctx.db.query("pilotUsage").withIndex("by_expiry",q => q.gt("expiresAt",now)).take(CAPACITY+1);
+    if (rows.length > CAPACITY || admissions.length > CAPACITY || new Set(rows.map(r=>r.creatorId)).size !== rows.length)
+      throw new Error("Check the study inventory before reporting.");
+    return pilotSummary(rows,admissions.filter(i=>!!i.redeemedAt).length,now);
   },
 });

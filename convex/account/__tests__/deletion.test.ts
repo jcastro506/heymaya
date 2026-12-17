@@ -19,6 +19,7 @@ const produced = { skillVersion: "t", model: "t", thresholdsVersion: "t" };
 async function oneRowEverywhere(t: ReturnType<typeof convexTest>, creatorId: Id<"creators">) {
   await t.run(async (ctx) => {
     const now = Date.now();
+    await ctx.db.insert("pilotUsage", { creatorId, revision:1,version:1,since:now,expiresAt:now+1000,days:[],alreadyPaired:false });
     await ctx.db.insert("partnershipProfiles", { creatorId, data: {}, updatedAt: now });
     const opportunityId = await ctx.db.insert("partnershipOpportunities", { creatorId, brandDomain: "brand.com", data: {}, updatedAt: now });
     await ctx.db.insert("partnershipDrafts", { creatorId, opportunityId, data: {}, updatedAt: now });
