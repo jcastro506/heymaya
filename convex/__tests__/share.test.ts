@@ -13,7 +13,7 @@ import { seedCreator } from "../../tests/lib/creatorRow";
 import { conversationLink, nextAwake, shareTarget, SHARES_PER_DAY } from "../share";
 import { unseenActions } from "../core/act";
 
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("pure", () => {
   it("accepts only TikTok posts", () => {
@@ -32,7 +32,10 @@ describe("pure", () => {
   });
   it("opens the right conversation", () => {
     expect(conversationLink("imessage", "about my idea: ", { lineNumber: "+15550100" })).toBe("sms:+15550100&body=about%20my%20idea%3A%20");
-    expect(conversationLink("telegram", "x", { botUsername: "HeyMayaBot" })).toBe("https://t.me/HeyMayaBot");
+    expect(conversationLink("telegram", "x", { lineNumber: "+15550100" })).toBeNull();
+    for (const lineNumber of ["+15550100,+11239876", "https://example.com", "555", "+15550100&body=x", "+15550100\n"])
+      expect(conversationLink("imessage", "x", { lineNumber })).toBeNull();
+    expect(conversationLink("imessage", "coffee & tea?", { lineNumber: "+15550100" })).toBe("sms:+15550100&body=coffee%20%26%20tea%3F");
     expect(conversationLink("imessage", "x", {})).toBeNull();
   });
 });
@@ -40,8 +43,8 @@ describe("pure", () => {
 async function setup() {
   const t = convexTest(schema, modules);
   const ids = await t.run(async (ctx) => ({
-    a: await seedCreator(ctx, "a", { clerkUserId: "user_a", timezone: "UTC", quietHours: { start: "23:59", end: "00:00" }, channel: { paired: true } }),
-    b: await seedCreator(ctx, "b", { clerkUserId: "user_b", timezone: "UTC", channel: { paired: true } }),
+    a: await seedCreator(ctx, "a", { clerkUserId: "user_a", timezone: "UTC", quietHours: { start: "23:59", end: "00:00" }, channel: { paired: true, kind: "imessage" } }),
+    b: await seedCreator(ctx, "b", { clerkUserId: "user_b", timezone: "UTC", channel: { paired: true, kind: "imessage" } }),
   }));
   const tokenA = (await t.withIdentity({ subject: "user_a" }).mutation(api.share.mintShareToken, {})).token!;
   const post = (token: string | null, body: unknown) => t.fetch("/share", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
@@ -103,6 +106,33 @@ describe("Send to Maya", () => {
 });
 
 describe("Ask Maya", () => {
+  it("requires a live Messages pairing and a valid line before writing any conversation context", async () => {
+    const s = await setup();
+    const a = s.t.withIdentity({ subject: "user_a" });
+    const id = await s.t.run(ctx => ctx.db.insert("ideas", {
+      creatorId: s.a, evidenceLinks: [], fit: "yes", fitWhy: "f", version: { hook: "early light" },
+      messageText: "early light", status: "sent", produced: {skillVersion: "t", model: "t", thresholdsVersion: "t"},
+      createdAt: Date.now(),
+    } as never));
+    const ask = () => a.mutation(api.share.askMaya, {kind: "idea", id});
+    const active = { kind:"imessage" as const, paired:true, line:"+15550100001" };
+    vi.stubEnv("LINQ_LINE_NUMBER", "+15550100000");
+    for (const channel of [{ ...active, kind: "telegram" as const }, { ...active, paired:false }, { ...active, optedOutAt: Date.now() }]) {
+      await s.t.run(ctx => ctx.db.patch(s.a, {channel}));
+      expect(await ask()).toEqual({ok:false});
+      expect((await s.post(s.tokenA,{url:TT})).status).toBe(channel.kind === "telegram" || !channel.paired ? 409 : 403);
+    }
+    await s.t.run(ctx => ctx.db.patch(s.a, {channel: active}));
+    vi.stubEnv("LINQ_LINE_NUMBER", "");
+    expect(await ask()).toEqual({ok:false});
+    expect(await s.t.run(ctx=>ctx.db.query("userActions").collect())).toHaveLength(0);
+    expect(await s.t.run(ctx=>ctx.db.query("messages").collect())).toHaveLength(0);
+    vi.stubEnv("LINQ_LINE_NUMBER", "+15550100000");
+    const link = await ask();
+    expect(link.url).toMatch(/^sms:\+15550100000&body=/);
+    expect((await s.t.run(ctx=>ctx.db.get(s.a)))?.channel.line).toBe("+15550100000");
+    expect(await s.t.run(ctx=>ctx.db.query("messages").collect())).toHaveLength(0);
+  });
   it("is owner-checked, reaches her next turn, and expires after ten minutes untouched", async () => {
     const s = await setup();
     const [idea, theirs] = await s.t.run(async (c) => {
@@ -111,7 +141,9 @@ describe("Ask Maya", () => {
     });
     const asA = s.t.withIdentity({ subject: "user_a" });
     expect(await asA.mutation(api.share.askMaya, { kind: "idea", id: theirs })).toEqual({ ok: false });
+    vi.stubEnv("LINQ_LINE_NUMBER", "+15550100000");
     const r = await asA.mutation(api.share.askMaya, { kind: "idea", id: idea });
+    expect(r.url).toMatch(/^sms:\+15550100000&body=/);
     expect(r).toMatchObject({ ok: true, draft: expect.stringContaining("humidity won today") });
     const now = Date.now();
     const fresh = await s.t.run((c) => unseenActions(c, s.a, now));

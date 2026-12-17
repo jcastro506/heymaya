@@ -124,7 +124,7 @@ export const receive = internalMutation({
       return { ok: false, status: 401, reason: "open Maya to reconnect sharing" };
     }
     if (creator.channel.optedOutAt !== undefined) return { ok: false, status: 403, reason: "texts are off" };
-    if (!creator.channel.paired) return { ok: false, status: 409, reason: "connect Messages in Maya first" };
+    if (!creator.channel.paired || (a.hash !== undefined && creator.channel.kind !== "imessage")) return { ok: false, status: 409, reason: "connect Messages in Maya first" };
     const creatorId = creator._id;
     const now = Date.now();
     const shares = await ctx.db.query("userActions")
@@ -186,17 +186,23 @@ export const shareHttp = httpAction(async (ctx, req) => {
 
 // ------------------------------------------------------------------ Ask Maya
 
-/** Pure: the link that opens their conversation with her, with a draft where the app allows one. */
-export function conversationLink(channel: "telegram" | "imessage", draft: string, env: { lineNumber?: string; botUsername?: string }): string | null {
-  if (channel === "imessage") return env.lineNumber ? `sms:${env.lineNumber}&body=${encodeURIComponent(draft)}` : null;
-  return env.botUsername ? `https://t.me/${env.botUsername}` : null; // Telegram can't prefill a message to a bot
+/** Apple Messages is the app's only conversation handoff. An old Telegram
+ * account or a retired line must never receive a creator's draft. */
+export function conversationLink(channel: string | undefined, draft: string, env: { lineNumber?: string }): string | null {
+  const number = env.lineNumber;
+  if (channel !== "imessage" || !number || !/^\+[1-9]\d{7,14}$/.test(number) ||
+      !draft.trim() || /[\u0000-\u001f\u007f]/.test(draft)) return null;
+  try { return `sms:${number}&body=${encodeURIComponent(draft)}`; }
+  catch { return null; }
 }
 
 export const askMaya = mutation({
   args: { kind: v.union(v.literal("idea"), v.literal("post")), id: v.string() },
   handler: async (ctx, a): Promise<{ ok: boolean; url?: string | null; draft?: string }> => {
     const c = await creatorForIdentity(ctx);
-    if (!c) return { ok: false };
+    if (!available(c) || !c.channel.paired || c.channel.kind !== "imessage" || c.channel.optedOutAt !== undefined) {
+      return { ok: false };
+    }
     let label = "", next = "";
     if (a.kind === "idea") {
       const id = ctx.db.normalizeId("ideas", a.id);
@@ -214,11 +220,13 @@ export const askMaya = mutation({
       if (!p || p.creatorId !== c._id) return { ok: false };
       label = `your ${p.platform === "instagram" ? "reel" : "tiktok"} "${p.caption.split("\n")[0].slice(0, 50)}"`;
     }
-    await recordAction(ctx, { creatorId: c._id, kind: "ask", objectId: `${a.kind}:${a.id}`, summary: `tapped Ask Maya on ${label}; if their next message says "this" or "it", they mean that` });
-    const draft = `about ${label.replace(/^your /, "my ")}: ${next}`;
-    const { line, stale } = herLine(c.channel.line, configuredLines());
-    if (stale && line) await ctx.db.patch(c._id, { channel: { ...c.channel, line }, updatedAt: Date.now() });
-    const url = conversationLink(c.channel.kind === "imessage" ? "imessage" : "telegram", draft, { lineNumber: line ?? undefined, botUsername: process.env.TELEGRAM_BOT_USERNAME });
+    const draft = `about ${label.replace(/^your /, "my ")}: ${next}`.replace(/\s+/gu, " ");
+    const lines = configuredLines();
+    const { line, stale } = herLine(c.channel.line, lines);
+    const url = conversationLink(c.channel.kind, draft, { lineNumber: line ?? undefined });
+    if (!url || !line || !lines.includes(line)) return { ok: false };
+    if (stale) await ctx.db.patch(c._id, { channel: { ...c.channel, line }, updatedAt: Date.now() });
+    await recordAction(ctx, { creatorId: c._id, kind: "ask", objectId: `${a.kind}:${a.id}`, summary: `opened a draft about ${label}; only use this if their next text refers to this idea or post` });
     return { ok: true, url, draft };
   },
 });
