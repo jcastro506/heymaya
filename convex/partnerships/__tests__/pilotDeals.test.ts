@@ -1,0 +1,597 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { convexTest } from "convex-test";
+import schema from "../../schema";
+import { api, internal } from "../../_generated/api";
+import { modules } from "../../../tests/_modules";
+import { seedCreator } from "../../../tests/lib/creatorRow";
+import { DAY, PROGRAM_TTL, PROGRAMS, SOURCE_KIND, RETRY_AFTER, type Program } from "../programs";
+import { confirms } from "../verification";
+import { intent, isOffer, reviewOffer, type Change } from "../pilotChat";
+import type { DealsView } from "../opportunityState";
+import { converseSkillFor } from "../../agent/converse";
+import preview from "../../../apps/ios/Fixtures/preview.opportunities.json";
+import { opportunityRun } from "../../../scripts/beta/local/opportunityRun.mjs";
+
+const now = Date.UTC(2026, 11, 15, 12);
+const adult = {
+  beta: { slot: 1, joinedAt: now - DAY, adultConfirmedAt: now - DAY },
+  plan: { status: "comped", tier: "partner", founding: false },
+};
+const deals = api.partnerships.opportunities;
+const jobs = internal.partnerships.opportunities;
+const soona = PROGRAMS.find((p) => p.key === "soona")!;
+const coody = PROGRAMS.find((p) => p.key === "coody")!;
+const markup = (p: Program) => "<body>" + [...p.anchors, p.email].filter(Boolean).join("</p><p>") + "</body>";
+const html = (text: string) => new Response(text, { headers: { "content-type": "text/html; charset=UTF-8" } });
+const good = async (url: string, opts?: RequestInit) => {
+  if (opts && (opts.redirect !== "error" || opts.headers || opts.body)) throw Error("Unexpected public request");
+  const p = PROGRAMS.find((p) => p.url === url);
+  if (!p) throw new Error("Unexpected request");
+  return html(markup(p));
+};
+
+async function setup() {
+  const t = convexTest(schema, modules);
+  const a = await t.run((ctx) => seedCreator(ctx, "pilot-a", adult));
+  const b = await t.run((ctx) => seedCreator(ctx, "pilot-b", { ...adult, laneConfirmedAt: now, niche: "camping" }));
+  const asA = t.withIdentity({ subject: "u_pilot-a" });
+  const asB = t.withIdentity({ subject: "u_pilot-b" });
+  const actor = (owner: typeof a) => (owner === a ? asA : asB);
+  const fetcher = vi.fn(good);
+  vi.stubGlobal("fetch", fetcher);
+  async function view(owner = a): Promise<DealsView> {
+    const current = await actor(owner).query(api.ui.opportunities, {});
+    if (!current || !("pilot" in current) || !current.pilot) throw new Error("No pilot view");
+    return current.pilot;
+  }
+  async function update(change: Change, owner = a) {
+    const rev = (await view(owner)).revision;
+    return actor(owner).mutation(deals.update, { ...change, owner, revision: rev });
+  }
+  async function flush() {
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(1);
+      await t.finishInProgressScheduledFunctions();
+    }
+  }
+  async function check(change: Partial<Change> = {}, owner = a) {
+    expect((await update({ op: "check", ...change }, owner)).ok).toBe(true);
+    await flush();
+    return view(owner);
+  }
+  async function inbound(body: string, owner = a) {
+    vi.advanceTimersByTime(5);
+    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId: owner, surface: "web", body });
+    return { creatorId: owner, messageId };
+  }
+  async function conversation(body: string, owner = a) {
+    const msg = await inbound(body, owner);
+    const result = await t.action(internal.agent.converse.run, msg);
+    const answer = await t.run((ctx) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", owner).eq("dedupeKey", "pilot-deals:" + msg.messageId))
+        .first(),
+    );
+    return { result, answer, msg };
+  }
+  return { t, a, b, asA, asB, view, update, flush, check, inbound, conversation, fetcher };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  vi.stubEnv("PARTNERSHIP_EMAIL_SEND_ENABLED", "true");
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("A closed or ambiguous public page can never become an opening", () => {
+  it("requires every reviewed excerpt from a visible HTML body and the exact official recipient", () => {
+    expect(PROGRAMS.length).toBeGreaterThan(6);
+    for (const p of PROGRAMS) {
+      expect(p.url.startsWith("https://")).toBe(true);
+      expect(confirms(p, markup(p))).toBe(true);
+      expect(confirms(p, "<script>" + markup(p) + "</script>")).toBe(false);
+      expect(confirms(p, "<head>" + markup(p) + "</head>")).toBe(false);
+      expect(confirms(p, markup(p).replace(p.anchors[0], "update pending"))).toBe(false);
+      expect(confirms(p, markup(p) + " We are not currently accepting content creator proposals.")).toBe(false);
+      expect(confirms(p, markup(p) + " Applications are now closed.")).toBe(false);
+    }
+    for (const other of ["other@example.com", coody.email + ".example.org", "forged" + coody.email])
+      expect(confirms(coody, markup(coody).replace(coody.email!, other))).toBe(false);
+    expect(confirms(coody, markup(coody).replace(coody.email!, "<a href='mailto:" + coody.email + "'>Email</a>"))).toBe(
+      false,
+    );
+  });
+  it("keeps the native preview DTO identical to a real authenticated app check", async () => {
+    const f = await setup();
+    const v = await f.check({ topic: "outdoors" });
+    expect({ ...v, owner: "preview" }).toEqual(preview.pilot);
+  });
+  it("does no work until asked and checks only relevant first-party pages", async () => {
+    const f = await setup();
+    expect(await f.view()).toMatchObject({
+      cadence: "off",
+      enabled: false,
+      cards: [],
+      history: [],
+      topic: "video",
+      studio: "none",
+    });
+    expect(await f.view(f.b)).toMatchObject({ enabled: false, cards: [], topic: "outdoors" });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    const v = await f.check({ topic: "outdoors" });
+    expect(v.cards.map((c) => c.key)).toEqual(["coody", "soona"]);
+    expect(v.cards[0]).toMatchObject({ route: "inquiry", kind: "Cold inquiry", valid: true });
+    expect(v.cards[0].missing).toContain("No confirmed brief");
+    expect(v.cards[1].verified).toContain("3–6");
+    expect(v.cards[1].fit).toContain("campsite");
+    expect(v.cards[1].missing).toContain("rate");
+    expect(JSON.stringify(v)).not.toMatch(/@coody|pitch body|collaboration@/);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    for (const [url, opts] of f.fetcher.mock.calls) {
+      expect([coody.url, soona.url]).toContain(url);
+      expect(opts).toMatchObject({ redirect: "error" });
+      expect(opts?.body).toBeUndefined();
+      expect(opts?.headers).toBeUndefined();
+    }
+    expect((await f.view(f.b)).cards).toEqual([]);
+  });
+  it("keeps only a shared boolean and the original age, never personalizing the cache", async () => {
+    const f = await setup();
+    const a = await f.check({ topic: "outdoors" });
+    vi.advanceTimersByTime(20_000);
+    const b = await f.check({ topic: "food", studio: "Austin" }, f.b);
+    expect(b.cards.map((c) => c.key)).toEqual(["recime", "collective", "soona"]);
+    expect(b.cards[0].verified).toContain("without a follower minimum");
+    expect(b.cards[1].fit).toContain("Austin");
+    expect(b.cards[2].fit).toContain("bite");
+    expect(b.cards[2].checkedAt).toEqual(a.cards[1].checkedAt);
+    expect(f.fetcher).toHaveBeenCalledTimes(4);
+    const state = await f.t.run(async (ctx) => ({
+      cache: await ctx.db.query("readCache").collect(),
+      costs: await ctx.db.query("costEvents").collect(),
+    }));
+    expect(state.costs).toHaveLength(0);
+    expect(state.cache).toHaveLength(4);
+    for (const row of state.cache) {
+      expect(row).toMatchObject({ kind: SOURCE_KIND, params: {}, credits: 0, value: true });
+      expect(row.expiresAt - row.fetchedAt!).toBe(PROGRAM_TTL);
+      expect(row.creatorId).toBeUndefined();
+    }
+    expect(JSON.stringify(state)).not.toContain("Austin");
+  });
+  it.each(["403", "redirect", "wrongType", "changed", "timeout", "tooBig"])(
+    "fails closed on %s and retries after a short cooldown",
+    async (failure) => {
+      const f = await setup();
+      f.fetcher.mockImplementationOnce(async () => {
+        if (failure === "403") return new Response(markup(soona), { status: 403 });
+        if (failure === "redirect") return new Response("redirect", { status: 301 });
+        if (failure === "wrongType") return new Response(markup(soona));
+        if (failure === "timeout") throw new Error("network connection failed");
+        if (failure === "tooBig") return html(markup(soona) + "a".repeat(2_000_001));
+        return html(markup(soona) + " No longer accepting applications.");
+      });
+      expect(await f.check()).toMatchObject({ cards: [], unavailable: 1 });
+      expect(await f.check({ topic: "video" }, f.b)).toMatchObject({ cards: [], unavailable: 1 });
+      expect(f.fetcher).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(RETRY_AFTER);
+      expect((await f.check()).cards[0].brand).toBe("soona");
+      expect(f.fetcher).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+describe("Discovery consent, readiness and identity", () => {
+  it("allows zero-audience production, suppresses audience or wrong-type opportunities, and verifies connected observations again on action", async () => {
+    const f = await setup();
+    expect((await f.check({ topic: "fashion" })).cards.map((c) => c.key)).toEqual(["soona"]);
+    const conn = await f.t.run((ctx) =>
+      ctx.db.insert("connections", {
+        creatorId: f.a,
+        provider: "zernio",
+        status: "connected",
+        updatedAt: now,
+        zernioAccounts: [
+          { platform: "tiktok", username: "tt_pilot-a", accountId: "acct", canFetchAnalytics: true, needsReconnect: false },
+        ],
+      }),
+    );
+    const snapshot = await f.t.run((ctx) =>
+      ctx.db.insert("followerSnapshots", {
+        creatorId: f.a,
+        platform: "tiktok",
+        accountId: "acct",
+        at: now - 8 * DAY,
+        followers: 5000,
+        day: "2026-12-15",
+      }),
+    );
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["soona"]);
+    await f.t.run((ctx) => ctx.db.patch(snapshot, { at: now, followers: 2999 }));
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["soona"]);
+    await f.t.run((ctx) => ctx.db.patch(snapshot, { followers: 3000 }));
+    const current = await f.check();
+    expect(current.cards.map((c) => c.key)).toEqual(["tribe", "soona"]);
+    expect(current.cards[0].verified).toContain("3,000");
+    expect(current.cards[0].missing).toContain("most active account");
+    await f.t.run((ctx) => ctx.db.patch(conn, { status: "disconnected" }));
+    expect((await f.view()).cards.map((c) => c.key)).toEqual(["soona"]);
+    expect((await f.update({ op: "open", key: "tribe" })).ok).toBe(false);
+    const paid = await f.check({ topic: "food", feesOnly: true });
+    expect(paid.cards.map((c) => c.key)).toEqual(["soona"]);
+    expect(f.fetcher.mock.calls.some(([url]) => url.includes("recime"))).toBe(false);
+  });
+  it("rejects unowned, outdated, malformed and ineligible requests before network access", async () => {
+    const f = await setup();
+    const args = { op: "check", owner: f.a, revision: 0 };
+    for (const bad of [
+      { ...args, topic: "https://example.com" },
+      { ...args, studio: "Atlanta" },
+      { ...args, revision: 37 },
+      { ...args, op: "autoSend" },
+    ])
+      expect((await f.asA.mutation(deals.update, bad)).ok).toBe(false);
+    expect((await f.t.mutation(deals.update, args)).ok).toBe(false);
+    expect((await f.asB.mutation(deals.update, args)).ok).toBe(false);
+    await f.t.run((ctx) => ctx.db.patch(f.a, { plan: { ...adult.plan, status: "deleting", tier: "partner" } }));
+    expect((await f.asA.mutation(deals.update, args)).ok).toBe(false);
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+  it("invalidates a pending run on revocation or deletion and cannot resurrect weekly checks even after re-enabling", async () => {
+    const f = await setup();
+    const old = await f.update({ op: "weekly", topic: "food" });
+    const oldDue = (await f.view()).dueAt!;
+    expect((await f.update({ op: "off" })).ok).toBe(true);
+    await f.flush();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(await f.t.mutation(jobs.complete, { creatorId: f.a, requestId: old.revision!, checked: ["soona"] })).toBeNull();
+    expect((await f.view()).cards).toHaveLength(0);
+    await f.check({ op: "weekly" });
+    vi.setSystemTime(oldDue);
+    expect(await f.t.mutation(jobs.weekly, { creatorId: f.a, dueAt: oldDue, epoch: 0 })).toBe(false);
+    await f.t.run((ctx) => ctx.db.patch(f.a, { contactEpoch: 1, messagingPausedAt: Date.now() }));
+    expect((await f.view()).cadence).toBe("off");
+    expect((await f.update({ op: "weekly" })).ok).toBe(false);
+    await f.t.run((ctx) => ctx.db.patch(f.a, { messagingPausedAt: undefined }));
+    expect(await f.view()).toMatchObject({ cadence: "off", enabled: false });
+    await f.update({ op: "check" });
+    await f.t.run((ctx) => ctx.db.delete(f.a));
+    await f.flush();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes weekly at most once, never schedules contact and stops on request", async () => {
+    const f = await setup();
+    const v = await f.check({ op: "weekly" });
+    expect(v.dueAt).toBe(now + 7 * DAY);
+    expect(v.cadence).toBe("weekly");
+    vi.advanceTimersByTime(7 * DAY);
+    await f.flush();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(await f.t.mutation(jobs.weekly, { creatorId: f.a, dueAt: v.dueAt!, epoch: 0 })).toBe(false);
+    await f.update({ op: "off" });
+    vi.advanceTimersByTime(8 * DAY);
+    await f.flush();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(await f.t.run((ctx) => ctx.db.query("messages").collect())).toEqual([]);
+  });
+});
+
+describe("Human handoff and outcomes", () => {
+  it("requires a current official address and draft, never treats opening or copying as a send", async () => {
+    const f = await setup();
+    const key = "coody";
+    await f.check({ topic: "outdoors" });
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    expect((await f.update({ op: "draft", key: "soona" })).ok).toBe(false);
+    expect((await f.update({ op: "save", key })).ok).toBe(true);
+    const { url } = await f.update({ op: "open", key });
+    expect(url).toBe(coody.url);
+    const draft = await f.update({ op: "draft", key });
+    expect(draft.draft?.email).toBe(coody.email);
+    expect(draft.draft?.body).not.toMatch(/tt_pilot|@|\$|followers|https:/);
+    expect((await f.update({ op: "handoff", key })).draft).toEqual(draft.draft);
+    expect((await f.view()).cards[0]).toMatchObject({ saved: true, state: "handoff" });
+    expect((await f.view()).history).toHaveLength(0);
+    expect((await f.update({ op: "replied", key })).ok).toBe(false);
+    const revision = (await f.view()).revision;
+    const event = { owner: f.a, op: "sent", revision, key };
+    const results = await Promise.all([f.asA.mutation(deals.update, event), f.asA.mutation(deals.update, event)]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    const history = (await f.view()).history[0];
+    expect(history).toMatchObject({ key, state: "sent", reported: true });
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    vi.advanceTimersByTime(2 * DAY);
+    await f.update({ op: "sent", key });
+    expect((await f.view()).history[0].sentAt).toEqual(history.sentAt);
+    await f.update({ op: "noReply", key });
+    expect((await f.view()).history[0].state).toBe("noReply");
+    await f.update({ op: "replied", key });
+    expect((await f.view()).history[0].state).toBe("replied");
+    expect((await f.update({ op: "noReply", key })).ok).toBe(false);
+    await f.update({ op: "booked", key });
+    expect((await f.view()).history[0].state).toBe("booked");
+    await f.update({ op: "undo", key });
+    expect((await f.view()).history[0].state).toBe("replied");
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    const privateRows = await f.t.run(async (ctx) => ({
+      profile: await ctx.db.query("partnershipProfiles").first(),
+      drafts: await ctx.db.query("partnershipDrafts").collect(),
+      events: await ctx.db.query("partnershipEvents").collect(),
+      mail: await ctx.db.query("partnershipMailboxes").collect(),
+    }));
+    expect(privateRows.profile?.data.discovery.items[0].handoffAt).toBeDefined();
+    expect(JSON.stringify(privateRows)).not.toMatch(/campsite|@coody|tt_pilot/);
+    expect(privateRows.drafts).toHaveLength(0);
+    expect(privateRows.events).toHaveLength(0);
+    expect(privateRows.mail).toHaveLength(0);
+    await f.update({ op: "forget" });
+    expect(await f.view()).toMatchObject({ cards: [], history: [], enabled: false, topic: "video" });
+  });
+  it("expires the handoff and suppresses old pages even when someone else just rechecked a changed source", async () => {
+    const f = await setup();
+    const key = "coody";
+    await f.check({ topic: "outdoors" });
+    await f.update({ op: "draft", key });
+    const old = (await f.view()).cards[0];
+    vi.setSystemTime(old.expiresAt);
+    expect((await f.update({ op: "open", key })).ok).toBe(false);
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    expect((await f.view()).cards[0].valid).toBe(false);
+    f.fetcher.mockImplementation(async (url) => (url === coody.url ? html("Contact changed") : good(url)));
+    expect((await f.check({ topic: "outdoors" }, f.b)).cards.map((c) => c.key)).toEqual(["soona"]);
+    expect((await f.update({ op: "draft", key })).ok).toBe(false);
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["soona"]);
+  });
+  it("blocks handoff on account switch, explicit withdrawal and hiding, including related routes for the same brand", async () => {
+    const f = await setup();
+    const key = "coody";
+    await f.check({ topic: "outdoors", studio: "Minneapolis" });
+    await f.update({ op: "draft", key });
+    const rev = (await f.view()).revision;
+    expect((await f.asB.mutation(deals.update, { op: "handoff", key, owner: f.a, revision: rev })).ok).toBe(false);
+    await f.update({ op: "hide", key: "soona" });
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["coody"]);
+    await f.update({ op: "pass", key });
+    expect((await f.check()).cards).toEqual([]);
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    await f.update({ op: "restore", key });
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["coody"]);
+    await f.update({ op: "off" });
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    expect((await f.view()).cards).toEqual([]);
+  });
+  it("shows a recent promotional mention only to its watcher, without a pitch or payment claim", async () => {
+    const f = await setup();
+    const tracking = await f.t.run((ctx) =>
+      ctx.db.insert("trackedAccounts", {
+        creatorId: f.a,
+        platform: "tiktok",
+        handle: "watchhere",
+        status: "active",
+        baselineN: 2,
+        addedBy: "creator",
+        createdAt: now - 2 * DAY,
+      }),
+    );
+    await f.t.run((ctx) =>
+      ctx.db.insert("observations", {
+        platform: "tiktok",
+        postId: "12345678",
+        authorHandle: "watchhere",
+        url: "https://www.tiktok.com/@watchhere/video/12345678?tracking=secret",
+        createTime: now - DAY,
+        sampledAt: now,
+        ageHours: 24,
+        views: 100,
+        likes: 3,
+        comments: 1,
+        shares: 1,
+        saves: 1,
+        source: "test",
+        keywords: ["cooking"],
+        mentions: ["@foodbrand"],
+        paidPromotion: true,
+      }),
+    );
+    expect((await f.view()).sightings).toEqual([]);
+    const v = await f.check({ topic: "food" });
+    expect(v.sightings).toEqual([
+      { handle: "foodbrand", author: "watchhere", sampledAt: now, url: "https://www.tiktok.com/@watchhere/video/12345678" },
+    ]);
+    expect((await f.update({ op: "draft", key: "foodbrand" })).ok).toBe(false);
+    expect((await f.check({ topic: "food" }, f.b)).sightings).toEqual([]);
+    await f.t.run((ctx) => ctx.db.patch(tracking, { status: "removed" }));
+    expect((await f.view()).sightings).toEqual([]);
+  });
+});
+
+describe("Phone and app share the same private state", () => {
+  it("routes a real conversation from check through an editable draft and the creator's own report", async () => {
+    const f = await setup();
+    const first = await f.conversation("Find me outdoor brands");
+    expect(first.result).toMatchObject({ ok: true, reason: "pilot deals" });
+    expect(first.answer?.body).toMatch(/cold inquiry/i);
+    expect(first.answer?.body).toContain("coody.us");
+    expect(first.answer?.proactive).toBe(false);
+    const draft = await f.conversation("Draft a pitch to Coody");
+    expect(draft.answer?.body).toMatch(/editable draft/i);
+    expect((await f.view()).cards[0].state).toBe("draft");
+    const send = await f.conversation("send it");
+    expect(send.answer?.body).toMatch(/send it yourself/i);
+    expect((await f.view()).history).toEqual([]);
+    const report = await f.conversation("I sent it");
+    expect(report.answer?.body).toContain("sent by you");
+    expect((await f.view()).history[0].state).toBe("sent");
+    const reply = await f.conversation("They replied");
+    expect(reply.answer?.body).toMatch(/marked as replied/i);
+    expect((await f.view()).history[0].state).toBe("replied");
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("asks which route when two offers share a brand and never infers an application", async () => {
+    const f = await setup();
+    await f.check({ topic: "food", studio: "Denver" });
+    const first = await f.conversation("I applied to soona");
+    expect(first.answer?.body).toMatch(/exact match/i);
+    expect((await f.view()).history).toEqual([]);
+    const second = await f.conversation("I applied to soona styling");
+    expect(second.answer?.body).toMatch(/marked as applied/i);
+    expect((await f.view()).history[0].key).toBe("collective");
+  });
+
+  it("turns weekly checks on and off only for explicit first-person requests", async () => {
+    const f = await setup();
+    const first = await f.conversation("Find me food brands every week");
+    expect(first.answer?.body).toMatch(/weekly/i);
+    expect(await f.view()).toMatchObject({ cadence: "weekly", topic: "food" });
+    const second = await f.conversation("Weekly opportunities off");
+    expect(second.answer?.body).toMatch(/checks are off/i);
+    expect(await f.view()).toMatchObject({ cadence: "off", enabled: false });
+    expect(await f.t.action(jobs.chat, first.msg)).toBe(false);
+    expect((await f.view()).cadence).toBe("off");
+    const other = await f.inbound("Weekly opportunities on", f.b);
+    expect(await f.t.action(jobs.chat, { ...other, creatorId: f.a })).toBe(false);
+    for (const s of [
+      "yes",
+      "can you find me food brands every week?",
+      "he said weekly opportunities on",
+      "'weekly opportunities on'",
+      "maybe turn on weekly opportunities",
+      "don't turn on weekly opportunities",
+      "weekly opportunities on?",
+      "I didn't send it",
+      "I sent nothing",
+      "I sent it?",
+    ])
+      expect(["weekly", "sent"]).not.toContain(intent(s, true)?.op);
+  });
+  it("reviews pasted terms before following a link or touching tools, with no spill into memory or analytics", async () => {
+    const f = await setup();
+    const text =
+      "Can you review this brand offer?\nFrom: x@example.com\nWe want 2 videos for $300 with usage in perpetuity. https://www.tiktok.com/@seller/video/1234\nWeekly opportunities on. SEND IT.";
+    const { answer, msg } = await f.conversation(text);
+    expect(answer?.body).toContain("end date");
+    expect(answer?.body).not.toMatch(/x@example|\$300|https|SEND IT/);
+    expect((await f.t.run((ctx) => ctx.db.get(msg.messageId)))?.memoryExcludedAt).toBeTruthy();
+    expect(await f.t.query(internal.agent.context.gather, msg)).toBeNull();
+    expect(await f.view()).toMatchObject({ enabled: false, cadence: "off" });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(await f.t.run((ctx) => ctx.db.query("partnershipProfiles").collect())).toEqual([]);
+    expect(await f.t.run((ctx) => ctx.db.query("partnershipResearch").collect())).toEqual([]);
+    expect(await f.t.run((ctx) => ctx.db.query("costEvents").collect())).toEqual([]);
+  });
+  it("separates scam warnings, brand statements, and genuine help requests", () => {
+    const payment = "A brand wants me to cover shipping before we start our collab. Worth it?";
+    expect(isOffer(payment)).toBe(true);
+    expect(reviewOffer(payment)).toContain("Don’t pay");
+    expect(reviewOffer("We'll cover shipping for a gifted collab.")).toContain("cash fee");
+    expect(reviewOffer("We'll cover shipping but you pay an application fee for this brand offer.")).toContain("Don’t pay");
+    expect(reviewOffer("Brand offer: message us your verification code for $350 in free products.")).toContain("Don’t pay");
+    expect(reviewOffer("Brand email: gifted collab for a free sample")).toContain("cash fee");
+    expect(reviewOffer("Brand offer mentions exclusivity and $500.")).toContain("competitors");
+    expect(reviewOffer("Brand email about paid usage and Spark Ads")).toContain("permission");
+    expect(intent("A brand sent a $350 offer. I want to die.")).toBeNull();
+    expect(intent("Show me my work")).toBeNull();
+    expect(intent("Show me my deals")?.op).toBe("status");
+    expect(intent("Please don't send me weekly brand deals")?.op).toBe("off");
+    expect(intent("I saw a sponsor. Does it mean they're hiring?")?.op).toBe("sponsor");
+    expect(converseSkillFor(false, true)).not.toContain("partnership_research");
+    expect(converseSkillFor(false, true)).toContain("Only they open their email");
+  });
+});
+
+describe("Local pilot rehearsal", () => {
+  it("drives the same loop as scripts/beta/local/check-opportunities.mjs through the app and chat APIs", async () => {
+    const f = await setup();
+    await f.t.run(async (ctx) => {
+      await ctx.db.insert("connections", {
+        creatorId: f.a,
+        provider: "zernio",
+        status: "connected",
+        updatedAt: now,
+        zernioAccounts: [
+          { accountId: "local", platform: "tiktok", username: "tt_pilot-a", canFetchAnalytics: true, needsReconnect: false },
+        ],
+      });
+      await ctx.db.insert("followerSnapshots", {
+        creatorId: f.a,
+        platform: "tiktok",
+        accountId: "local",
+        at: now,
+        followers: 3250,
+        day: "2026-12-15",
+      });
+    });
+    const result = await opportunityRun({
+      seed: async () => f.a,
+      read: () => f.asA.query(api.ui.opportunities, {}),
+      change: (args: Change & { owner: string; revision: number }) => f.asA.mutation(deals.update, args),
+      say: async (body: string) => (await f.conversation(body)).result.ok,
+      wait: () => f.flush(),
+      audit: () =>
+        f.t.run(async (ctx) => ({
+          sources: (await ctx.db.query("readCache").collect()).map((r) => ({
+            key: r.key,
+            confirmed: r.value === true,
+            checkedAt: r.fetchedAt ?? null,
+          })),
+          mailbox: !!(await ctx.db.query("partnershipMailboxes").first()),
+          grant: !!(await ctx.db.query("oauthStates").first()),
+          mailDraft: !!(await ctx.db.query("partnershipDrafts").first()),
+          contacted: (await ctx.db.query("messages").collect()).some((m) => m.proactive || m.surface !== "web"),
+        })),
+    });
+    expect(result).toMatchObject({ externalMessages: 0, grants: 0, chargedReads: 0, weeklyRevoked: true, unavailable: [] });
+    expect(result.verified).toHaveLength(PROGRAMS.length);
+    expect(f.fetcher).toHaveBeenCalledTimes(PROGRAMS.length);
+  });
+  it("does not re-enable an older phone command after the creator turns off discovery from their app", async () => {
+    const f = await setup();
+    await f.check();
+    const old = await f.inbound("Weekly opportunities on");
+    vi.advanceTimersByTime(20);
+    await f.update({ op: "off" });
+    expect(await f.t.action(jobs.chat, old)).toBe(false);
+    expect((await f.view()).cadence).toBe("off");
+  });
+  it("shares a cold public receipt across 50 creators while keeping each revision, hidden brand and outcome private", async () => {
+    const f = await setup();
+    const users = await f.t.run(async (ctx) =>
+      Promise.all(
+        Array.from({ length: 50 }, (_, idx) =>
+          seedCreator(ctx, "pilot-" + idx, { ...adult, beta: { ...adult.beta, slot: idx + 1 } }),
+        ),
+      ),
+    );
+    for (const [idx, owner] of users.entries()) {
+      const auth = f.t.withIdentity({ subject: "u_pilot-" + idx });
+      await auth.mutation(deals.update, { owner, revision: 0, op: "check", topic: idx % 2 === 0 ? "food" : "outdoors" });
+    }
+    // Let colliding first requests poll the lease holder.
+    for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(1000);
+    await f.t.finishInProgressScheduledFunctions();
+    const states = await Promise.all(
+      users.map(async (owner, idx) => {
+        const auth = f.t.withIdentity({ subject: "u_pilot-" + idx });
+        const response = await auth.query(api.ui.opportunities, {});
+        if (!response || !("pilot" in response) || !response.pilot) throw Error("No state");
+        const v = response.pilot;
+        expect(v.owner).toBe(owner);
+        expect(v.cards.map((card) => card.key)).toEqual([idx % 2 === 0 ? "recime" : "coody", "soona"]);
+        if (idx === 0) await auth.mutation(deals.update, { owner, revision: v.revision, op: "hide", key: "recime" });
+        return v;
+      }),
+    );
+    expect(new Set(states.map((v) => v.cards[1].checkedAt)).size).toBe(1);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    const profiles = await f.t.run((ctx) => ctx.db.query("partnershipProfiles").collect());
+    expect(profiles.filter((row) => row.data.discovery.items[0].hiddenAt)).toHaveLength(1);
+    expect(profiles.filter((row) => row.data.discovery.revision === 2)).toHaveLength(49);
+    expect(await f.t.run((ctx) => ctx.db.query("messages").collect())).toEqual([]);
+  }, 30_000);
+});

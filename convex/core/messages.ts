@@ -281,6 +281,11 @@ async function writeOutbound(
   return messageId;
 }
 
+function legacyDealsMessage(m: {proactive?:boolean;kind?:string;dedupeKey?:string}): boolean {
+  return (!!m.proactive && (m.kind === "deal" || m.kind === "partnership"))
+    || /^(?:partner-review|partner-preflight|partner-send-result|gmail-connected):/.test(m.dedupeKey ?? "");
+}
+
 export const send = internalMutation({
   args: {
     creatorId: v.id("creators"),
@@ -330,6 +335,10 @@ export const send = internalMutation({
       )
       .first();
     if (existing) return { messageId: existing._id, sent: false };
+    // Pilot searches live in Deals. Only direct answers go through Messages.
+    if (legacyDealsMessage(args) && (await ctx.db.get(args.creatorId))?.beta) {
+      return { messageId: null, sent: false, held: "pilot opportunities are in the app" };
+    }
     if (args.answering && !args.proactive && (await replySuperseded(ctx, args.answering, args.ts ?? Date.now()))) {
       console.log(`[messages] held ${args.kind ?? "reply"} for ${args.creatorId}: they wrote again; the newer turn answers the burst`);
       return { messageId: null, sent: false, held: "superseded by their newer message" };
@@ -473,6 +482,7 @@ export const beforePart = internalMutation({
     const c = await ctx.db.get(m.creatorId);
     const now = Date.now();
     const reason = !c || c.plan.status === "deleting" ? "account unavailable"
+      : c.beta && legacyDealsMessage(m) ? "pilot opportunities are in the app"
       : (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ? "contact permission changed"
       : a.phone && (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage") ? "phone pairing changed"
       : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"

@@ -1,4 +1,4 @@
-/* The one-tap send page: phone first, the email and three ways to send it. */
+/* Human review before opening a composer. */
 .send {
   --ink: #29233f; --muted: #756e84; --line: #e4dfea; --wash: #f3eff9; --purple: #7661b4; --ground: #fcfbf8;
   max-width: 640px; margin: 0 auto; padding: 36px 16px 56px; color: var(--ink); background: var(--ground);
@@ -13,9 +13,9 @@
 .send-primary { background: var(--purple); color: #fff; }
 .send-secondary { background: #fff; color: var(--purple); border: 1px solid var(--line); }
 .send-card { background: #fff; border: 1px solid var(--line); border-radius: 20px; padding: 16px; display: grid; gap: 12px; }
-.send-row { display: grid; grid-template-columns: 64px 1fr auto; gap: 10px; align-items: center; font-size: 15px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.send-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 15px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .send-row span, .send-answer span { color: var(--muted); font-size: 13px; }
-.send-row b { font-weight: 600; overflow-wrap: anywhere; }
+.send-row strong { font-weight: 600; overflow-wrap: anywhere; }
 .send-row a { color: var(--purple); overflow-wrap: anywhere; }
 .send-body { margin: 0; white-space: pre-wrap; font: inherit; font-size: 15px; overflow-wrap: anywhere; }
 .send-answer { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
@@ -27,3 +27,16 @@
   :root:has(.send) body { background: #17142a; }
   .send-card, .send-secondary { background: #201c35; }
 }
+
+.send .send-card label { display: grid; gap: 4px; color: var(--muted); font-size: 14px; }
+.send .send-card strong { min-width: 0; }
+.send .send-card > label { min-width: 0; }
+.send-buttons > * { box-sizing: border-box; }
+.send input, .send textarea {
+  background: var(--ground); color: var(--ink); font: inherit; line-height: 1.5; font-size: 16px;
+  width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; resize: vertical;
+}
+.send :is(input, textarea, button):focus-visible { outline: 3px solid var(--purple); outline-offset: 3px; }
+.send button:disabled { opacity: 0.55; cursor: default; }
+@media (max-width: 350px) { .send-buttons { grid-template-columns: 1fr; } }
+@media (prefers-color-scheme: dark) { .send-secondary, .send-kicker, .send-copy { color: #d3c1ff; } }

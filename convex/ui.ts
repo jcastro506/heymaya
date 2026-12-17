@@ -18,6 +18,7 @@ import { isUnseen } from "./core/unseen";
 import { TIERS, entitlementsFor, offeredTiers, price, tierCopy } from "./billing/tiers";
 import { enabledPlatforms } from "./config/platforms";
 import { partnershipsOpen } from "./partnerships/store";
+import { pilotDeals } from "./partnerships/opportunityState";
 import { readKitV2 } from "./partnerships/kitData";
 import { kitUrl } from "./partnerships/kitPage";
 import { brandsPaying } from "./partnerships/signals";
@@ -395,7 +396,7 @@ export const application = query({
   args: { id: v.string() },
   handler: async (ctx, a) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || c.beta) return null;
     const id = ctx.db.normalizeId("partnershipOpportunities", a.id);
     const row = id ? ((await ctx.db.get(id)) as Doc<"partnershipOpportunities"> | null) : null;
     if (!row || row.creatorId !== c._id) return null;
@@ -421,7 +422,7 @@ export const markApplied = mutation({
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
     const row = (await ctx.db.get(a.id)) as Doc<"partnershipOpportunities"> | null;
-    if (!c || !row || row.creatorId !== c._id) return { ok: false };
+    if (!c || c.beta || !row || row.creatorId !== c._id) return { ok: false };
     await markAppliedFor(ctx, c._id, a.id);
     await recordAction(ctx, { creatorId: c._id, kind: "application.submitted", objectId: a.id, summary: `submitted their application to ${(row.data as { brand?: string }).brand ?? row.brandDomain}` });
     return { ok: true };
@@ -492,6 +493,11 @@ export const opportunities = query({
     const c = await me(ctx);
     if (!c) return null;
     const unlocked = partnershipsOpen(c);
+    if (c.beta) return {
+      unlocked, tier: entitlementsFor(c.plan).tier, unlockTier: "partner" as const, unlockPriceUsd: 0,
+      teaser: { paidPostsInLane: 0, accountsPaid: 0, days: 30 },
+      brandsInLane: [], opportunities: [], pilot: await pilotDeals(ctx, c),
+    };
     const since = Date.now() - 30 * 86_400_000;
     const tracked = ((await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[]).filter((t) => t.status === "active");
     const paidPosts = new Set<string>();

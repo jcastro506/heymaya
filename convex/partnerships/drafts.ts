@@ -4,8 +4,8 @@ import { internalQuery, query } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { active, event, ownedOpportunity, profile, assertPersonalEvidence, partnershipAllowance } from "./store";
-import { CLOSED, Draft, MAX_FOLLOW_UPS, email, line } from "./contracts";
+import { active, partnershipsOpen, event, ownedOpportunity, profile, assertPersonalEvidence, partnershipAllowance } from "./store";
+import { CLOSED, Draft, MAX_FOLLOW_UPS, email, line, url } from "./contracts";
 import { APPLICATION_CHECK_IN_DAYS, Opportunity as OpportunitySchema } from "./contracts";
 import { checkPlainLanguage } from "../core/plainLanguage";
 import { emailSendEnabled } from "./providerConfig";
@@ -18,8 +18,9 @@ export const prepare = internalMutation({
   args: { creatorId: v.id("creators"), sourceMessageId: v.id("messages"), input: v.any() },
   handler: async (ctx, a): Promise<unknown> => {
     const c = await active(ctx, a.creatorId);
+    if (c.beta) throw new Error("Use the private draft for this opportunity in Deals");
     const source = await ctx.db.get(a.sourceMessageId) as Doc<"messages"> | null;
-    if (!source || source.creatorId !== a.creatorId || source.direction !== "in") throw new Error("User message required");
+    if (!source || source.creatorId !== a.creatorId || source.direction !== "in" || source.memoryExcludedAt || source.withdrawnAt) throw new Error("User message required");
     if ((await profile(ctx, a.creatorId)).data.paused) throw new Error("Partnerships are paused");
     const input = z.object({ opportunityId: z.string(), subject: line, body: z.string().trim().min(1).max(12000), answers: z.array(z.object({ label: line, answer: z.string().trim().min(1).max(3000) })).max(50).optional() }).strict().parse(a.input);
     const { row, data: o } = await ownedOpportunity(ctx, a.creatorId, input.opportunityId as Id<"partnershipOpportunities">);
@@ -133,7 +134,7 @@ export function handleOf(url: string): string {
 }
 
 /**
- * Pure: her text for a pitch they send themselves (2026-10-12). Email: one link that opens it in Gmail, filled in.
+ * Pure: her text for a pitch they send themselves (2026-10-12). Email: one link to review, edit and choose a mail app.
  * DM: the handle and the message right in the texts, the message alone in its bubble so it copies clean.
  * Application: a link to the answers to paste into their form.
  */
@@ -141,7 +142,7 @@ export function handleOf(url: string): string {
 const FOLLOWING = new Set(["contacted", "replied", "negotiating", "agreed"]);
 
 export function sendPageText(route: "email" | "dm" | "application" | "unknown", brand: string, recipient: string, page: string, body = "", kind: "pitch" | "follow-up" | "reply" = "pitch"): string {
-  if (route === "email") return `here’s your ${kind} to ${brand}, ready to go. tap and it opens in your Gmail with everything filled in, to ${recipient}, your media kit linked. have a read:\n${page}\n---\nlet me know what you think. if you send it, tell me, and tell me when they reply.`;
+  if (route === "email") return `here’s your ${kind} to ${brand} (${recipient}). edit it here, then choose to open it in Gmail or your mail app.\n${page}\n---\nlet me know what you think. if you send it, tell me, and tell me when they reply.`;
   if (route === "application") return `your ${brand} application answers are ready. open them here and paste each one into their form:\n${page}\n---\ntell me once you’ve submitted it so i can keep track.`;
   return `this one’s better as a DM. send it to ${handleOf(recipient)}:\n${recipient}\n---\n${body}\n---\nhold that message to copy it, paste it in their DMs, and tell me once it’s sent.`;
 }
@@ -155,6 +156,7 @@ export const approve = internalMutation({ args: { creatorId: v.id("creators"), s
   const match = /^SEND ([a-f0-9]{24})( NOW)?$/i.exec(said) ?? (plain ? ["", "", plain[1] ? " NOW" : undefined] as unknown as RegExpExecArray : null);
   if (!match) return { handled: false };
   const creator = await active(ctx, a.creatorId);
+  if (creator.beta) return match[1] ? {handled:true,text:"you send your own email. nothing went out."} : {handled:false};
   if ((await profile(ctx, a.creatorId)).data.paused) return { handled: true, text: "partnerships are paused. nothing was sent." };
   const rows = await ctx.db.query("partnershipDrafts").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).order("desc").take(100);
   const row = match[1] ? rows.find(d => Draft.parse(d.data).approvalCode === match[1].toLowerCase()) : rows.find(d => { const x = Draft.parse(d.data); return x.channel === "email" && x.status === "draft" && x.approvalExpiresAt > Date.now(); });
@@ -180,7 +182,7 @@ export const approve = internalMutation({ args: { creatorId: v.id("creators"), s
 } });
 
 export const get = internalQuery({ args: { creatorId: v.id("creators"), draftId: v.id("partnershipDrafts") }, handler: async (ctx, a) => {
-  await active(ctx, a.creatorId);
+  if ((await active(ctx,a.creatorId)).beta) throw new Error("Use Deals in the app");
   const row = await ctx.db.get(a.draftId) as Doc<"partnershipDrafts"> | null;
   if (!row || row.creatorId !== a.creatorId) throw new Error("Draft unavailable");
   return { row, opportunity: (await ownedOpportunity(ctx, a.creatorId, row.opportunityId)).row };
@@ -195,9 +197,18 @@ export const publicDraft = query({
     const row = await ctx.db.query("partnershipDrafts").withIndex("by_share_code", (q) => q.eq("shareCode", a.code)).unique();
     if (!row) return null;
     const d = Draft.safeParse(row.data);
-    if (!d.success || !["draft", "sent", "approved"].includes(d.data.status) || Date.now() - d.data.createdAt > 14 * 86_400_000) return null;
+    const now=Date.now();
+    if (!d.success || d.data.status!=="draft" || d.data.createdAt>now || now-d.data.createdAt>=14*86_400_000) return null;
+    const c=await ctx.db.get(row.creatorId);
+    if (!c || c.beta || !partnershipsOpen(c) || (await profile(ctx,c._id)).data.paused) return null;
     const opp = (await ctx.db.get(row.opportunityId)) as Doc<"partnershipOpportunities"> | null;
     const o = opp ? OpportunitySchema.safeParse(opp.data) : null;
-    return { brand: o?.success ? o.data.brand : "", channel: d.data.channel, to: d.data.recipient, subject: d.data.subject, body: d.data.body, answers: d.data.answers ?? [] };
+    if (!opp || opp.creatorId!==row.creatorId || !o?.success || CLOSED.has(o.data.status) ||
+        (o.data.deadline!==undefined && o.data.deadline<=now)) return null;
+    if (d.data.channel !== o.data.route) return null;
+    if (d.data.channel==="email") {
+      if (!email.safeParse(d.data.recipient).success || d.data.recipient!==o.data.contactEmail) return null;
+    } else if (!url.safeParse(d.data.recipient).success || d.data.recipient!==o.data.routeUrl) return null;
+    return { brand: o.data.brand, channel: d.data.channel, to: d.data.recipient, subject: d.data.subject, body: d.data.body, answers: d.data.answers ?? [] };
   },
 });

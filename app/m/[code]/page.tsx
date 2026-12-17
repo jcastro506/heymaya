@@ -1,9 +1,5 @@
-/**
- * One tap to send a pitch (2026-10-12). Maya texts this link; opening it puts the email she drafted straight into
- * Gmail's compose (to, subject, the message with the kit link), so the creator reads it and hits send from their
- * own account. Application answers (several to paste into a form) are shown here to copy. Only the draft's own
- * text, by an unguessable code, for 14 days. Not indexed.
- */
+/** A time-limited draft for review. A page preview must never launch an
+ * email app or imply that anything was sent. Pilot drafts stay in the app. */
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { readPublicDraft } from "@/lib/publicDraft";
@@ -11,7 +7,7 @@ import { OpenInGmail } from "./SendButtons";
 import "./send.css";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Your pitch, ready to send", robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: "Review your pitch", referrer: "no-referrer", robots: { index: false, follow: false } };
 
 export default async function SendPage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = await params;
@@ -21,9 +17,9 @@ export default async function SendPage({ params }: { params: Promise<{ code: str
     return (
       <main className="send">
         <p className="send-kicker">From Maya</p>
-        <h1>Opening your pitch to {d.brand} in Gmail…</h1>
-        <p className="send-help">Give it a read and hit send.</p>
-        <OpenInGmail to={d.to} subject={d.subject} body={d.body} code={code} />
+        <h1>Your pitch to {d.brand}</h1>
+        <p className="send-help">Make it yours before sending. Tell Maya in Messages if it goes out.</p>
+        <OpenInGmail key={code} to={d.to} subject={d.subject} body={d.body} code={code} />
       </main>
     );
   }

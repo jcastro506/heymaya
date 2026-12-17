@@ -15,7 +15,16 @@ struct OpportunitiesView: View {
       case .value(nil):
         NoAccountNote()
       case .value(let o?):
-        if o.unlocked { PipelineView(items: o.opportunities) } else { LockedDealsView(o: o) }
+        if let pilot = o.pilot {
+          PilotDealsView(deals: pilot).id(pilot.owner)
+          MediaKitCard().id(pilot.owner + "-kit")
+        } else if o.unlockPriceUsd == 0 {
+          EmptyNote(text: "Deals is unavailable on this account right now.")
+        } else if o.unlocked {
+          PipelineView(items: o.opportunities)
+        } else {
+          LockedDealsView(o: o)
+        }
       }
     }
     .task { await data.run() }

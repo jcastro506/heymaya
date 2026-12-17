@@ -320,6 +320,7 @@ struct Opportunities: Decodable, Equatable {
   /// B6 signal 1: real brands seen paying creators in their lane (absent in older captures).
   var brandsInLane: [LaneBrand]? = nil
   let opportunities: [Opportunity]
+  var pilot: PilotDeals? = nil
 
   struct LaneBrand: Decodable, Equatable { let handle: String; let platform: String; let posts: Double; let creators: [String] }
 

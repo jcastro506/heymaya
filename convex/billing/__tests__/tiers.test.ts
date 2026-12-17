@@ -112,7 +112,7 @@ describe("the tiers", () => {
     const src = readFileSync(new URL("../../agent/investigate.ts", import.meta.url), "utf8");
     expect(src).toMatch(/input\.partnerships && input\.sourceMessageId \? TOOLS : TOOLS\.filter/);
     const conv = readFileSync(new URL("../../agent/converse.ts", import.meta.url), "utf8");
-    expect(conv).toMatch(/const partnerships = partnershipsOpen\(creator\)/);
+    expect(conv).toMatch(/const partnerships = !creator\.beta && partnershipsOpen\(creator\)/);
     expect(conv).toMatch(/partnershipTurn = partnerships &&/);
     expect(conv).not.toMatch(/^\$\{PARTNERSHIP_SKILL\}$/m);
   });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Discovery } from "./programs";
 
 export function publicUrl(value: string): string {
   const u = new URL(value);
@@ -11,6 +12,7 @@ export const url = z.string().max(2000).transform(publicUrl);
 export const line = z.string().trim().min(1).max(300).refine(s => !/[\r\n\x00-\x1f]/.test(s), "Invalid header");
 export const email = z.email().max(254).refine(s => !/[\r\n]/.test(s)).transform(s => s.toLowerCase());
 export const Profile = z.object({
+  discovery: Discovery.optional(),
   paused: z.boolean().default(false), goal: z.string().max(1500).default(""),
   categories: z.array(z.string().max(100)).max(20).default([]), excludedBrands: z.array(z.string().max(200)).max(100).default([]),
   dealTypes: z.array(z.enum(["sponsorship", "ugc", "affiliate", "gifting", "ambassador", "event"])).max(6).default([]),
@@ -76,6 +78,8 @@ export const Opportunity = z.object({
   contactRole: z.string().max(300).optional(), evidence: z.array(Evidence).min(1).max(10),
   status: z.enum(["discovered", "shortlisted", "contacted", "replied", "negotiating", "agreed", "completed", "declined", "closed", "suppressed"]).default("discovered"),
   followUpAt: z.number().finite().optional(), lastInboundAt: z.number().finite().optional(), lastOutboundAt: z.number().finite().optional(),
+  // Composer opens, creator reports and provider acceptance are separate facts.
+  reportedSentAt: z.number().finite().optional(),
   followUpBasis: z.enum(["user_requested", "no_reply"]).optional(),
   /** B6 (§8.3): follow-ups sent on this thread; code refuses a third. */
   followUpCount: z.number().int().min(0).default(0),

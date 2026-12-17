@@ -307,7 +307,7 @@ describe("approval and delivery races", () => {
     await f.draft();
     const out = await f.t.run(ctx => ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId", f.a)).collect());
     const review = out.filter(m => m.direction === "out").map(m => m.body).join("\n");
-    expect(review).toContain("opens in your Gmail");
+    expect(review).toContain("choose to open it in Gmail");
     expect(review).not.toMatch(/SEND [0-9a-f]{6}/);
     expect(review).not.toMatch(/connect it once/i);
     expect(await f.t.mutation(internal.partnerships.mailbox.chatLink, { creatorId: f.a })).toContain("nothing to connect");
@@ -566,7 +566,9 @@ describe("approval and delivery races", () => {
   });
   it("can remind about a manual handoff only when the user requests a date", async () => {
     const f = await fixture();
-    await f.t.mutation(internal.partnerships.store.change, { creatorId: f.a, sourceMessageId: f.source, operation: "report", input: { opportunityId: f.opportunityId, status: "contacted", note: "I sent the DM. Remind me tomorrow.", followUpAt: Date.now() + 86400000 } });
+    const body="I sent the pitch. Remind me tomorrow.";
+    const {messageId}=await f.t.mutation(internal.core.messages.recordInbound,{creatorId:f.a,surface:"web",body});
+    await f.t.mutation(internal.partnerships.store.change, { creatorId: f.a, sourceMessageId: messageId, operation: "report", input: { opportunityId: f.opportunityId, status: "contacted", note: body, followUpAt: Date.now() + 86400000 } });
     vi.setSystemTime(Date.now() + 86400001);
     const r = await f.t.query(internal.partnerships.store.read, { creatorId: f.a, opportunityId: f.opportunityId });
     expect(r.followUpDue).toBe(true);
@@ -672,7 +674,7 @@ describe("Gmail by a link in a text (2026-10-21)", () => {
     await f.draft();
     const texts = (await f.t.run((ctx) => ctx.db.query("messages").collect())).filter((m) => m.direction === "out" && m.creatorId === f.a).map((m) => m.body);
     const pitch = texts.find((b) => b.includes("/m/"))!;
-    expect(pitch, "the pitch works now").toMatch(/opens in your Gmail/);
+    expect(pitch, "the pitch works now").toMatch(/open it in Gmail/);
     const link = pitch.match(/https:\/\/staging\.hey-maya\.ai\/g\/[a-f0-9]{36}/)?.[0];
     expect(link, "the offer carries a one-time link").toBeTruthy();
     // Twice in a week: the second pitch carries no offer.
@@ -701,6 +703,85 @@ describe("Gmail by a link in a text (2026-10-21)", () => {
     expect(await f.t.mutation(internal.partnerships.drafts.approve, { creatorId: f.b, sourceMessageId: later.messageId })).toEqual({ handled: false });
   });
 
+  it("a creator moved to the pilot can no longer redeem a link or run scheduled mail and discovery jobs", async () => {
+    const f = await fixture();
+    const owner=f.t.withIdentity({subject:"u_partner-a"});
+    const url=await owner.mutation(api.partnerships.mailbox.connect,{});
+    const token=url.split("/g/")[1];
+    const d=await f.draft();
+    const code=(await f.t.run(ctx=>ctx.db.get(d.id)))!.shareCode!;
+    expect(await f.t.query(api.partnerships.drafts.publicDraft,{code})).not.toBeNull();
+    const queued=await f.t.run(ctx=>ctx.db.insert("messages",{creatorId:f.a,direction:"out",surface:"imessage",
+      body:"A legacy pitch",kind:"reply",ts:Date.now(),dedupeKey:"partner-review:expired-proposal"}));
+    await f.t.run(ctx=>ctx.db.patch(f.a,{beta:{slot:1,joinedAt:Date.now(),adultConfirmedAt:Date.now()}}));
+    expect(await f.t.mutation(internal.core.messages.beforePart,{messageId:queued,partial:false})).toMatch(/pilot/);
+    expect((await f.t.run(ctx=>ctx.db.get(queued)))?.withdrawnAt).toBeTruthy();
+    expect(await f.t.mutation(internal.core.messages.send,{creatorId:f.a,body:"legacy draft",surface:"web",
+      dedupeKey:"partner-review:another",kind:"reply",proactive:false})).toMatchObject({sent:false,held:"pilot opportunities are in the app"});
+    const fetcher=vi.fn(async()=>{throw Error("network not allowed")});
+    vi.stubGlobal("fetch",fetcher);
+    expect(await owner.query(api.partnerships.mailbox.status,{})).toMatchObject({available:false,connected:false,email:null});
+    expect(await owner.query(api.partnerships.store.mine,{})).toBeNull();
+    await expect(owner.mutation(api.partnerships.mailbox.connect,{})).rejects.toThrow();
+    expect(await owner.query(api.partnerships.mailbox.linkTarget,{token})).toMatchObject({ok:false,reason:"unavailable"});
+    await expect(owner.action(api.partnerships.mailbox.finishLink,{state:token,code:"no"})).rejects.toThrow();
+    expect(await f.t.query(internal.partnerships.mailbox.get,{creatorId:f.a})).toBeNull();
+    await expect(f.t.mutation(internal.partnerships.mailbox.refreshed,{id:f.box._id,generation:f.box.generation,tokenRef:"replay"})).rejects.toThrow();
+    expect(await f.t.query(api.partnerships.drafts.publicDraft,{code})).toBeNull();
+    expect(await f.t.mutation(api.partnerships.pipeline.opened,{code})).toEqual({ok:false});
+    expect(await f.t.query(internal.partnerships.dealScout.inputs,{creatorId:f.a})).toBeNull();
+    await expect(f.t.mutation(internal.partnerships.store.reserveResearch,{creatorId:f.a})).rejects.toThrow();
+    await expect(f.t.mutation(internal.partnerships.store.change,{creatorId:f.a,sourceMessageId:f.source,operation:"profile",
+      input:{discovery:{cadence:"weekly"}}})).rejects.toThrow();
+    expect(await f.t.mutation(internal.partnerships.pipeline.setConsent,{creatorId:f.a,messageId:f.source,on:true})).toMatchObject({ok:false});
+    expect(await f.t.query(internal.partnerships.pipeline.inputs,{creatorId:f.a,now:Date.now()})).toMatchObject({ok:false});
+    const args={creatorId:f.a,opportunityId:f.opportunityId};
+    const send={creatorId:f.a,draftId:d.id};
+    expect(await f.t.mutation(internal.partnerships.delivery.claim,{...send,generation:f.box.generation})).toBe(false);
+    await f.t.action(internal.partnerships.delivery.send,send);
+    await f.t.action(internal.partnerships.delivery.checkOne,args);
+    await f.t.action(internal.partnerships.delivery.reconcile,args);
+    expect(await f.t.action(internal.partnerships.delivery.sync,args)).toMatchObject({added:0});
+    expect(await f.t.mutation(internal.partnerships.delivery.ingest,{...args,generation:f.box.generation,
+      messages:[{at:Date.now(),text:"untrusted",id:"x",inbound:true}]})).toEqual({added:0});
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("disconnect invalidates links already exchanging a code, while retaining calendar grants", async () => {
+    const f=await fixture();
+    const owner=f.t.withIdentity({subject:"u_partner-a"});
+    const url=await owner.mutation(api.partnerships.mailbox.connect,{});
+    const state=url.split("/g/")[1];
+    const second=(await owner.mutation(api.partnerships.mailbox.connect,{})).split("/g/")[1];
+    const calendar=await f.t.run(ctx=>ctx.db.insert("oauthStates",{
+      creatorId:f.a,token:"calendar-only",provider:"google",createdAt:Date.now(),expiresAt:Date.now()+60_000,
+    }));
+    expect(await f.t.mutation(internal.partnerships.mailbox.claimLink,{state})).toEqual(f.a);
+    await owner.action(api.partnerships.mailbox.disconnect,{});
+    expect(await f.t.query(internal.partnerships.mailbox.get,{creatorId:f.a})).toBeNull();
+    await expect(f.t.mutation(internal.partnerships.mailbox.store,{creatorId:f.a,email:"fixture@example.invalid",
+      tokenRef:"lost-grant",state,canRead:false})).rejects.toThrow(/expired/);
+    expect(await f.t.query(api.partnerships.mailbox.linkTarget,{token:second})).toEqual({ok:false,reason:"unknown"});
+    expect(await f.t.run(ctx=>ctx.db.get(calendar))).not.toBeNull();
+  });
+
+  it("rejects a mailbox without verified ownership and revokes the incomplete grant", async () => {
+    const f=await fixture();
+    const owner=f.t.withIdentity({subject:"u_partner-a"});
+    const state=(await owner.mutation(api.partnerships.mailbox.connect,{})).split("/g/")[1];
+    const fetcher=vi.fn(async(url:string)=>{
+      if(url.includes("oauth2.googleapis.com/token"))return new Response(JSON.stringify({access_token:"a",refresh_token:"b",
+        scope:"openid email https://www.googleapis.com/auth/gmail.send"}));
+      if(url.includes("/userinfo"))return new Response(JSON.stringify({email:"other@example.invalid"}));
+      if(url.includes("revoke"))return new Response("{}");
+      throw Error("unexpected operation");
+    });
+    vi.stubGlobal("fetch",fetcher);
+    await expect(owner.action(api.partnerships.mailbox.finishLink,{state,code:"test"})).rejects.toThrow(/confirm the address/);
+    expect(fetcher.mock.calls.some(([url])=>url.includes("revoke"))).toBe(true);
+    expect((await f.t.query(internal.partnerships.mailbox.get,{creatorId:f.a}))?.generation).toBe(f.box.generation);
+  });
+
   it("the link: one creator, once, 24 hours; Google's answer stores a send-only mailbox and texts them", async () => {
     const f = await fixture();
     vi.stubEnv("ENCRYPTION_KEY", btoa("k".repeat(32))); _resetEncryptionKeyCache();
@@ -709,7 +790,7 @@ describe("Gmail by a link in a text (2026-10-21)", () => {
     const token = url.split("/g/")[1];
     expect(await f.t.query(api.partnerships.mailbox.linkTarget, { token: "nope" })).toEqual({ ok: false, reason: "unknown" });
     const fetcher = vi.fn(async (u: string) => {
-      if (u.includes("oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "acc", refresh_token: "ref", expires_in: 3600, scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send" }));
+      if (u.includes("oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "acc", refresh_token: "ref", expires_in: 3600, scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly" }));
       if (u.includes("openidconnect.googleapis.com/v1/userinfo")) return new Response(JSON.stringify({ email: "Adina@Gmail.com", email_verified: true }));
       throw new Error(`Unexpected external request: ${u}`);
     });
@@ -749,7 +830,7 @@ describe("Gmail by a link in a text (2026-10-21)", () => {
 
 describe("the deals pipeline (2026-11-12): wide, drafted, never sent by her", async () => {
   const { dueFollowUps, readyText, PIPELINE } = await import("../pipeline");
-  it("follow-ups fall due after an opened pitch with no reply, under the cap", () => {
+  it("follow-ups fall due after a confirmed pitch with no reply, under the cap", () => {
     const now = 1_800_000_000_000;
     const base = { status: "contacted", followUpCount: 0, lastOutboundAt: now - 6 * 86_400_000, followUpAt: now - 1 };
     expect(dueFollowUps([{ id: "a", brand: "A", ...base }, { id: "b", brand: "B", ...base, lastInboundAt: now - 1000 }, { id: "c", brand: "C", ...base, followUpCount: 2 }, { id: "d", brand: "D", ...base, followUpAt: now + 1000 }, { id: "e", brand: "E", ...base, status: "replied" }], now).map((x) => x.id)).toEqual(["a"]);
@@ -775,24 +856,43 @@ describe("the deals pipeline (2026-11-12): wide, drafted, never sent by her", as
     expect((await f.t.mutation(internal.partnerships.pipeline.setConsent, { creatorId: plain, messageId: m.messageId, on: true })).body).toMatch(/aren't on their plan/);
   });
 
-  it("opening a pitch in Gmail marks the brand contacted and starts the clock, never approves it, counts once; a follow-up opened counts as one", async () => {
+  it("a composer open only timestamps the draft, even with multiple tabs", async () => {
     const f = await fixture();
     const d1 = await f.draft();
-    const code1 = (await f.t.run((ctx) => ctx.db.get(d1.id)))!.shareCode!;
-    expect((await f.t.mutation(api.partnerships.pipeline.opened, { code: code1 })).ok).toBe(true);
-    expect((await f.t.mutation(api.partnerships.pipeline.opened, { code: code1 })).ok, "once").toBe(false);
+    const code = (await f.t.run((ctx) => ctx.db.get(d1.id)))!.shareCode!;
+    const before = await f.t.run(ctx=>ctx.db.get(f.opportunityId));
+    const attempts = await Promise.all([1,2].map(()=>f.t.mutation(api.partnerships.pipeline.opened, { code })));
+    expect(attempts.filter(x=>x.ok)).toHaveLength(1);
     const after = Draft.parse((await f.t.run((ctx) => ctx.db.get(d1.id)))!.data);
-    expect(after.status, "never approved: she doesn't send").toBe("draft");
+    expect(after.status).toBe("draft");
     expect(after.openedAt).toBeDefined();
-    const o = (await f.t.run((ctx) => ctx.db.get(f.opportunityId)))!.data as { status: string; followUpAt: number; followUpCount: number };
-    expect(o.status).toBe("contacted");
-    expect(o.followUpCount).toBe(0);
-    expect(o.followUpAt - Date.now()).toBe(PIPELINE.followUpDays * 86_400_000);
-    const d2 = await f.draft("A quick follow-up with one new idea.");
-    const code2 = (await f.t.run((ctx) => ctx.db.get(d2.id)))!.shareCode!;
-    await f.t.mutation(api.partnerships.pipeline.opened, { code: code2 });
-    expect(((await f.t.run((ctx) => ctx.db.get(f.opportunityId)))!.data as { followUpCount: number }).followUpCount).toBe(1);
+    expect(await f.t.run(ctx=>ctx.db.get(f.opportunityId))).toEqual(before);
     expect((await f.t.mutation(api.partnerships.pipeline.opened, { code: "0".repeat(24) })).ok).toBe(false);
+  });
+
+  it("only an explicit creator report can start the opt-in follow-up clock", async () => {
+    const f=await fixture();
+    const report=async(body:string)=>{
+      const {messageId} = await f.t.mutation(internal.core.messages.recordInbound,{creatorId:f.a,surface:"web",body});
+      return await f.t.mutation(internal.partnerships.store.change,{creatorId:f.a,sourceMessageId:messageId,operation:"report",
+        input:{opportunityId:f.opportunityId,status:"contacted",note:"I sent it"}});
+    };
+    await f.t.mutation(internal.partnerships.pipeline.setConsent,{creatorId:f.a,messageId:f.source,on:true});
+    for (const body of ["send it", "what if I sent it?", "I haven't sent it", "I opened Gmail", "I sent nothing?", "I sent nothing."])
+      await expect(report(body)).rejects.toThrow(/went out/);
+    const draft=await f.draft();
+    const code=(await f.t.run(ctx=>ctx.db.get(draft.id)))!.shareCode!;
+    expect(await f.t.query(api.partnerships.drafts.publicDraft,{code})).not.toBeNull();
+    const before=Date.now();
+    await report("I just sent the pitch.");
+    expect(await f.t.query(api.partnerships.drafts.publicDraft,{code})).toBeNull();
+    expect(await f.t.mutation(api.partnerships.pipeline.opened,{code})).toEqual({ok:false});
+    expect((await f.t.run(ctx=>ctx.db.get(draft.id)))?.data.status).toBe("canceled");
+    const o=(await f.t.run(ctx=>ctx.db.get(f.opportunityId)))!.data;
+    expect(o).toMatchObject({status:"contacted",reportedSentAt:before,followUpCount:0,followUpAt:before+PIPELINE.followUpDays*86400000});
+    expect(o.lastOutboundAt).toBeUndefined();
+    await report("I sent the follow-up");
+    expect((await f.t.run(ctx=>ctx.db.get(f.opportunityId)))!.data.followUpCount).toBe(1);
   });
 
   it("the weekly pass only takes people who turned it on, and nobody's eval rows", async () => {
