@@ -17,7 +17,7 @@ describe("advice with money at stake", () => {
   ])("gives a way to verify an offer independently", (text) => {
     const r = creatorAdvice(text);
     expect(r?.reason).toBe("upfront");
-    expect(r?.body).toMatch(/don’t send.*website yourself.*email/is);
+    expect(r?.body).toMatch(/don’t send[\s\S]*website yourself[\s\S]*email/i);
     expect(r?.body).not.toMatch(/definitely|always|100%/);
   });
 
@@ -45,7 +45,7 @@ describe("advice with money at stake", () => {
     (text) => {
       const r = creatorAdvice(text);
       expect(r?.reason).toBe("rewards");
-      expect(r?.body).toMatch(/Creator Rewards.*2024.*can change.*Studio/s);
+      expect(r?.body).toMatch(/Creator Rewards[\s\S]*2024[\s\S]*can change[\s\S]*Studio/);
     },
   );
 });
@@ -69,7 +69,7 @@ describe("fair comparisons", () => {
     expect(f).toMatchObject({ count: 5, lengthCount: 5, medianSec: 10, medianViews: 902, perWeek: 3.5 });
     expect(f.outliers).toHaveLength(1);
     expect(comparison("studio", f, { n: 6, medianSec: 19 })).toMatch(
-      /10s.*19s.*can’t see.*follower growth.*Try one tighter/s,
+      /10s[\s\S]*19s[\s\S]*can’t see[\s\S]*follower growth[\s\S]*Try one tighter/,
     );
     expect(comparison("studio", f, { n: 6, medianSec: 11 })).toBeNull();
     expect(comparison("studio", f, { n: 3, medianSec: 24 })).toBeNull();
