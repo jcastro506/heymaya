@@ -10,12 +10,12 @@
 import { internalAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { v } from "convex/values";
-import { KINDS, pathFor, type ReadKind } from "./kinds";
+import { KINDS, type ReadKind } from "./kinds";
 import { fixtureKey, maxAge, partition, ttlFor } from "./policy";
 import { regionFor } from "../lib/discovery";
 import { safeIssue, usablePage } from "./cache";
 import { CREDITS_BY_PATH } from "../integrations/scrapeCreators/platforms/cross";
-import { getDefaultClient, ScrapeCreatorsClient, ScrapeCreatorsRateLimitError } from "../integrations/scrapeCreators/client";
+import { getDefaultClient, ScrapeCreatorsClient, ScrapeCreatorsRateLimitError, type RequestOptions } from "../integrations/scrapeCreators/client";
 import { FixtureScrapeCreatorsClient, fixtureStoreFrom } from "../integrations/scrapeCreators/fixtureClient";
 import specFixtures from "../integrations/scrapeCreators/fixtures.spec.json";
 import recordedFixtures from "../integrations/scrapeCreators/fixtures.recorded.json";
@@ -113,8 +113,7 @@ export function slimForCache(value: unknown): unknown {
   if (Array.isArray(value)) out = value.map(slimPost);
   else if (value && typeof value === "object") {
     const v = value as { posts?: unknown; raw?: unknown };
-    // Drop the top-level raw entirely: only `creditsCharged` reads it, and that happens
-    // before we ever get here.
+    // Charge details were read from the original vendor envelope. Never cache it.
     if (Array.isArray(v.posts)) out = { ...v, posts: v.posts.map(slimPost), raw: undefined };
     else if (v.raw !== undefined) out = { ...v, raw: undefined };
   }
@@ -215,14 +214,25 @@ export const read = internalAction({
         // Inside the try: a missing key used to throw before it, leaving the claim in flight so
         // every reader of this key waited out the 24 s wait loop and then failed without a name.
         const { client, fixture } = fault ? { client: faultClient(fault), fixture: undefined } : clientForEnv();
-        const value = await (specEntry.call as unknown as (p: Record<string, unknown>, deps: { client: ScrapeCreatorsClient }) => Promise<unknown>)(
-          normalized,
-          { client },
-        );
-        const path = pathFor(k, normalized);
-        const reported = creditsCharged(value);
-        const credits = fixture ? 0 : (reported ?? CREDITS_BY_PATH[path] ?? missingCost(path));
-        charge={credits,costUsd:credits*USD_PER_CREDIT,costSource:reported!==null?"vendor_reported":"endpoint_table",creatorId};
+        // The endpoint wrappers flatten envelopes, e.g. aweme_detail. Capture the
+        // receipt before that happens and before parsing can throw. Scope it to
+        // this claim, never the shared HTTP client. No response data goes in the ledger.
+        const metered = {
+          async request<T>(endpoint: string, options?: RequestOptions): Promise<T> {
+            const raw = await client.request<T>(endpoint, options);
+            const reported = fixture ? null : creditsCharged(raw);
+            const credits = fixture ? 0 : (reported ?? CREDITS_BY_PATH[endpoint] ?? missingCost(endpoint));
+            const total = (charge?.credits ?? 0) + credits;
+            charge = {
+              credits: total, costUsd: total * USD_PER_CREDIT, creatorId,
+              costSource: reported !== null && charge?.costSource !== "endpoint_table" ? "vendor_reported" : "endpoint_table",
+            };
+            return raw;
+          },
+        };
+        const value = await (specEntry.call as (p: Record<string, unknown>, deps: {client: typeof metered}) => Promise<unknown>)(normalized, { client: metered });
+        // A wrapper that returned without any upstream request incurred no charge.
+        const { credits, costSource } = charge ?? {credits: 0, costSource: "endpoint_table" as const};
         const payload=slimForCache(value);
         if(!usablePage(k,payload)) throw Error("unreadable vendor page");
         // store counts the charge even for a fenced write.
@@ -236,7 +246,7 @@ export const read = internalAction({
           ttlMs:ttlFor(k,payload,fetchedAt),
           credits,
           costUsd: credits * USD_PER_CREDIT,
-          costSource: reported !== null ? "vendor_reported" : "endpoint_table",
+          costSource,
           fixture,
           creatorId,
           environment: process.env.ENVIRONMENT_NAME ?? "local",
@@ -262,12 +272,8 @@ export const read = internalAction({
 
 /** ScrapeCreators responses carry `credits_charged`; prefer it over the endpoint table when present. */
 function creditsCharged(value: unknown): number | null {
-  const candidates = [value, (value as { raw?: unknown } | null)?.raw];
-  for (const c of candidates) {
-    const n = (c as { credits_charged?: unknown } | null)?.credits_charged;
-    if (typeof n === "number" && Number.isFinite(n)) return n;
-  }
-  return null;
+  const n = (value as { credits_charged?: unknown } | null)?.credits_charged;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
 function missingCost(path: string): never {

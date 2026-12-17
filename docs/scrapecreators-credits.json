@@ -1,7 +1,7 @@
 {
   "_source": "docs.scrapecreators.com/openapi.json + the vendor's agent skill, read 2026-09-02; most endpoints are 1 credit; the exceptions below are what the belt and the ledger must know",
   "_notes": {
-    "post_info": "/v2/tiktok/video and /v1/instagram/post cost 10 credits when media is found, 1 otherwise. Use account_posts (1 credit, whole feed with stats) when you only need numbers; post_info is for the sound id, the media url and the full detail.",
+    "post_info": "https://docs.scrapecreators.com/v2/tiktok/video/ checked 2026-12-17. TikTok metadata costs 1 credit. We omit download, which requests permanent media and costs more. A reported charge overrides the estimate. Instagram is disabled.",
     "tiktok_transcript": "1 credit; +10 when use_ai_as_fallback=true, which we never set. Video must be under 2 minutes.",
     "instagram_comments": "15 credits, always, because replies are fetched separately; charged even when no replies come back.",
     "find_social_profiles": "10 credits per live lookup; 0 when the vendor's cache answers.",
@@ -31,7 +31,7 @@
     "/v1/tiktok/creators/popular": 1,
     "/v1/instagram/search/profiles": 1,
     "/v1/find-social-profiles": 10,
-    "/v2/tiktok/video": 10,
+    "/v2/tiktok/video": 1,
     "/v1/instagram/post": 10,
     "/v1/tiktok/video/transcript": 1,
     "/v2/instagram/media/transcript": 1,

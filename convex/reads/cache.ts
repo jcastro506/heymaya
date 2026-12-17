@@ -135,7 +135,7 @@ export const store = internalMutation({
     const row=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",a.kind).eq("key",a.key)).unique();
     // A lost claim can still have incurred a charge. The ledger and personal
     // budget share one transaction, even if the result is no longer useful.
-    if (a.credits>0 || a.costUsd>0) await recordExpense(ctx, {
+    if (a.credits>0 || a.costUsd>0 || a.costSource==="vendor_reported") await recordExpense(ctx, {
       creatorId:a.creatorId, vendor:"scrapecreators", kind:a.kind, purpose:a.kind, resource:a.kind,
       unit:"credits", units:a.credits, costUsd:a.costUsd, costSource:a.costSource, environment:a.environment, at:a.now, succeeded:true,
     });
@@ -159,7 +159,7 @@ export const fail = internalMutation({
   handler:async(ctx,a)=>{
     const row=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",a.kind).eq("key",a.key)).unique();
     const error=safeIssue(a.error);
-    if(a.charge && a.charge.credits>0){
+    if(a.charge && (a.charge.credits>0 || a.charge.costSource==="vendor_reported")){
       const {credits,costUsd,costSource,creatorId}=a.charge;
       await recordExpense(ctx, {
         creatorId, vendor:"scrapecreators", kind:a.kind, purpose:a.kind, resource:a.kind,

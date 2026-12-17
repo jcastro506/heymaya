@@ -34,6 +34,7 @@ it("coalesces real post detail across accounts and records exactly one charge", 
       u.origin !== "https://api.scrapecreators.com" ||
       u.pathname !== "/v2/tiktok/video" ||
       u.searchParams.get("url") !== url ||
+      Array.from(u.searchParams.keys()).some((key) => key !== "url") ||
       ++calls !== 1
     )
       throw Error("Only one metadata request allowed");

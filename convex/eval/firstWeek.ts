@@ -24,7 +24,7 @@
  *
  * Isolation: every creator is `eval-run:fw-<run>:<i>` (no delivery, `messages.send` suppresses it;
  * no fleet job, `pairedRows` skips `isEval`); every mutation here refuses anything else.
- * Cost: the catalogue read is capped for the sim (watched posts are 10 credits each); a run stops
+ * Cost: the catalogue read is capped for the sim (metadata is one credit per watched post); a run stops
  * itself at `maxCredits` ScrapeCreators credits. See docs/FIRST_WEEK_SIM.md.
  */
 import { v } from "convex/values";
@@ -76,7 +76,7 @@ export const DEFAULT_SUBJECTS: Subject[] = [
 
 export const FW_DEFAULTS = {
   days: 7,
-  /** Watched posts in the catalogue read (10 credits each; a real signup watches up to 40). */
+  /** Watched posts in the catalogue read (one metadata credit each, plus separate inference). */
   watchCap: 2,
   /** Transcribed posts in the catalogue read (1 credit each; a real signup does up to 40). */
   transcriptCap: 6,
@@ -467,7 +467,7 @@ export function resolveOpts(a: Partial<Opts>): Opts {
 /**
  * Pure: ScrapeCreators credits a run is expected to spend, per creator and in total, from the knobs.
  * Per creator: the account-type check (1 a platform), the catalogue pages (2 a platform), transcripts
- * (1 each), watched posts (10 each, `post.info`), the admired suggestions (~10 a platform: searches and
+ * (1 each), watched posts (1 each, `post.info`), the admired suggestions (~10 a platform: searches and
  * shortlist reads) and the first roster sample (1 an account); then the week: the lane sweep once
  * (~16: 8 keywords × 2 platforms, cached a day) and ~6 a day (roster samples, scout lookups, replies).
  * An upper-middle estimate, not a bound; `maxCredits` is the bound. `needed` is what the run can spend.
@@ -476,7 +476,7 @@ export function estimateCredits(subjects: Subject[], o: Opts): { perCreator: num
   if (o.replay) return { perCreator: subjects.map(() => 0), total: 0, needed: 0 };
   const perCreator = subjects.map((sub) => {
     const platforms = sub.tiktok ? 1 : 0;
-    const onboarding = platforms * 1 + platforms * 2 + o.transcriptCap + 10 * o.watchCap + (o.admired > 0 ? 10 * platforms : 0) + o.admired;
+    const onboarding = platforms * 1 + platforms * 2 + o.transcriptCap + o.watchCap + (o.admired > 0 ? 10 * platforms : 0) + o.admired;
     const week = 16 + 6 * o.days;
     return onboarding + week;
   });

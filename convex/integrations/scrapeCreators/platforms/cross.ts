@@ -97,7 +97,7 @@ export const CREDITS_BY_PATH: Record<string, number> = {
   "/v1/tiktok/profile": 1,
   "/v1/tiktok/profile/region": 1,
   "/v3/tiktok/profile/videos": 1,
-  "/v2/tiktok/video": 10, // 10 when media is found, 1 otherwise (vendor spec, 2026-09-02)
+  "/v2/tiktok/video": 1, // metadata only. No permanent download (docs.scrapecreators.com/v2/tiktok/video/, 2026-12-17).
   "/v1/tiktok/video/transcript": 1, // +10 when use_ai_as_fallback=true and used
   "/v1/tiktok/video/comments": 1,
   "/v1/tiktok/comment/replies": 1,
