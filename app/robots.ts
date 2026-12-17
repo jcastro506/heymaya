@@ -16,6 +16,7 @@ export default function robots(): MetadataRoute.Robots {
         "/go/",
         "/m/",
         "/o/",
+        "/open/",
         "/telegram",
         "/sign-",
         "/start",

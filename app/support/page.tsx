@@ -21,6 +21,22 @@ export default function Support() {
         card, contact the sender before trying again.
       </p>
 
+      <h2 id="links">A text link opened in my browser</h2>
+      <p>
+        Open Maya on your iPhone and sign in with the account you paired with Messages. Go back to Messages and tap the
+        original link again. If it still opens here, check <strong>Ideas</strong> for your video or{" "}
+        <strong>Today</strong> for upcoming sessions and post numbers. For opportunities, open <strong>Deals</strong>.
+      </p>
+      <p>
+        To set up a calendar, tap <strong>You</strong>, then the gear for <strong>Settings</strong>. Under{" "}
+        <strong>Your calendar</strong>, choose an iPhone calendar or connect Google Calendar. Review the permissions
+        before you decide. A text link alone can’t grant access.
+      </p>
+      <p>
+        A return page after TikTok, calendar or billing setup can’t verify the result. Check the account, calendar or
+        plan in Maya. If you need help, <a href="#contact">tell us which step failed</a> without forwarding the link.
+      </p>
+
       <h2>Messages won’t pair</h2>
       <p>
         Use your own iPhone with texting enabled and a U.S. number. Tap <strong>Text Maya</strong> in the app and send
@@ -54,7 +70,7 @@ export default function Support() {
 
       <h2 id="account">I need my data or want to leave</h2>
       <p>
-        Ask for a copy of your data before deleting your account. To delete it, go to <strong>You</strong>, open
+        Request a copy of your data before deleting your account. To delete it, go to <strong>You</strong>, open
         Settings and choose <strong>Delete account</strong>. You’ll be asked to confirm. This can’t be undone. See{" "}
         <Link href="/privacy#retention">what gets removed</Link>.
       </p>

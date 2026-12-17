@@ -22,7 +22,28 @@ The website is static at build time. Rebuild the appropriate site after changing
 
 The website strips query strings and fragments from configured Apple links and ignores incoming destinations. The QR encodes the same validated public URL as the button. There is no website code-entry page, campaign cookie, automatic redirect to a store, waitlist or smart banner.
 
-Production search includes only the home page, support, privacy and terms. Other environments decline indexing. Private shared items have no public item content or personalized social image. The retired signup, start and app screens still go to the invitation page. Existing session, token and operational checks remain in place. See [Operations](OPERATIONS.md) for branch boundaries.
+Production search includes only the home page, support, privacy and terms. Other environments decline indexing. Existing session, token and operational checks remain in place. See [Operations](OPERATIONS.md) for branch boundaries.
+
+## Links from Messages
+
+A creator who lands in Safari may already have Maya. The web shows the exact path to try in the iPhone app with a second route to [support](../../app/support/page.tsx). The invitation page is only an option for anyone who still needs the app.
+
+| Link | Purpose | When opened on the web |
+| --- | --- | --- |
+| `/app/today`, `/app/plan`, `/app/results` | Current shoot, upcoming sessions or post numbers | Look on Today. The guide distinguishes filming times from subscription plans. |
+| `/app/ideas`, `/app/deals` | Ideas and opportunities | Open Ideas or Deals. No pitch is sent. |
+| `/app/calendar` | Optional calendar setup | Open You, tap the gear, then use Your calendar. No browser permission request. |
+| `/app/lane`, `/app/you`, `/app/settings`, `/app/billing` | Watchlist, preferences, accounts or subscription | Find the relevant controls on You. |
+| `/o/idea/<id>`, `/o/post/<id>` | Private video idea or post | Drop the ID before rendering. Sign in to Maya on the original phone, retry the text, or look under Ideas or Today. The app verifies ownership. |
+| `/o/billing` | Browser return from TikTok, Google Calendar or Stripe | Check the signed-in account. Only the fixed, expected sheet callbacks can request an automatic return. No success or charge claims come from the query. |
+| `/start`, `/sign-up`, legacy `/app/settings` returns | Old onboarding links | Retired signup and start links go to invitation instructions. A recognized TikTok or checkout return goes to a neutral status guide. |
+| `/g/<token>`, `/g/callback`, `/g/done` | Existing Gmail integrations | Browser flow with a neutral result page. The creator beta uses email drafts without a mailbox connection. |
+| `/go/<code>`, `/k/<slug>`, `/m/<code>` | TikTok references, published media kits, expiring pitch drafts | Keep each web handler and its existing link checks. |
+| `/api/google-calendar/*`, `/api/account/*`, `/sign-in` | Consent, account tools, web session | Keep the existing authenticated or callback-specific checks. |
+
+[The route list](../../lib/appHandoff.ts) supplies the well-known Apple association response. Set `APPLE_TEAM_ID` to the ten-character signing team identifier on staging and production. A missing or malformed value gives a non-cacheable 404. Confirm the team and bundle match the signed app, and check that both associated hosts serve the JSON without redirects or authentication. Only the ten supported app paths and the two object patterns are claimed. Apple distribution and real device association need separate checks.
+
+The proxy sends a same-origin 303 to an allowlisted path under `/open/` for a missed app link, replacing query strings and inherited fragments. Private pages skip Clerk, optional usage counts and personalized previews. Provider pages keep only fixed callback hints. Hosting services can still see the incoming request path. Keep links out of support transcripts and use synthetic IDs for tests.
 
 ## Optional website counts
 
@@ -79,6 +100,14 @@ npm run start -- --hostname 127.0.0.1 --port 3433
 
 ```sh
 node scripts/beta/site-browser.mjs --out "$qa/beta" --access beta --stats --receiver
+```
+
+For the private link suite, set the synthetic value `APPLE_TEAM_ID=ABC1234567` in the local server process. The browser checks both a normal tab and a script-free visit. Auth sheet callbacks are inspected as raw HTTP without launching other apps.
+
+```sh
+node scripts/beta/site-browser.mjs --links --out "$qa/links"
+PLAYWRIGHT_BROWSERS_PATH="$qa/engines" "$qa/node_modules/.bin/playwright" install webkit
+PLAYWRIGHT_BROWSERS_PATH="$qa/engines" node scripts/beta/site-browser.mjs --links --browser webkit --out "$qa/webkit"
 ```
 
 Repeat with `NEXT_PUBLIC_APP_STORE_URL=https://apps.apple.com/us/app/maya/id6740000000` and `--access store`. Also test `MAYA_BETA_INSTALL_STATE=paused` and `--access paused`. The browser prevents marketplace navigation, including during the simulated install click. Release checks still need an actual iPhone, an authorized install, an invitation, working support, a staged account and the relevant provider round trips.

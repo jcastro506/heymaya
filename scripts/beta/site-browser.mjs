@@ -22,6 +22,7 @@ const options = parseArgs({
     shots: { type: "boolean" },
     browser: { type: "string", default: "chromium" },
     brand: { type: "boolean" },
+    links: { type: "boolean" },
   },
 }).values;
 const origin = new URL(options.base);
@@ -84,6 +85,9 @@ const sink = options.receiver ? receiver() : null;
 
 async function open({ width = 1280, height = 800, js = true, reduced = false, privacy } = {}) {
   const context = await browser.newContext({
+    ...(options.links && width <= 430 && options.browser === "webkit"
+      ? { isMobile: true, hasTouch: true, userAgent: playwright.devices["iPhone 15"].userAgent }
+      : {}),
     viewport: { width, height },
     locale: "en-US",
     javaScriptEnabled: js,
@@ -428,6 +432,133 @@ async function consent() {
   console.log("Opt-in, opt-out, browser privacy, deduplication and credential-free event bodies passed.");
 }
 
+/** Inspect provider callbacks as HTTP responses only. Never start a native
+ * session or follow an arbitrary response Location from a browser API request. */
+async function privateLinks() {
+  const page = await open({ width: 390, height: 844 });
+  const get = (path) => page.request.get(base + path, { maxRedirects: 0 });
+  const association = await get("/.well-known/apple-app-site-association");
+  assert.equal(association.status(), 200, "Use the local ABC1234567 team fixture");
+  assert.match(association.headers()["content-type"], /^application\/json/);
+  const [entry] = (await association.json()).applinks.details;
+  assert.deepEqual(entry.appIDs, ["ABC1234567.ai.heymaya.maya"]);
+  const tabs = ["today", "ideas", "lane", "results", "plan", "settings", "you", "billing", "calendar", "deals"];
+  assert.deepEqual(
+    entry.components.map((c) => c["/"]),
+    [...tabs.map((tab) => "/app/" + tab), "/o/idea/*", "/o/post/*"],
+  );
+
+  const sentinel = /doNotPresent|untrusted\.invalid|private-item-id/i;
+  const secret = "token=doNotPresent&next=https%3A%2F%2Funtrusted.invalid";
+  const redirect = async (path, to) => {
+    const source = await get(path + (path.includes("?") ? "&" : "?") + secret);
+    assert.equal(source.status(), 303, path);
+    const headers = source.headers();
+    assert.equal(headers["referrer-policy"], "no-referrer");
+    assert.match(headers["cache-control"], /no-store/);
+    assert.equal(new URL(headers.location, base).href, base + to + "#maya");
+    assert.doesNotMatch(await source.text(), sentinel);
+    assert.equal(headers["set-cookie"], undefined);
+  };
+  for (const tab of tabs) await redirect("/app/" + tab, "/open/" + tab);
+  const forwarded = await page.request.get(base + "/app/calendar", {
+    headers: { "x-forwarded-host": "untrusted.invalid" },
+    maxRedirects: 0,
+  });
+  assert.equal(forwarded.status(), 303);
+  assert.equal(new URL(forwarded.headers().location, base).href, base + "/open/calendar#maya");
+  for (const [from, to] of [
+    ["/g/done?state=connected", "/g/done"],
+    ["/o/idea/private-item-id", "/open/idea"],
+    ["/o/post/private-item-id", "/open/post"],
+    ["/o/idea/private-item-id.extension", "/open/help"],
+    ["/app/settings/extra", "/open/help"],
+    ["/start?step=2&connect=back", "/open/tiktok"],
+    ["/app/settings?connect=back", "/open/tiktok"],
+    ["/start?step=1&billing=canceled", "/open/billing"],
+    ["/o/billing?state=unknown&auto=1", "/o/billing"],
+    ["/o/billing?state=connected&state=calendar&auto=1", "/o/billing"],
+    ["/o/billing?state=connected&auto=1", "/o/billing?state=connected&auto=1"],
+    ["/open/private-item-id", "/open/help"],
+  ])
+    await redirect(from, to);
+
+  for (const [query, value] of [
+    ["state=connected&auto=1", "maya://onboarding/connected"],
+    ["state=calendar_pending&auto=1", "maya://calendar/google"],
+    ["state=calendar_pending&auto=1&calendar_error=failed", "maya://calendar/declined"],
+    ["state=started&auto=1", "maya://onboarding/paid"],
+    ["state=canceled&auto=1", "maya://onboarding/canceled"],
+  ]) {
+    const result = await get("/o/billing?" + query);
+    assert.equal(result.status(), 200, query);
+    assert.match(result.headers()["cache-control"], /no-store/);
+    const body = await result.text();
+    assert.ok(body.includes('content="0;url=' + value + '"'));
+    assert.ok(body.includes('href="' + value + '"'));
+    assert.doesNotMatch(body, /Google Calendar connected|Plan changed|>Connected<|No charge|All set/);
+  }
+
+  await page.addInitScript(() => sessionStorage.setItem("maya-site-opt-in-v1", "yes"));
+  await load(page, "/g/done?state=connected&" + secret);
+  assert.equal(page.url(), base + "/g/done#maya");
+  assert.doesNotMatch(await page.content(), sentinel);
+  assert.doesNotMatch(await page.locator("main").innerText(), /Gmail connected|Maya just texted you/);
+  assert.match(await page.locator("main").innerText(), /without linking a mailbox/);
+  const leakedRequests = [];
+  page.on("request", (request) => {
+    if (!request.isNavigationRequest() && sentinel.test(request.url())) leakedRequests.push(request.url());
+  });
+  for (const [from, to] of [
+    ["/o/idea/private-item-id", "idea"],
+    ["/o/post/private-item-id", "post"],
+    ["/app/plan", "plan"],
+    ["/app/settings?connect=back", "tiktok"],
+    ["/app/calendar", "calendar"],
+  ]) {
+    await load(page, from + (from.includes("?") ? "&" : "?") + secret + "#doNotPresent");
+    assert.equal(page.url(), base + "/open/" + to + "#maya");
+    assert.doesNotMatch(await page.content(), sentinel);
+    assert.equal(await page.locator(".site-consent,iframe,form,meta[http-equiv=refresh]").count(), 0);
+    assert.equal(await page.locator(".guide-path").count(), 1);
+    await layout(page);
+    await shot(page, "links-" + to + "-390");
+  }
+  assert.match(await page.locator(".guide-path").innerText(), /Your calendar/);
+  await page.getByRole("link", { name: "Get help" }).click();
+  await page.waitForURL(base + "/support#links");
+  assert.ok(await page.locator("#links").isVisible());
+  assert.deepEqual(leakedRequests, []);
+  assert.deepEqual(await page.context().cookies(), []);
+  await page.context().close();
+
+  for (const [width, height] of [
+    [320, 640],
+    [1280, 800],
+  ]) {
+    const plain = await open({ width, height, js: false });
+    await load(plain, "/app/calendar?" + secret);
+    await layout(plain);
+    await shot(plain, "links-calendar-" + width);
+    await load(plain, "/o/billing?state=connected&" + secret);
+    assert.equal(plain.url(), base + "/o/billing?state=connected#maya");
+    assert.match(await plain.locator("main").innerText(), /can’t confirm/);
+    assert.doesNotMatch(await plain.content(), sentinel);
+    assert.equal(await plain.locator("meta[http-equiv=refresh]").count(), 0);
+    const shortcut = plain.locator(".app-guide .primary-action");
+    assert.equal(await shortcut.getAttribute("href"), "maya://app/you");
+    if (width > 430) assert.equal(await shortcut.isVisible(), false);
+    else if (options.browser === "webkit") assert.equal(await shortcut.isVisible(), true);
+    await layout(plain);
+    await shot(plain, "links-return-" + width);
+    await plain.getByRole("link", { name: "See invitation steps" }).click();
+    await plain.waitForURL(base + "/join");
+    await plain.context().close();
+  }
+  assert.deepEqual(metrics, []);
+  console.log("Known app routes, private IDs, provider callbacks, AASA, manual fallback and no-JS links passed.");
+}
+
 /** Render the original illustration and wordmark to static, shareable assets.
  * This does not call an image service or depend on a native screenshot. */
 async function brandAssets() {
@@ -459,7 +590,8 @@ try {
     sink.listen(3444, "127.0.0.1");
     await once(sink, "listening");
   }
-  if (options.brand) await brandAssets();
+  if (options.links) await privateLinks();
+  else if (options.brand) await brandAssets();
   else {
     await responsive();
     assert.deepEqual(metrics, []);

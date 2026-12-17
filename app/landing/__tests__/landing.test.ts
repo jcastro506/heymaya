@@ -7,7 +7,7 @@ import Join from "../../join/page";
 import Terms from "../../terms/page";
 import Privacy from "../../privacy/page";
 import Support from "../../support/page";
-import OpenInApp from "../../o/[kind]/[id]/page";
+import OpenGuide from "../../open/[guide]/page";
 import { paymentLine } from "../platformCopy";
 import { siteMetadata } from "../siteMetadata";
 import { INTERNAL_NAMES } from "../../../convex/core/plainLanguage";
@@ -158,9 +158,7 @@ describe("the invitation-only site", () => {
   });
   it("never includes a shared item’s ID or installs based on a private link", async () => {
     vi.stubEnv("NEXT_PUBLIC_APP_STORE_URL", "https://example.invalid/download");
-    const html = renderToStaticMarkup(
-      await OpenInApp({ params: Promise.resolve({ kind: "idea", id: "private-item-id" }) }),
-    );
+    const html = renderToStaticMarkup(await OpenGuide({ params: Promise.resolve({ guide: "private-item-id" }) }));
     expect(html).toContain('href="/join"');
     expect(html).not.toMatch(/private-item-id|example.invalid|Ask Maya for an invite/);
   });

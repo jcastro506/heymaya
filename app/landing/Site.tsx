@@ -40,20 +40,22 @@ export function Site({
 }) {
   const home = page === "visit";
   return (
-    <div className="maya-site">
+    <div className="maya-site" id="maya">
       <a className="skip" href="#main">
         Skip to content
       </a>
       <header className="site-width site-nav">
         <Brand />
-        <nav aria-label="Main">
-          <a href={home ? "#example" : "/#example"}>How it works</a>
-          <a href={home ? "#opportunities" : "/#opportunities"}>Opportunities</a>
-          <a href={home ? "#beta" : "/#beta"}>The beta</a>
-          <a href={home ? "#faq" : "/#faq"}>Questions</a>
-        </nav>
-        {page === "access" ? (
-          <Link className="nav-action" href="/support">
+        {!privateLink && (
+          <nav aria-label="Main">
+            <a href={home ? "#example" : "/#example"}>How it works</a>
+            <a href={home ? "#opportunities" : "/#opportunities"}>Opportunities</a>
+            <a href={home ? "#beta" : "/#beta"}>The beta</a>
+            <a href={home ? "#faq" : "/#faq"}>Questions</a>
+          </nav>
+        )}
+        {privateLink || page === "access" ? (
+          <Link className="nav-action" href={privateLink ? "/support#links" : "/support"} prefetch={false}>
             Get help <Arrow />
           </Link>
         ) : (
