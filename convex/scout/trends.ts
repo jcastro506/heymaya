@@ -24,8 +24,9 @@ import { fetchMedia, watchMedia } from "../integrations/gemini/client";
 import { WATCH_MODEL_TOP, REGISTRY } from "../agent/registry";
 import { buildPrefix } from "../agent/context";
 import { callModel } from "../core/llm";
-import { pairedRows } from "../core/schedule";
-import { spreadDelays, HOURLY_SPREAD_MS } from "../core/fanout";
+import { delayFor, eligible, regionFor, topicsOf, discoveryTopic } from "../lib/discovery";
+import { scheduleFor } from "./discovery";
+import { HOURLY_SPREAD_MS } from "../core/fanout";
 import { coverKey, rememberMedia } from "../media";
 import { clip } from "../lib/clip";
 import { risingSounds, weekSoundObservations, type SoundObservation } from "./sounds";
@@ -208,10 +209,26 @@ export const byClip = internalQuery({
 
 /** Pure: lane observations this week that carry a sound two or more accounts used (the sweep and the sampler), for the niche half. */
 export function laneSounds(rows: SoundObservation[]): SeenPost[] {
+  // Only corroborate sounds inside a single search and market. A daily
+  // shortlist may be shared, but two unrelated niches do not make a trend.
+  const groups=new Map<string,SoundObservation[]>();
+  for(const row of rows) {
+    if(row.platform!=="tiktok") continue;
+    for(const word of row.keywords) {
+      const k=discoveryTopic(word);
+      if(!k) continue;
+      const key=(row.region??"US")+"|"+k;
+      const group=groups.get(key)??[];
+      group.push({...row,keywords:[key]});
+      groups.set(key,group);
+    }
+  }
+  return [...groups.values()].flatMap(rows=>{
   const keep = new Set(risingSounds(rows).map((s) => s.clipId));
   return rows
     .filter((r) => r.platform === "tiktok" && keep.has(r.clipId))
     .map((r) => ({ sound: { clipId: r.clipId, title: null, author: null, uses: null, original: null }, authorHandle: r.authorHandle, url: r.url, views: r.views, postedAt: r.createTime, videoUrl: null, thumbnailUrl: null, source: "lane", keywords: r.keywords }));
+  });
 }
 
 export const upsert = internalMutation({
@@ -301,14 +318,33 @@ async function liveTrends(ctx: QueryCtx): Promise<Doc<"trends">[]> {
   return ((await ctx.db.query("trends").withIndex("by_status", (q) => q.eq("status", "live")).order("desc").take(40)) as Doc<"trends">[]).filter((t) => t.recipe);
 }
 
+function matches(t:Doc<"trends">,region:string,keywords:string[]) {
+  const matched:string[]=[];
+  for(const field of t.niche) {
+    const [market,...parts]=field.includes("|")?field.split("|"):["US",field];
+    const topic=discoveryTopic(parts.join("|"));
+    if(topic && market===region && keywords.includes(topic)) matched.push(topic);
+  }
+  return [...new Set(matched)];
+}
+function creatorTopics(c:Doc<"creators">) {
+  const raw=(c.dossier as {keywords?:unknown}|undefined)?.keywords;
+  return topicsOf({keywords:Array.isArray(raw)?raw.filter(k=>typeof k==="string"):[]});
+}
+function relevant(t:Doc<"trends">,matched:string[]) {
+  return !t.sources.includes("lane") || t.sources.some(s=>s!=="lane") || matched.length>0;
+}
+
 export const forJudging = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ fresh: Doc<"trends">[]; keywords: string[] } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
     const judged = new Set((c.trendPicks ?? []).map((p) => String(p.trendId)));
-    const keywords = ((c.dossier as { keywords?: string[] } | undefined)?.keywords ?? []).map((k) => k.toLowerCase());
-    const live = await liveTrends(ctx);
+    const keywords=creatorTopics(c);
+    const market=regionFor(c.timezone,c.discoveryRegion);
+    if(!eligible(await scheduleFor(ctx,c._id))) return null;
+    const live=(await liveTrends(ctx)).map(t=>({...t,niche:matches(t,market,keywords)})).filter(t=>relevant(t,t.niche));
     // Their lane first, then the rest; only what she hasn't judged for them yet.
     const mine = (t: Doc<"trends">) => t.niche.some((k) => keywords.includes(k.toLowerCase()));
     const fresh = live.filter((t) => !judged.has(String(t._id))).sort((x, y) => Number(mine(y)) - Number(mine(x))).slice(0, TREND.perPerson);
@@ -331,15 +367,18 @@ export const savePicks = internalMutation({
 /** One person's trends, the app's Trending tab and her `trends_now` tool: one definition. */
 export async function trendsFor(ctx: QueryCtx, c: Doc<"creators">, now: number) {
   const out: Array<{ trendId: Id<"trends">; verdict: "hop_on" | "borrow"; why: string; hook: string; onScreenText: string | null; lengthSec: number | null; ideaId: Id<"ideas"> | null; title: string; kind: string; what: string; beats: string[]; trendText: string; difficulty: string; solo: boolean; momentum: string; niche: boolean; examples: Doc<"trends">["examples"]; firstSeenAt: number }> = [];
-  const keywords = ((c.dossier as { keywords?: string[] } | undefined)?.keywords ?? []).map((k) => k.toLowerCase());
+  const keywords=creatorTopics(c);
+    const market=regionFor(c.timezone,c.discoveryRegion);
   for (const p of c.trendPicks ?? []) {
     if (p.verdict === "skip") continue;
     const t = (await ctx.db.get(p.trendId)) as Doc<"trends"> | null;
     if (!t || t.status !== "live" || !t.recipe) continue;
+    const matched=matches(t,market,keywords);
+    if(!relevant(t,matched)) continue;
     out.push({
       trendId: t._id, verdict: p.verdict, why: p.why, hook: p.hook, onScreenText: p.onScreenText ?? null, lengthSec: p.lengthSec ?? null, ideaId: p.ideaId ?? null,
       title: t.title, kind: t.recipe.kind, what: t.recipe.what, beats: t.recipe.beats, trendText: t.recipe.onScreenText, difficulty: t.recipe.difficulty, solo: t.recipe.solo,
-      momentum: momentumWords(momentum(t.uses), t.firstSeenAt, now), niche: t.niche.some((k) => keywords.includes(k.toLowerCase())), examples: t.examples, firstSeenAt: t.firstSeenAt,
+      momentum: momentumWords(momentum(t.uses), t.firstSeenAt, now), niche: matched.length>0, examples: t.examples, firstSeenAt: t.firstSeenAt,
     });
   }
   // Hop-ons before borrows, their lane first, newest first.
@@ -388,9 +427,14 @@ export const forChat = internalQuery({
   },
 });
 
-export const judgeable = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<Id<"creators">[]> => (await pairedRows(ctx, { activeOnly: true })).filter((c) => c.hasDossier).map((c) => c.creatorId),
+export const queueJudging=internalAction({
+  args:{cursor:v.optional(v.string())},
+  handler:async(ctx,a):Promise<number>=>{
+    const {ids,next}=await ctx.runQuery(internal.scout.readback.creatorsPage,{cursor:a.cursor,withDossier:true});
+    if(next) await ctx.scheduler.runAfter(0,internal.scout.trends.queueJudging,{cursor:next});
+    for(const creatorId of ids) await ctx.scheduler.runAfter(delayFor("trend:"+creatorId,HOURLY_SPREAD_MS),internal.scout.trends.judge,{creatorId});
+    return ids.length;
+  },
 });
 
 /* ------------------------------------------------------------------ jobs */
@@ -422,7 +466,7 @@ export const run = internalAction({
     // A hashtag page is any age; only this week's posts count toward "right now".
     const recent = posts.filter((p) => !p.postedAt || now - toMs(p.postedAt) < 7 * DAY);
     const lane = laneSounds(await weekSoundObservations(ctx, now));
-    const found = candidates([...recent, ...lane]);
+    const found = candidates([...recent, ...lane]).slice(0,120);
     const known = new Map((await ctx.runQuery(internal.scout.trends.byClip, { clipIds: found.map((c) => c.clipId) })).map((k) => [k.clipId, k]));
     const toCheck = found.filter((c) => { const k = known.get(c.clipId); return !k || (k.status !== "faded" && now - k.checkedAt > 18 * 3_600_000); }).slice(0, TREND.checkPerDay);
 
@@ -465,13 +509,7 @@ export const run = internalAction({
 
     const watched = await watchNew(ctx, found, now, failed);
 
-    let people = 0;
-    if (!a.skipJudging) {
-      const ids = await ctx.runQuery(internal.scout.trends.judgeable, {});
-      const delays = spreadDelays(ids.length, HOURLY_SPREAD_MS);
-      for (let k = 0; k < ids.length; k++) await ctx.scheduler.runAfter(delays[k], internal.scout.trends.judge, { creatorId: ids[k] });
-      people = ids.length;
-    }
+    const people=a.skipJudging?0:await ctx.runAction(internal.scout.trends.queueJudging,{});
     if (failed.length) console.error(`[trends] ${failed.length} failed: ${failed.slice(0, 3).join(" | ")}`);
     return { read: posts.length, candidates: found.length, checked, recounted, watched, people, failed };
   },
@@ -481,7 +519,6 @@ export const run = internalAction({
 async function watchNew(ctx: ActionCtx, found: Candidate[], now: number, failed: string[]): Promise<number> {
   const apiKey = process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "";
   if (!apiKey) { failed.push("watch: no Gemini key"); return 0; }
-  const billTo = (await ctx.runQuery(internal.scout.trends.judgeable, {}))[0];
   // TikTok's video links refuse a request with no browser agent.
   const withAgent: typeof fetch = (url, init) => fetch(url, { ...init, headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", ...(init?.headers ?? {}) } });
   let watched = 0;
@@ -501,7 +538,7 @@ async function watchNew(ctx: ActionCtx, found: Candidate[], now: number, failed:
       const media = await fetchMedia(url, undefined, withAgent);
       if (!media.ok) { reason = media.reason; continue; }
       const r = await watchMedia({ model: WATCH_MODEL_TOP, apiKey, prompt: recipe ? secondWatchPrompt(recipe) : WATCH_TREND_PROMPT, media: { bytes: media.bytes, mimeType: media.mimeType }, resolution: "low" });
-      if (r.usage) await ctx.runMutation(internal.core.costs.record, { ...(billTo ? { creatorId: billTo } : {}), vendor: "gemini", resource: WATCH_MODEL_TOP, purpose: "watch_trend", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
+      if (r.usage) await ctx.runMutation(internal.core.costs.record, { vendor: "gemini", resource: WATCH_MODEL_TOP, purpose: "watch_trend", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
       if (!r.ok) { reason = r.reason; continue; }
       const parsed = parseRecipe(r.text);
       // The first one isn't a trend (a song under unrelated videos): it leaves. The second disagreeing keeps the first.
@@ -527,7 +564,7 @@ export const judge = internalAction({
     const prefix = buildPrefix({ creator: g.creator, directives: g.directives, skill: TREND_SKILL, personal: g.personal, voice: g.voice, history: g.history });
     const list = j.fresh.map((t) => {
       const r = t.recipe!;
-      return `- id: ${t._id}\n  sound: "${t.title}"${t.niche.length ? ` · people in their lane are on it (${t.niche.slice(0, 3).join(", ")})` : " · platform-wide"} · ${momentumWords(momentum(t.uses), t.firstSeenAt, now)}\n  what it is (${r.kind}, ${r.difficulty}${r.solo ? "" : ", needs two people"}): ${r.what}\n  beats: ${r.beats.join(" / ")}${r.onScreenText ? `\n  on-screen text people use: ${r.onScreenText}` : ""}`;
+      return `- id: ${t._id}\n  sound: "${t.title}"${t.niche.length ? ` · people in their lane are on it (${t.niche.slice(0, 3).join(", ")})` : " · from a general TikTok search"} · ${momentumWords(momentum(t.uses), t.firstSeenAt, now)}\n  what it is (${r.kind}, ${r.difficulty}${r.solo ? "" : ", needs two people"}): ${r.what}\n  beats: ${r.beats.join(" / ")}${r.onScreenText ? `\n  on-screen text people use: ${r.onScreenText}` : ""}`;
     }).join("\n");
     const res = await callModel(ctx, { creatorId: a.creatorId, purpose: "trend_judge", model: REGISTRY.writer.primary, temperature: 0.3, maxTokens: 1400, apiKey: process.env.OPENROUTER_API_KEY ?? "", messages: [{ role: "system", content: prefix }, { role: "user", content: `Live on TikTok right now:\n${list}\n\nYour read for them.` }] });
     if (!res.ok) return { judged: 0, picked: 0, noticed: false, reason: `no answer: ${res.reason ?? "model error"}` };

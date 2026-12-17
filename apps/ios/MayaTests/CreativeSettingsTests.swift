@@ -10,6 +10,16 @@ final class CreativeSettingsTests: XCTestCase {
     XCTAssertTrue(FilmingDefaults().arguments.isEmpty)
     XCTAssertEqual(s.filming.minutes, 10)
     XCTAssertNil(s.filming.camera)
+    XCTAssertNil(s.search)
     XCTAssertEqual(s.revision, 9)
+  }
+  func testSearchRegionIsIndependentOfFilmingSettings() throws {
+    let json = #"{"revision":9,"entries":[],"search":{"revision":10,"choice":"GB","automatic":"US","choices":[{"id":"US","label":"United States"},{"id":"GB","label":"United Kingdom"}]}}"#
+    let current = try JSONDecoder().decode(CreativeSettings.self, from: Data(json.utf8))
+    let search = try XCTUnwrap(current.search)
+    XCTAssertEqual(search.automaticLabel, "Automatic (United States)")
+    XCTAssertEqual(search.choice, "GB")
+    XCTAssertEqual(search.revision, 10)
+    XCTAssertTrue(current.filming.arguments.isEmpty)
   }
 }

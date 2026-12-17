@@ -26,10 +26,17 @@ describe("sounds", () => {
     const t = convexTest(schema, modules);
     const a = await t.run((ctx) => seedCreator(ctx, "a", { timezone: "UTC", channel: { paired: true }, dossier: { keywords: ["running"] } }));
     const now = Date.now();
-    const sound = { clipId: "s1", accounts: ["x", "y"], posts: [{ url: "https://www.tiktok.com/@x/video/1", authorHandle: "x", views: 10, keywords: ["running"] }, { url: "https://www.tiktok.com/@y/video/2", authorHandle: "y", views: 900, keywords: [] }] };
-    expect(await t.query(internal.scout.sounds.audienceFor, { handles: ["x", "y"], keywords: ["running"] })).toEqual([a]);
-    expect((await t.mutation(internal.scout.sounds.writeSoundSignals, { creatorIds: [a], sound, now })).written).toBe(1);
-    expect((await t.mutation(internal.scout.sounds.writeSoundSignals, { creatorIds: [a], sound, now: now + 3600_000 })).written).toBe(0);
+    const add=(handle:string,region:string)=>t.run(ctx=>ctx.db.insert("observations",{
+      postId:handle,platform:"tiktok",authorHandle:handle,url:"https://www.tiktok.com/@"+handle+"/video/"+handle,
+      createTime:now-3600_000,sampledAt:now,ageHours:1,views:100,likes:10,comments:0,shares:0,region,
+      keywords:["running"],source:"search.tiktok",clipId:"s1",
+    }));
+    await add("x","US");
+    await add("other","GB");
+    expect((await t.mutation(internal.scout.sounds.runFor,{creatorId:a,now})).written,"different markets are not corroboration").toBe(0);
+    await add("y","US");
+    expect((await t.mutation(internal.scout.sounds.runFor,{creatorId:a,now})).written).toBe(1);
+    expect((await t.mutation(internal.scout.sounds.runFor,{creatorId:a,now:now+3600_000})).written).toBe(0);
     await t.run((ctx) => ctx.db.insert("signals", { creatorId: a, kind: "sound", sourcePostIds: ["9"], clipId: "lonely", score: 1.5, corroboration: { accounts: 1, soundRising: false }, verdict: "pending", why: "one account", thresholdsVersion: "t", createdAt: now }));
     const g = await t.query(internal.scout.gate.railsFor, { creatorId: a, now: now + 13 * 3600_000 });
     const sounds = g!.candidates.filter((s) => s.kind === "sound");

@@ -1,3 +1,5 @@
+import { regionFor, topicsOf } from "../lib/discovery";
+import { scheduleFor } from "./discovery";
 /**
  * The gate (plan §13.8, D6): the only function that decides whether anything
  * proactive reaches a creator. Rails first, each with a named reason; then the
@@ -99,7 +101,7 @@ export const railsFor = internalQuery({
     const budget = (await ctx.db.query("budgets").withIndex("by_creator_day", (q) => q.eq("creatorId", a.creatorId).eq("day", day)).first()) as Doc<"budgets"> | null;
     const firstReadAt = recent.find((m) => m.direction === "out" && m.kind === "first_read")?.ts ?? null;
     const rails = checkRails({ creator, sentToday, openQuestion, now: a.now, budget, firstReadAt });
-    const pending = (await ctx.db.query("signals").withIndex("by_creator_verdict", (q) => q.eq("creatorId", a.creatorId).eq("verdict", "pending")).collect()) as Doc<"signals">[];
+    const pending = (await ctx.db.query("signals").withIndex("by_creator_verdict", (q) => q.eq("creatorId", a.creatorId).eq("verdict", "pending")).order("desc").take(150)) as Doc<"signals">[];
     const fresh: Doc<"signals">[] = [];
     for (const s of pending) {
       if (s.kind === "calendar") {
@@ -119,7 +121,14 @@ export const railsFor = internalQuery({
     const askStop: Array<{ trackedAccountId: Id<"trackedAccounts">; handle: string }> = [];
     const ranked: Array<{ s: Doc<"signals">; rank: number }> = [];
     let worthSeeingPassed = 0;
+    const row=await scheduleFor(ctx,a.creatorId);
+    const topics=row?topicsOf(row):[];
     for (const s of fresh) {
+      if((s.searchRegion && s.searchRegion!==regionFor(creator.timezone,creator.discoveryRegion)) ||
+         (s.searchTopic && !topics.includes(s.searchTopic))){
+        tasteDropped.push({signalId:s._id,why:"search preference changed"});
+        continue;
+      }
       // §13.12 rail: a transfer candidate needs the screener's mark, and at most one a day reaches the scout.
       if (s.kind === "sound" && !(s.corroboration.soundRising && s.corroboration.accounts >= 2)) {
         tasteDropped.push({ signalId: s._id, why: "rail: sound not rising across the lane" });
@@ -136,7 +145,11 @@ export const railsFor = internalQuery({
       const keys = [`source:${s.kind}`];
       if (s.trackedAccountId) {
         const t = (await ctx.db.get(s.trackedAccountId)) as Doc<"trackedAccounts"> | null;
-        if (t) keys.push(`account:@${t.handle.toLowerCase()}`);
+        if(!t || t.creatorId!==a.creatorId || t.status!=="active"){
+          tasteDropped.push({signalId:s._id,why:"no longer watching this account"});
+          continue;
+        }
+        keys.push(`account:@${t.handle.toLowerCase()}`);
       }
       const h = tasteHint(affinities, keys, now);
       if (h.hardNo && s.kind !== "win") {

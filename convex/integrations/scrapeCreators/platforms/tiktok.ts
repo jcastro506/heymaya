@@ -461,54 +461,20 @@ function normalizeTikTokPosts(raw: unknown): NormalizedPost[] {
 }
 
 function normalizeTikTokResearchPosts(raw: unknown): NormalizedPost[] {
-  if (Array.isArray(raw)) return normalizeTikTokPosts({ aweme_list: raw });
-  const parsed = z
-    .object({
-      aweme_list: z.array(TikTokVideoSchema).optional(),
-      itemList: z.array(TikTokVideoSchema).optional(),
-      items: z.array(TikTokVideoSchema).optional(),
-      videos: z.array(TikTokVideoSchema).optional(),
-      // `/v1/tiktok/search/keyword` wraps each post in `{ aweme_info: {...} }`
-      // under `search_item_list`. Unwrap to the flat shape the other endpoints use.
-      // Live responses wrap each post as `{ aweme_info }`; trimmed responses and the
-      // vendor's own spec examples return the flat post. Accept both.
-      search_item_list: z
-        .array(z.union([z.object({ aweme_info: TikTokVideoSchema }).passthrough(), TikTokVideoSchema]))
-        .optional(),
-      data: z
-        .union([
-          z.array(TikTokVideoSchema),
-          z
-            .object({
-              aweme_list: z.array(TikTokVideoSchema).optional(),
-              itemList: z.array(TikTokVideoSchema).optional(),
-              items: z.array(TikTokVideoSchema).optional(),
-              videos: z.array(TikTokVideoSchema).optional(),
-            })
-            .passthrough(),
-        ])
-        .optional(),
-    })
-    .passthrough()
-    .parse(raw);
-  const dataList = Array.isArray(parsed.data)
-    ? parsed.data
-    : parsed.data?.aweme_list ??
-      parsed.data?.itemList ??
-      parsed.data?.items ??
-      parsed.data?.videos;
-  return normalizeTikTokPosts({
-    aweme_list:
-      parsed.aweme_list ??
-      parsed.itemList ??
-      parsed.items ??
-      parsed.videos ??
-      parsed.search_item_list?.map((entry) =>
-        "aweme_info" in entry && entry.aweme_info ? entry.aweme_info : (entry as z.infer<typeof TikTokVideoSchema>)
-      ) ??
-      dataList ??
-      [],
-  });
+  // The keyword endpoint has both wrapped (aweme_info) and flat items.
+  // Accept either shape inside each supported response envelope. Parsing
+  // the wrapper itself as a video silently produced rows with all nulls.
+  const video=z.preprocess(entry=>{
+    if(entry && typeof entry==="object" && "aweme_info" in entry && entry.aweme_info) return entry.aweme_info;
+    return entry;
+  },TikTokVideoSchema);
+  const list=z.array(video);
+  const fields={aweme_list:list.optional(),itemList:list.optional(),items:list.optional(),videos:list.optional(),search_item_list:list.optional()};
+  const envelope=z.object(fields).passthrough();
+  const parsed=envelope.extend({data:z.union([list,envelope]).optional()}).parse(Array.isArray(raw)?{data:raw}:raw);
+  const items=(obj:z.infer<typeof envelope>)=>obj.aweme_list??obj.itemList??obj.items??obj.videos??obj.search_item_list;
+  const data=Array.isArray(parsed.data)?parsed.data:parsed.data?items(parsed.data):undefined;
+  return normalizeTikTokPosts({aweme_list:items(parsed)??data??[]});
 }
 
 /**

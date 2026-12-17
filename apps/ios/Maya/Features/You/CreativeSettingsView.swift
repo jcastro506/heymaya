@@ -28,11 +28,29 @@ struct MemoryEntry: Decodable, Equatable, Identifiable {
   }
 }
 
+struct SearchOrigin: Decodable, Equatable {
+  struct Choice: Decodable, Equatable, Identifiable {
+    let id: String
+    let label: String
+  }
+
+  var choice: String
+  let automatic: String
+  let revision: Double
+  let choices: [Choice]
+
+  var automaticLabel: String {
+    let name = choices.first { $0.id == automatic }?.label ?? automatic
+    return "Automatic (\(name))"
+  }
+}
+
 struct CreativeSettings: Decodable, Equatable {
   let revision: Double
   var camera: String?
   var minutes: Double?
   var entries: [MemoryEntry]
+  var search: SearchOrigin?
   var filming: FilmingDefaults { FilmingDefaults(camera: camera, minutes: minutes) }
 }
 
@@ -41,6 +59,10 @@ extension Actions {
     var args = prefs.arguments
     args["revision"] = revision
     return await memoryChange("core/preferences:setFilming", args)
+  }
+
+  static func setSearchOrigin(_ choice: String, revision: Double) async -> ProjectResult {
+    await memoryChange("core/preferences:setSearch", ["choice": choice, "revision": revision])
   }
 
   static func removeMemory(_ item: MemoryEntry) async -> ProjectResult {
@@ -89,6 +111,7 @@ struct CreativeSettingsView: View {
       case .value(let settings?):
         let current = preview ?? settings
         defaults(current)
+        if let search = current.search { searchFrom(search, current: current) }
         corrections(current)
         memories(current)
       }
@@ -141,6 +164,35 @@ struct CreativeSettingsView: View {
       Text("For new ideas")
     } footer: {
       Text("These choices guide future suggestions. Keep your current projects as they are, or ask Maya to adapt one.")
+    }
+  }
+
+  private func searchFrom(_ search: SearchOrigin, current: CreativeSettings) -> some View {
+    let selected = Binding<String>(get: { search.choice }, set: { choice in
+      guard choice != search.choice else { return }
+      saving = true
+      Task {
+        let result = await Actions.setSearchOrigin(choice, revision: search.revision)
+        saving = false
+        guard result.ok else { problem = result.body; return }
+        if Fixtures.enabled {
+          preview = current
+          preview?.search?.choice = choice
+        }
+      }
+    })
+    return Section {
+      Picker("Search from", selection: selected) {
+        Text(search.automaticLabel).tag("auto")
+        ForEach(search.choices) { choice in
+          Text(choice.label).tag(choice.id)
+        }
+      }
+      .accessibilityIdentifier("topicSearchOrigin")
+    } header: {
+      Text("TikTok topic searches")
+    } footer: {
+      Text("Choose where Maya runs searches for new ideas. Posts can come from anywhere. Automatic uses your time zone when available and defaults to the United States.")
     }
   }
 

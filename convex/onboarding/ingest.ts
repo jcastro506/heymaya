@@ -5,6 +5,7 @@
  * validated by Zod before it is written. The job enqueues `first_read` at the end.
  */
 
+import { normalizeHandle } from "../reads/key";
 import { EXPERT_READ, evidenceOf } from "./evidence";
 import { enabledPlatforms } from "../config/platforms";
 import { v } from "convex/values";
@@ -55,6 +56,10 @@ async function sameUrlRow(ctx: MutationCtx, creatorId: Id<"creators">, platform:
 export const upsertOwnPosts = internalMutation({
   args: { creatorId: v.id("creators"), posts: v.any(), now: v.number(), handle: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ inserted: number; total: number; insertedIds: Id<"ownPosts">[] }> => {
+    const owner=await ctx.db.get(a.creatorId);
+    if(!owner || owner.plan.status==="deleting" ||
+      (a.handle && normalizeHandle(owner.handles.tiktok??"")!==normalizeHandle(a.handle)))
+      return {inserted:0,total:0,insertedIds:[]};
     const posts = a.posts as PostIn[];
     // Covers for both platforms, kept once (convex/media.ts); the read already carried them.
     await rememberMedia(ctx, posts.filter((p) => p.postId && p.thumbnailUrl).map((p) => ({ platform: p.platform, kind: "cover" as const, key: coverKey(p.platform, p.url, p.postId) ?? p.postId, url: p.thumbnailUrl! })));

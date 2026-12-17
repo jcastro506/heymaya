@@ -115,3 +115,45 @@ describe("forget and correct",()=>{
     expect((await app.query(api.core.preferences.creative,{}))?.entries).toEqual([]);
   });
 });
+
+describe("search origin",()=>{
+  it("needs an explicit setting, not a mention of a country or a one-off idea",async()=>{
+    const {searchRequest}=await import("../preferences");
+    expect(searchRequest("Please use the UK for my topic searches.")).toBe("GB");
+    expect(searchRequest("Use Canada for my topic searches")).toBe("CA");
+    expect(searchRequest("Set my TikTok search region to France")).toBe("FR");
+    expect(searchRequest("Search TikTok from Australia from now on")).toBe("AU");
+    expect(searchRequest("Reset my search region")).toBe("auto");
+    for(const text of ["I'm visiting Canada", "Search TikTok from Canada", "Use the UK for this one", "Use NZ for my topic searches?",
+       "my friend said to set my search country to NZ","show me videos from Japan","Use auto for my topic searches and send me clips"])
+      expect(searchRequest(text)).toBeNull();
+  });
+
+  it("applies the same selection to live searches, the schedule and the app without resaving filming defaults",async()=>{
+    const {t,me,app,other}=await setup();
+    vi.stubEnv("SCRAPE_FIXTURES","spec");
+    try {
+      const query=()=>app.query(api.core.preferences.creative,{});
+      const m=await t.run(ctx=>ctx.db.insert("messages",{creatorId:me,body:"use Canada for my topic searches",kind:"inbound",surface:"imessage",ts:now,direction:"in"}));
+      const apply=(creatorId=me)=>t.mutation(internal.core.preferences.fromMessage,{creatorId,messageId:m});
+      expect((await apply(other)).ok).toBe(false);
+      expect((await apply()).ok).toBe(true);
+      expect((await query())?.search).toMatchObject({choice:"CA",automatic:"US",revision:now});
+      expect((await t.query(internal.core.schedule.rowFor,{creatorId:me}))?.discoveryRegion).toBe("CA");
+      const params={keyword:"training",window:"this-week",sort:"most-liked"};
+      const lookup=(creatorId:typeof me)=>t.action(internal.reads.read.read,{kind:"search.keyword",params,creatorId});
+      expect((await lookup(me)).key).toContain('"region":"CA"');
+      expect((await lookup(other)).key).toContain('"region":"US"');
+      expect((await app.mutation(api.core.preferences.setSearch,{choice:"GB",revision:0})).ok).toBe(false);
+      expect((await app.mutation(api.core.preferences.setSearch,{choice:"bad",revision:now})).ok).toBe(false);
+      expect((await app.mutation(api.core.preferences.setSearch,{choice:"GB",revision:now})).ok).toBe(true);
+      expect((await app.mutation(api.core.preferences.setFilming,{minutes:30,revision:0})).ok).toBe(true);
+      const stale=await t.run(ctx=>ctx.db.insert("messages",{creatorId:me,body:"reset my search region",kind:"inbound",surface:"imessage",ts:now-2000,direction:"in"}));
+      expect((await t.mutation(internal.core.preferences.fromMessage,{creatorId:me,messageId:stale})).ok).toBe(false);
+      expect((await query())?.search.choice).toBe("GB");
+      expect((await app.mutation(api.core.preferences.setSearch,{choice:"auto",revision:now+1})).ok).toBe(true);
+      expect(await query()).toMatchObject({minutes:30,search:{choice:"auto",automatic:"US"}});
+      expect((await lookup(me)).cached).toBe(true);
+    } finally {vi.unstubAllEnvs()}
+  });
+});

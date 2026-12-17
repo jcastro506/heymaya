@@ -28,7 +28,7 @@ import { enqueueRender } from "./frames";
 import { CONVERSATIONAL_ONBOARDING } from "../onboarding/conversation";
 import { PARTNERSHIP_SKILL } from "../partnerships/contracts";
 import { PITCH_PLAYBOOK } from "../partnerships/pitch";
-import { filmingRequest } from "../core/preferences";
+import { filmingRequest, searchRequest } from "../core/preferences";
 import { BOOST_ASK, disclosedBoost, reachConcern } from "../core/learning";
 import { draftFollowup } from "../lib/cutList";
 import { soundPlan } from "./finish";
@@ -644,7 +644,7 @@ export const run = internalAction({
       await ctx.runAction(internal.agent.care.checkIn, { creatorId: creator._id, messageId: target._id });
       return { ok: true, reason: "check_in" };
     }
-    if (target.kind==="inbound" && !args.rerouted && burst.length<=1 && filmingRequest(target.body)) {
+    if (target.kind==="inbound" && !args.rerouted && burst.length<=1 && (filmingRequest(target.body) || searchRequest(target.body))) {
       const saved=await ctx.runMutation(internal.core.preferences.fromMessage,{creatorId:creator._id,messageId:target._id});
       await ctx.runMutation(internal.core.messages.send,{creatorId:creator._id,surface:creator.channel.kind??"imessage",body:saved.body,
         dedupeKey:"filming:"+target._id,proactive:false,answering:target._id,kind:"reply"});

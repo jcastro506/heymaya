@@ -87,6 +87,7 @@ export async function replayFor(ctx: Pick<ActionCtx, "runQuery">, creatorId: Id<
 export const cached = internalQuery({
   args: { kind: v.string(), key: v.string() },
   handler: async (ctx, a): Promise<{ value: unknown; fetchedAt?: number } | null> => {
+    if(!Object.prototype.hasOwnProperty.call(KINDS,a.kind) || !KINDS[a.kind as keyof typeof KINDS].shared) return null;
     const row = (await ctx.db.query("readCache").withIndex("by_key", (q) => q.eq("kind", a.kind).eq("key", a.key)).first()) as Doc<"readCache"> | null;
     return row && !row.creatorId && !row.fixture && !row.error && row.value !== undefined && row.value !== null ? { value: row.value, fetchedAt:row.fetchedAt } : null;
   },
@@ -163,7 +164,7 @@ export const disarm = internalMutation({
 
 /**
  * Which real accounts can a zero-credit run use? Those whose onboarding reads are all cached: the
- * profile and both post sorts the catalogue read asks for. Paged over `profile` rows only.
+ * profile and the first page of posts. Paged over `profile` rows only.
  */
 export const candidates = internalQuery({
   args: { limit: v.optional(v.number()) },
@@ -173,13 +174,10 @@ export const candidates = internalQuery({
     for (const r of rows) {
       const p = r.params as { platform?: string; handle?: string } | null;
       if (!p?.platform || !p.handle || r.value === undefined || r.value === null) continue;
-      let ok = true;
-      for (const sort of ["popular", "latest"]) {
-        const key = cacheKeyFor("account.posts", { platform: p.platform, handle: p.handle, sort, slot: "onboarding" });
-        const hit = await ctx.db.query("readCache").withIndex("by_key", (q) => q.eq("kind", "account.posts").eq("key", key)).first();
-        if (!hit || (hit as Doc<"readCache">).value === undefined) { ok = false; break; }
-      }
-      if (!ok) continue;
+      if(r.fixture || r.error || r.creatorId || p.platform!=="tiktok") continue;
+      const key=cacheKeyFor("account.posts",{platform:p.platform,handle:p.handle});
+      const hit=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind","account.posts").eq("key",key)).first();
+      if(!hit || hit.error || hit.fixture || hit.creatorId || !Array.isArray(hit.value)) continue;
       out.push({ platform: p.platform, handle: p.handle, followers: (r.value as { followerCount?: number } | null)?.followerCount ?? null });
       if (out.length >= (a.limit ?? 40)) break;
     }

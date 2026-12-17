@@ -168,3 +168,53 @@ describe("races and outages",()=>{
     expect(await t.run(ctx=>ctx.db.query("readCache").collect())).toMatchObject([{key:"x"}]);
   });
 });
+
+describe("vendor pressure",()=>{
+  it("a quota failure slows other cold keys, preserves fresh hits, and allows a balance check",async()=>{
+    const t=make();
+    const warm={kind:"profile",key:"warm",params:{},now};
+    const got=await t.mutation(cache.claim,warm);
+    if(!got.claimed) throw Error("claim");
+    await t.mutation(cache.store,{kind:warm.kind,key:warm.key,token:got.token,value:{ok:true},now,
+      ttlMs:DAY,credits:1,costUsd:.00188,costSource:"endpoint_table",environment:"test"});
+    const q={...warm,key:"broken"};
+    const token=await t.mutation(cache.claim,q);
+    if(!token.claimed) throw Error("claim");
+    await t.mutation(cache.fail,{kind:q.kind,key:q.key,token:token.token,now,error:"ScrapeCreators HTTP 402 for https://example.invalid/404"});
+    const other={kind:"search.keyword",key:"b",now:now+MINUTE};
+    expect(await t.query(cache.getFresh,other)).toMatchObject({state:"failed",error:"ScrapeCreators HTTP 402"});
+    expect(await t.mutation(cache.claim,{...other,params:{}})).toMatchObject({claimed:false,state:"failed"});
+    expect((await t.query(cache.getFresh,{kind:warm.kind,key:warm.key,now:now+MINUTE})).state).toBe("fresh");
+    for(const exempt of [{kind:"vendor.credits"},{kind:"public.watch.v1"},{kind:"drill:profile"},{key:"fixture:spec:b"}])
+      expect((await t.mutation(cache.claim,{...other,...exempt,params:{}})).claimed).toBe(true);
+    expect((await t.mutation(cache.claim,{...other,now:now+10*MINUTE,params:{}})).claimed).toBe(true);
+  });
+
+  it("a 429 honors long retry-after and cannot misclassify a handle as missing",async()=>{
+    const {safeIssue}=await import("../cache");
+    expect(safeIssue("ScrapeCreators HTTP 503 for https://example.invalid?q=404: not found")).toBe("ScrapeCreators HTTP 503");
+    expect(safeIssue("timeout for account_deactivated")).not.toContain("404");
+    const t=make(),args={kind:"account.posts",key:"a",params:{},now};
+    const c=await t.mutation(cache.claim,args);
+    if(!c.claimed) throw Error("claim");
+    await t.mutation(cache.fail,{kind:args.kind,key:args.key,now,token:c.token,error:"ScrapeCreators rate limit",retryAfterSec:140});
+    expect((await t.mutation(cache.claim,{...args,key:"new",now:now+130000})).claimed).toBe(false);
+    expect((await t.mutation(cache.claim,{...args,key:"new",now:now+141000})).claimed).toBe(true);
+  });
+
+  it("bills a rejected oversized item without storing that item",async()=>{
+    const t=make(),args={kind:"post.info",key:"a",params:{},now};
+    const c=await t.mutation(cache.claim,args);
+    if(!c.claimed) throw Error("claim");
+    const charge={credits:1,costUsd:.00188,costSource:"endpoint_table" as const};
+    await t.mutation(cache.fail,{key:args.key,kind:args.kind,token:c.token,now,error:"vendor item too large",charge});
+    expect(await t.run(ctx=>ctx.db.query("costEvents").collect())).toMatchObject([{units:1,succeeded:false,failureKind:"payload"}]);
+    expect((await t.run(ctx=>ctx.db.query("readCache").first()))?.value).toBeUndefined();
+  });
+
+  it("rejects accidental replay of a legacy unpartitioned private row",async()=>{
+    const t=make();
+    await t.run(ctx=>ctx.db.insert("readCache",{kind:"account.following",key:"old",params:{},value:"secret",fetchedAt:now,expiresAt:now+DAY}));
+    expect(await t.query(internal.eval.replay.cached,{kind:"account.following",key:"old"})).toBeNull();
+  });
+});

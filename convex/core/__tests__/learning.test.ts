@@ -62,7 +62,7 @@ describe("a small experiment, not a diagnosis",()=>{
   it("does not turn a dip into a claim about moderation, distribution, or an algorithm",()=>{
     for (const s of ["my views died this week. am i shadowbanned?", "am i shadow banned", "Is TikTok suppressing me?"]) expect(reachConcern(s)).toBe(true);
     const r=concernReply(rows(),now);
-    expect(r).toMatch(/400 views.*5 settled.*205/s);
+    expect(r).toMatch(/400 views[\s\S]*5 settled[\s\S]*205/);
     expect(r).toMatch(/notice/);
     expect(r).not.toMatch(/resetting|variance|certainly|algorithm|punish|definitely/);
     expect(concernReply([],now)).not.toMatch(/\d/);

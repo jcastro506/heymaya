@@ -5,6 +5,7 @@ import type { Doc } from "../_generated/dataModel";
 import { query, type MutationCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import { camera, minutes, type Camera } from "../onboarding/starter";
+import { MARKET_NAMES, REGIONS, regionFor } from "../lib/discovery";
 import { recordAction } from "./act";
 import { creatorForIdentity } from "./identity";
 import { forgetEvidence, recordVisible, revokeMemoryRule } from "../agent/personalHistory";
@@ -12,6 +13,7 @@ import { forgetEvidence, recordVisible, revokeMemoryRule } from "../agent/person
 type Creator=Doc<"creators">;
 type Limits={camera?:Camera;minutes?:10|30|60};
 type Change=Limits & {reset?:boolean};
+type SearchOrigin={choice:string;automatic:string;revision:number;choices:{id:string;label:string}[]};
 type Result={ok:boolean;body:string};
 type Entry={id:string;kind:"rule"|"note"|"record";source:"stated"|"inferred"|"summary";text:string;at:number};
 const version=(c:Creator)=>c.creativeChangedAt??c.creativePrefs?.updatedAt??0;
@@ -20,7 +22,7 @@ const stale={ok:false,body:"Your filming settings changed. Check the new values 
 
 export const creative=query({
   args:{},
-  handler:async(ctx):Promise<(Limits & {revision:number; entries:Entry[]})|null>=>{
+  handler:async(ctx):Promise<(Limits & {revision:number; entries:Entry[]; search:SearchOrigin})|null>=>{
     const c=await creatorForIdentity(ctx);
     if (!c || c.plan.status==="deleting") return null;
     const entries:Entry[]=[];
@@ -34,6 +36,10 @@ export const creative=query({
       entries.push({id:r._id,kind:"record",source:r.sourcePostIds.length?"inferred":"stated",text:r.text,at:r.at});
     }
     return {revision:version(c),minutes:c.creativePrefs?.minutes,camera:c.creativePrefs?.camera,
+      search:{
+        choice:c.discoveryRegion??"auto",automatic:regionFor(c.timezone),revision:c.discoveryChangedAt??0,
+        choices:REGIONS.map(id=>({id,label:MARKET_NAMES[id]})).sort((a,b)=>a.label.localeCompare(b.label)),
+      },
       entries:entries.sort((a,b)=>b.at-a.at)};
   },
 });
@@ -56,6 +62,39 @@ export const setFilming=mutation({
     const c=await creatorForIdentity(ctx);
     if (!c || c.plan.status==="deleting") return unavailable;
     return save(ctx,c,{camera:a.camera,minutes:a.minutes},a.revision,true);
+  },
+});
+
+export function searchRequest(text:string):string|null {
+  const words=text.trim().toLowerCase().replace(/[.!]+$/,"").replace(/\s+/g," ").replace(/^please /,"");
+  if(/^(?:reset|clear) my (?:tiktok |topic )?search (?:region|country)$/.test(words)) return "auto";
+  const country=words.match(/^(?:set (?:my )?(?:tiktok |topic )?search (?:country|region) to (.+)|use (.+) for (?:my )?(?:topic|tiktok) searches|search tiktok from (.+) from now on)$/);
+  if(!country) return null;
+  const name=(country[1]??country[2]??country[3]).replace(/^the /,"");
+  if(name==="uk") return "GB";
+  if(name==="usa") return "US";
+  if(name==="automatic") return "auto";
+  return REGIONS.find(code=>code.toLowerCase()===name || MARKET_NAMES[code].toLowerCase()===name)??null;
+}
+
+const searchStale={ok:false,body:"Your search region changed. Check the new value and try again."};
+async function saveSearch(ctx:MutationCtx,c:Creator,choice:string,revision:number,fromApp:boolean):Promise<Result>{
+  if(revision!==(c.discoveryChangedAt??0)) return searchStale;
+  if(choice!=="auto" && !REGIONS.includes(choice)) return {ok:false,body:"Choose a region from the list."};
+  const now=Math.max(Date.now(),revision+1);
+  const discoveryRegion=choice==="auto"?undefined:choice;
+  await ctx.db.patch(c._id,{discoveryRegion,discoveryChangedAt:now,updatedAt:now});
+  if(fromApp) await recordAction(ctx,{creatorId:c._id,kind:"settings.update",summary:"changed TikTok search region"});
+  const name=MARKET_NAMES[regionFor(c.timezone,discoveryRegion)];
+  return {ok:true,body:(discoveryRegion?"I’ll run your topic searches from "+name+".":"I’ll pick the search region automatically. Right now it’s "+name+".")+" Posts can still come from anywhere."};
+}
+
+export const setSearch=mutation({
+  args:{choice:v.string(),revision:v.number()},
+  handler:async(ctx,a):Promise<Result>=>{
+    const c=await creatorForIdentity(ctx);
+    if(!c || c.plan.status==="deleting") return unavailable;
+    return saveSearch(ctx,c,a.choice,a.revision,true);
   },
 });
 
@@ -85,6 +124,13 @@ export const fromMessage=internalMutation({
     if(!c || c.plan.status==="deleting" || !m || m.creatorId!==c._id || m.kind!=="inbound" ||
       m.direction!=="in" || m.memoryExcludedAt || m.withdrawnAt ||
       (m.surface==="imessage" && (m.contactEpoch??0)!==(c.contactEpoch??0))) return unavailable;
+    const origin=searchRequest(m.body);
+    if(origin) {
+      if(m.memoryProcessedAt || m.ts<=(c.discoveryChangedAt??0)) return searchStale;
+      const result=await saveSearch(ctx,c,origin,c.discoveryChangedAt??0,false);
+      if(result.ok) await ctx.db.patch(m._id,{memoryProcessedAt:Date.now(),filmingSetting:true});
+      return result;
+    }
     const requested=filmingRequest(m.body);
     if (!requested || m.memoryProcessedAt || m.ts<=version(c)) return stale;
     const next=requested.reset?{}:{camera:requested.camera??c.creativePrefs?.camera,minutes:requested.minutes??c.creativePrefs?.minutes};

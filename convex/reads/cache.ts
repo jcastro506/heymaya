@@ -1,6 +1,7 @@
 /** Internal cache. A claim can be replaced if its worker dies. Only the
  * current holder can publish or negatively cache a result. */
-import { internalQuery } from "../_generated/server";
+import { KINDS } from "./kinds";
+import { internalQuery, type QueryCtx, type MutationCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { internalMutation } from "../lib/functions";
@@ -10,7 +11,10 @@ import { v } from "convex/values";
 export const STALE_CLAIM_MS = 120_000;
 
 export function isNotFound(error: string): boolean {
-  return /\b404\b|not[_ ]found|account_deactivated|user (?:does not exist|not found)|no such user|couldn't find/i.test(error);
+  // A handle, caption or provider URL containing "404" is not a status.
+  const status=error.match(/\bHTTP\s+([45]\d\d)\b/i);
+  if(status) return status[1]==="404";
+  return /"(?:error|code)"\s*:\s*"(?:account_deactivated|not_found)"|^(?:user does not exist|user not found|no such user|account_deactivated|not_found)$/i.test(error.trim());
 }
 
 export function safeIssue(reason:string):string {
@@ -19,9 +23,45 @@ export function safeIssue(reason:string):string {
   const http=reason.match(/\bHTTP\s+([45]\d\d)\b/i);
   if(http) return "ScrapeCreators HTTP "+http[1];
   if(/rate limit/i.test(reason)) return "ScrapeCreators rate limit";
-  if(/time.?out|timed out/i.test(reason)) return "ScrapeCreators timed out";
+  if(/timed?[- ]?out|after \d+ms/i.test(reason)) return "ScrapeCreators timed out";
   if(/out of credits/i.test(reason)) return "ScrapeCreators out of credits";
+  if(reason.includes("unreadable vendor page")) return "unreadable vendor page";
+  if(reason.includes("vendor item too large")) return "vendor item too large";
   return "vendor unavailable";
+}
+
+const PAUSE_KEY="scrapecreators:retry";
+const provider=(a:{kind:string;key:string})=>a.kind!=="vendor.credits" && !a.key.startsWith("fixture:") &&
+  Object.prototype.hasOwnProperty.call(KINDS,a.kind);
+const pauseRow=(ctx:Pick<QueryCtx,"db">)=>ctx.db.query("syncState").withIndex("by_key",q=>q.eq("key",PAUSE_KEY)).first();
+
+async function held(ctx:Pick<QueryCtx,"db">,a:Request) {
+  if(!provider(a)) return null;
+  const row=await pauseRow(ctx);
+  if(!row) return null;
+  const [until,reason]=row.value.split("|");
+  return Number(until)>a.now?{state:"failed" as const,error:safeIssue(reason)}:null;
+}
+
+async function backoff(ctx:MutationCtx,a:{kind:string;key:string;now:number;retryAfterSec?:number},reason:string){
+  if(!provider(a)) return;
+  const wait=/HTTP 402|out of credits/.test(reason)?600:/HTTP 429|rate limit/.test(reason)?
+    Math.min(3600,Math.max(60,a.retryAfterSec??0)):0;
+  if(!wait) return;
+  const until=a.now+1000*wait;
+  const prev=await pauseRow(ctx);
+  if(prev && Number(prev.value.split("|")[0])>=until) return;
+  const data={key:PAUSE_KEY,updatedAt:a.now,value:until+"|"+reason};
+  if(prev) await ctx.db.replace(prev._id,data);
+  else await ctx.db.insert("syncState",data);
+}
+
+/** Reject structurally empty posts from a changed provider envelope.
+ * A genuinely empty page remains a valid, short-lived answer. */
+export function usablePage(kind:string,value:unknown):boolean {
+  if(!["account.posts","search.keyword","search.hashtag","search.top","trending.tiktok","sound.tiktokVideos"].includes(kind)) return true;
+  const posts=Array.isArray(value)?value:(value as {posts?:unknown}|null)?.posts;
+  return Array.isArray(posts) && (!posts.length || posts.some(p=>typeof p?.postId==="string" && !!p.postId.trim()));
 }
 
 type Request = {kind:string;key:string;now:number;owner?:Id<"creators">;maxAgeMs?:number;force?:boolean;refreshOf?:number};
@@ -39,7 +79,7 @@ export function stateFor(row:Doc<"readCache">|null,a:Request) {
   if (row.error && row.expiresAt>a.now) return {state:"failed" as const,error:safeIssue(row.error)};
   // Another worker may have already replaced the signed URL that failed.
   const force=a.force && (a.refreshOf===undefined || row.fetchedAt===undefined || row.fetchedAt<=a.refreshOf);
-  if (!force && !row.error && row.value!==undefined && row.fetchedAt!==undefined && row.fetchedAt<=a.now+5000 &&
+  if (!force && !row.error && row.value!==undefined && usablePage(row.kind,row.value) && row.fetchedAt!==undefined && row.fetchedAt<=a.now+5000 &&
     row.expiresAt>a.now && (a.maxAgeMs===undefined || a.now-row.fetchedAt<a.maxAgeMs))
     return {state:"fresh" as const,value:row.value,fetchedAt:row.fetchedAt,fixture:row.fixture};
   return {state:"stale" as const};
@@ -53,7 +93,11 @@ export const getFresh = internalQuery({
       if(!c || c.plan.status==="deleting") throw Error("private cache unavailable");
     }
     const row=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",a.kind).eq("key",a.key)).unique();
-    return stateFor(row,a);
+    const state=stateFor(row,a);
+    // A quota outage cannot invalidate good data. Check the pause only
+    // where the next step would create a new paid request.
+    if(state.state==="missing" || state.state==="stale") return (await held(ctx,a))??state;
+    return state;
   },
 });
 
@@ -68,6 +112,8 @@ export const claim = internalMutation({
     const prior=stateFor(row,a);
     if(prior.state==="fresh" || prior.state==="inFlight" || prior.state==="failed")
       return {claimed:false as const,...prior};
+    const paused=await held(ctx,a);
+    if(paused) return {claimed:false as const,...paused};
     const token=String(a.now)+"-"+Math.random().toString(36).slice(2);
     const pending={token,inFlightSince:a.now,expiresAt:a.now+STALE_CLAIM_MS,
       params:a.owner?{}:a.params,error:undefined,value:undefined,fetchedAt:undefined,fixture:undefined};
@@ -106,11 +152,20 @@ export const store = internalMutation({
 });
 
 export const fail = internalMutation({
-  args:{kind:v.string(),key:v.string(),error:v.string(),now:v.number(),token:v.string()},
+  args:{kind:v.string(),key:v.string(),error:v.string(),now:v.number(),token:v.string(),retryAfterSec:v.optional(v.number()),
+    charge:v.optional(v.object({credits:v.number(),costUsd:v.number(),costSource:v.union(v.literal("endpoint_table"),v.literal("vendor_reported")),creatorId:v.optional(v.id("creators"))}))},
   handler:async(ctx,a)=>{
     const row=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",a.kind).eq("key",a.key)).unique();
-    if(!row || row.token!==a.token || row.inFlightSince===undefined) return false;
     const error=safeIssue(a.error);
+    if(a.charge && a.charge.credits>0){
+      const {credits,costUsd,costSource,creatorId}=a.charge;
+      const c=creatorId?await ctx.db.get(creatorId):null;
+      await ctx.db.insert("costEvents",{vendor:"scrapecreators",kind:a.kind,at:a.now,units:credits,costUsd,costSource,
+        creatorId:c && c.plan.status!=="deleting"?creatorId:undefined,environment:process.env.ENVIRONMENT_NAME??"local",
+        succeeded:false,failureKind:"payload"});
+    }
+    if(!row || row.token!==a.token || row.inFlightSince===undefined) return false;
+    await backoff(ctx,a,error);
     await ctx.db.patch(row._id,{value:undefined,fetchedAt:undefined,inFlightSince:undefined,token:undefined,
       error,expiresAt:a.now+(isNotFound(error)?86_400_000:120_000)});
     return true;

@@ -33,6 +33,8 @@ export default defineSchema({
     beta: v.optional(v.object({ slot: v.number(), joinedAt: v.number(), adultConfirmedAt: v.number() })),
     betaAttempts: v.optional(v.object({ since: v.number(), count: v.number() })),
     starterIdea: v.optional(v.id("ideas")),
+    discoveryRegion: v.optional(v.string()),
+    discoveryChangedAt:v.optional(v.number()),
     creativeChangedAt: v.optional(v.number()),
     creativePrefs: v.optional(v.object({
       camera: v.optional(v.union(v.literal("hands"), v.literal("voice"), v.literal("face"))),
@@ -263,12 +265,15 @@ export default defineSchema({
     medianPace24h: v.optional(v.number()), // account baseline (§13.2); undefined = unknown
     baselineN: v.number(),
     lastSampledAt: v.optional(v.number()),
+    unavailableSince:v.optional(v.number()),
     lastPostedAt: v.optional(v.number()),
     status: v.union(v.literal("active"), v.literal("private"), v.literal("gone"), v.literal("removed")),
     createdAt: v.number(),
   })
     .index("by_creator", ["creatorId"])
-    .index("by_handle", ["platform", "handle"]),
+    .index("by_handle", ["platform", "handle"])
+    .index("by_owner_status", ["creatorId","status"])
+    .index("by_active_handle", ["status", "platform", "handle"]),
 
   // -------------------------------------------------------------- observations
   // Other people's posts with metrics, one row per sample (velocity is computed from repeats).
@@ -309,6 +314,7 @@ export default defineSchema({
     url: v.string(),
     createTime: v.number(),
     sampledAt: v.number(),
+    region: v.optional(v.string()),
     ageHours: v.number(),
     views: v.number(),
     likes: v.number(),
@@ -325,6 +331,8 @@ export default defineSchema({
     caption: v.optional(v.string()),
   })
     .index("by_post", ["platform", "postId", "sampledAt"])
+    .index("by_source_post", ["platform","postId","region","keywords"])
+    .index("by_topic", ["region","keywords","sampledAt"])
     .index("by_author", ["platform", "authorHandle", "sampledAt"])
     .index("by_sampledAt", ["sampledAt"]),
 
@@ -492,6 +500,8 @@ export default defineSchema({
       v.literal("win"),
     ),
     sourcePostIds: v.array(v.string()),
+    searchRegion:v.optional(v.string()),
+    searchTopic:v.optional(v.string()),
     trackedAccountId: v.optional(v.id("trackedAccounts")),
     clipId: v.optional(v.string()),
     calendarEventId: v.optional(v.string()),
@@ -506,7 +516,9 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_creator", ["creatorId", "createdAt"])
-    .index("by_creator_verdict", ["creatorId", "verdict"]),
+    .index("by_creator_verdict", ["creatorId", "verdict"])
+    .index("by_creator_post", ["creatorId","sourcePostIds"])
+    .index("by_creator_sound", ["creatorId","kind","createdAt"]),
 
   // --------------------------------------------------------------------- ideas
   ideas: defineTable({
@@ -994,6 +1006,7 @@ export default defineSchema({
    * (lib/functions.ts), repaired nightly (core/schedule.ts). Never written directly.
    */
   schedule: defineTable({
+    discoveryRegion: v.optional(v.string()),
     creatorId: v.id("creators"),
     paired: v.boolean(),
     pairedAt: v.optional(v.number()),

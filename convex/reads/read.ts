@@ -12,9 +12,10 @@ import { internal } from "../_generated/api";
 import { v } from "convex/values";
 import { KINDS, pathFor, type ReadKind } from "./kinds";
 import { fixtureKey, maxAge, partition, ttlFor } from "./policy";
-import { safeIssue } from "./cache";
+import { regionFor } from "../lib/discovery";
+import { safeIssue, usablePage } from "./cache";
 import { CREDITS_BY_PATH } from "../integrations/scrapeCreators/platforms/cross";
-import { getDefaultClient, ScrapeCreatorsClient } from "../integrations/scrapeCreators/client";
+import { getDefaultClient, ScrapeCreatorsClient, ScrapeCreatorsRateLimitError } from "../integrations/scrapeCreators/client";
 import { FixtureScrapeCreatorsClient, fixtureStoreFrom } from "../integrations/scrapeCreators/fixtureClient";
 import specFixtures from "../integrations/scrapeCreators/fixtures.spec.json";
 import recordedFixtures from "../integrations/scrapeCreators/fixtures.recorded.json";
@@ -149,10 +150,14 @@ export const read = internalAction({
     force: v.optional(v.boolean()),
     refreshOf: v.optional(v.number()),
   },
-  handler: async (ctx, { kind, params, creatorId, force, refreshOf }): Promise<{ value: unknown; cached: boolean; key: string; fetchedAt:number }> => {
+  handler: async (ctx, { kind, params, creatorId, force, refreshOf }): Promise<{ value: unknown; cached: boolean; key: string; fetchedAt:number; simulated?:boolean }> => {
     if (!Object.prototype.hasOwnProperty.call(KINDS,kind)) throw new Error(`unknown read kind: ${kind}`);
     const k = kind as ReadKind;
     const specEntry = KINDS[k] as (typeof KINDS)[ReadKind];
+    if(creatorId && !params?.region && ["search.keyword","search.top","search.hashtag","suggestions.tiktok"].includes(k)){
+      const row=await ctx.runQuery(internal.core.schedule.rowFor,{creatorId});
+      if(row) params={...params,region:regionFor(row.timezone,row.discoveryRegion)};
+    }
     const normalized = (specEntry.normalize as unknown as (p: Record<string, unknown>) => Record<string, unknown>)(params ?? {});
     // TikTok only (config/platforms): no Instagram read leaves here. Callers are gated first; this is the net.
     if (isInstagramRead(k, normalized)) throw new Error(`TikTok only: ${k}`);
@@ -171,14 +176,14 @@ export const read = internalAction({
     // Eval fixtures (the partnership gauntlet, the deals world) never reach ScrapeCreators or the shared
     // cache: a local deployment with EVAL_FAKES=1 answers them from the fake world. Real creators never get here.
     if (!fault && creatorId && process.env.EVAL_FAKES === "1" && process.env.ENVIRONMENT_NAME === "local" && await ctx.runQuery(internal.eval.fakes.isFixture, { creatorId })) {
-      return { value: fakeRead(k, normalized), cached: true, key, fetchedAt:now };
+      return { value: fakeRead(k, normalized), cached: true, key, fetchedAt:now, simulated:true };
     }
 
     // Replay (eval/replay.ts): a zero-credit simulation. The cached row answers whatever its age; a read
     // that was never cached is a named failure, never a vendor call. False in production and for every real creator.
     if (!fault && k !== "vendor.credits" && (await replayFor(ctx, creatorId))) {
       const hit = owner ? null : await ctx.runQuery(internal.eval.replay.cached, { kind:k, key:plain });
-      if (hit) return { value:hit.value, cached:true, key:plain, fetchedAt:hit.fetchedAt??now };
+      if (hit) return { value:hit.value, cached:true, key:plain, fetchedAt:hit.fetchedAt??now, simulated:true };
       await ctx.runMutation(internal.eval.replay.recordMiss, { creatorId: creatorId!, kind: k, key });
       throw new ReadFailed(k, key, "replay: not in the cache, and a zero-credit run never calls the vendor");
     }
@@ -201,6 +206,7 @@ export const read = internalAction({
         if(claim.state==="failed") throw new ReadFailed(k,key,"remembered: "+claim.error);
         continue;
       }
+      let charge:{credits:number;costUsd:number;costSource:"endpoint_table"|"vendor_reported";creatorId?:typeof creatorId}|undefined;
       try {
         // Inside the try: a missing key used to throw before it, leaving the claim in flight so
         // every reader of this key waited out the 24 s wait loop and then failed without a name.
@@ -212,7 +218,11 @@ export const read = internalAction({
         const path = pathFor(k, normalized);
         const reported = creditsCharged(value);
         const credits = fixture ? 0 : (reported ?? CREDITS_BY_PATH[path] ?? missingCost(path));
+        charge={credits,costUsd:credits*USD_PER_CREDIT,costSource:reported!==null?"vendor_reported":"endpoint_table",creatorId};
         const payload=slimForCache(value);
+        if(!usablePage(k,payload)) throw Error("unreadable vendor page");
+        // store counts the charge even for a fenced write.
+        charge=undefined;
         const fetchedAt=Date.now();
         const saved=await ctx.runMutation(internal.reads.cache.store, {
           kind: cacheKind,
@@ -230,7 +240,7 @@ export const read = internalAction({
         if(!saved) continue;
         return { value:payload, cached:false, key, fetchedAt };
       } catch (err) {
-        const held=await ctx.runMutation(internal.reads.cache.fail, { kind: cacheKind, key, token:claim.token,error:safeIssue(String(err)),now:Date.now() });
+        const held=await ctx.runMutation(internal.reads.cache.fail, { kind: cacheKind, key, token:claim.token,error:safeIssue(String(err)),charge,retryAfterSec:err instanceof ScrapeCreatorsRateLimitError?err.retryAfterSec??undefined:undefined,now:Date.now() });
         if(!held) continue;
         /**
          * Out of credits is the operator's to fix and stops everything at once. On 2026-09-24 it broke
