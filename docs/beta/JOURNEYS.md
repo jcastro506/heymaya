@@ -1,0 +1,89 @@
+# Creator journey rehearsal
+
+This is the offline release check for the [pilot plan](PLAN.md). It exercises the same Convex mutations and queries used by the app and the same signed webhook, job scheduler and delivery code used by the phone channel. Every creator, question, clip and provider response is synthetic. A pass establishes that the tested decisions hold under those inputs. Creator satisfaction, writing quality, conversion and physical delivery still need live checks.
+
+## Run it
+
+From the repository root with the lockfile dependencies installed, run the full rehearsal with one command.
+
+```sh
+node scripts/beta/journeys.mjs
+```
+
+The [runner](../../scripts/beta/journeys.mjs) executes 20 separate processes, one at a time, then a separate set of signed phone tests. It streams progress to stderr, emits a single aggregate JSON report to stdout on success and exits nonzero on failure. The report contains counts, fixed categories and test seeds. To keep a report, redirect stdout to a local file. No backend startup, sign-in, credentials, ports or deployed services are needed.
+
+The fast check runs ten creators for six days and all signed phone tests. It is also included by the existing Vitest test pattern.
+
+```sh
+node_modules/.bin/vitest run tests/beta/journeys --maxWorkers=1 --minWorkers=1
+```
+
+To replay cohort 7 or isolate one of the signed races, use the relevant command below. Cohort indices run from 0 through 19. A single cohort run still performs its full 28 days and the independent transport suite.
+
+```sh
+node scripts/beta/journeys.mjs --cohort=7
+node_modules/.bin/vitest run tests/beta/journeys/transport.test.ts -t 'delayed delivery'
+```
+
+A failing run indicates the affected test or cohort. Per-creator failures identify a synthetic seat and day where possible. Reproduce the failing path before changing the expected result. Keep a failing case as a regression test. Run the fast check and the complete rehearsal again after changes to enrollment, delivery, retention, expenses or contact rules.
+
+## What runs
+
+- [world.ts](../../tests/beta/journeys/world.ts) creates an in-memory database with the real schema and transaction limits, authenticated test identities, a virtual clock and a capturing HTTP transport. Outbound fetches only have scripted responses. Unrecognized network calls fail the audit even when a product handler catches the exception. The runner restricts the process environment. The tests override provider configuration, use fictional 555 numbers and invalid domains, and never open an external connection.
+- [cohort.ts](../../tests/beta/journeys/cohort.ts) scripts the outside events. The cohort seed is `170127 + 1009 × cohort`. Each creator has an independent stream seeded with `53 × seed + seat`. The exercise keeps production cryptography for invitation codes, pairing tokens and webhook signatures. Their values are excluded from reports.
+- [cohort.test.ts](../../tests/beta/journeys/cohort.test.ts) exercises each seat in a shared database for its cohort. It advances the clock through 28 calendar days starting October 19, 2026 or March 1, 2027, alternating daylight saving transitions. New York, Chicago, Denver, Phoenix, Los Angeles and Honolulu use local quiet hours. The test also checks daily, a few times a week, best-only and on-request pacing.
+- [transport.test.ts](../../tests/beta/journeys/transport.test.ts) runs independent signed conversations with fresh databases. These include a 50-person burst with a four-turn limit. Each test captures provider attempts and distinct accepted keys separately. An acceptance is the simulated provider's HTTP acknowledgement. Actual device delivery requires separate evidence.
+
+All 50 invitations in each full cohort go to distinct accounts. The scenarios cover a creator who does not get started, app-only use, a silent creator, a return after parking a project, an app pause, a phone opt-out, steady use, weekend filming, frequent questions and a calendar decision. Five people per cohort follow each profile, with variation in camera preference, available time, subject, pace, zone, dates, questions and replay. Their actions are scripted to exercise the product. Treat the profile mix as a coverage plan.
+
+Before setup the tests refuse missing adult acknowledgement, reject reuse of another person's invitation and guard access to the starter. They replay admission, setup and post actions, close enrollment without interrupting existing accounts, and check the 51st seat before and after a deletion. They inspect signed-out reads, another person's project, stale edits, parked work, manual bookings and the transition from a shot list to filmed, editing, ready and self-reported posting. Calendar fixtures exercise the server consent and decline paths. Device permission prompts and calendar writes are separate.
+
+The harness supplies prospective findings to the real message admission function every day, including quiet-hour attempts, concurrent submissions and retries. This deliberately raises the pressure on the contact rules. The tests check that active work blocks competing discovery, two ignored messages suppress further contact, paced sends respect the recipient's local date and the operator's switch also works after a message is queued. The final audit independently reconstructs cadence from persisted messages and cross-checks recipient, acceptance key, terminal job state and named holds. Each cohort exports one account page by page, checks ownership and redaction, erases another account after STOP and verifies its neighbor remains accessible.
+
+## Cases worth examining
+
+| Situation | Evidence checked |
+| --- | --- |
+| Two texts arrive in one burst while someone else names a foreign project | The real conversation tool moves only the sender's project to editing. Each creator gets one reply. The second account cannot read or change the first project. |
+| A creator sends three clips. The middle transfer fails and the last arrives first | The synthetic observations yield a cut from clip 3 at 3–5 seconds to clip 1 at 0–2 seconds. Clip 2 stays unavailable. The saved guide links to the correct project. Two watches enter the cost ledger, including reasoning tokens. The simulated nightly sweep leaves two source files at day six, removes both by day eight and deletes the guide at the thirty-day expiry. |
+| The first export exceeds the size limit | No download or watch occurs. The failure is visible. A smaller replacement yields one edit guide. A transfer completing after STOP leaves no stored video or guide. |
+| A provider is overloaded, rate-limits a send or accepts it but loses the response | Each retry reuses the original key. The capturing service records three distinct acceptances over six attempts. An asynchronous failure can arrive early or name the first bubble of a longer message. It clears the success marker and records a delivery error. |
+| The writer fails for two people while a third is asking for help | A third creator still receives a reply. One retry recovers the first question. The other reaches a visible terminal failure after two attempts and sends one failure notice. A new question works after recovery. Failed model calls remain separately visible with unknown costs. |
+| A pairing callback repeats, or STOP races a queued message, a delayed RESUME or a multipart delivery | Duplicate callbacks do not create another greeting or STOP receipt. No later bubble leaves after permission changes. A newer STOP beats a queued RESUME. The creator can explicitly return without an old provider failure revoking that new consent. |
+| All 50 creators ask at once, with ten redeliveries | All questions enter before dispatch. No more than four simulated writer calls run together. Every account gets one answer and every job finishes. |
+
+## Regression history
+
+Signed replays exposed a duplicate pairing error, a stale RESUME reopening a stopped conversation, a deletion farewell that bypassed STOP and a missing failure callback for the first bubble of a multipart send. Each path now has a regression test. The test clock also had to stop jumping to the next delayed task while an upload or writer was still in flight. Otherwise a simulated retry could run before the test had a chance to restore the provider.
+
+## Observed run
+
+The revision 2 working-tree run on December 17, 2026 UTC used Node 22.14.0, Vitest 3.2.7 and convex-test 0.0.56. It included the phone receipt changes in `2a43fb92`. All 20 cohorts and 16 additional signed tests passed. The following counts cover the cohorts alone.
+
+| Coverage | Count |
+| --- | --- |
+| People | 1,000 accounts across 28,000 creator-days, 800 paired, 200 unpaired |
+| Access | 1,000 missing adult acknowledgements rejected, 40 attempts beyond the seat cap blocked, 20 closed-invite checks |
+| Project state | 900 starters opened, 800 filmed, 800 editing, 100 parked and resumed |
+| Scripted posts | 600 first self-reports, including 302 by day seven, plus 300 second self-reports. No duplicate posting effects in 900 retries |
+| Ownership | 1,800 blocked foreign project reads or writes, 800 stale edits refused, 40 signed-out reads refused |
+| Inbound | 3,885 signed events including 545 replays, 3,340 stored inbound rows |
+| Discretionary | 36,066 candidate submissions, 33,277 held at admission, 144 withdrawn at dispatch, 2,645 accepted |
+| Retry | 2,500 competing submissions, 2,789 additional replays of admitted candidates suppressed |
+| Permission | 100 app pauses, 100 STOPs, 100 STOP receipts, 40 explicit resumptions |
+| Calendar | 60 declined, 40 consented reminders |
+| Outbound | 800 greetings, 2,440 direct responses, including replies to control commands. Across all outbound categories the transport accepted 6,825 individual parts |
+| Before account cleanup | 8,509 finished jobs, 20,878 scheduled tasks observed, no unhandled network calls or failed jobs |
+| Leaving | 20 ownership-checked exports over 520 pages, 20 isolated purges without another message |
+
+Candidate counts exclude replies, setup, explicit reminders and the additional replay of each admitted candidate. Transport attempts count individual bubbles. One logical message may contain several. The separate outage tests intentionally create failed jobs and delivery failures and check that they stay visible.
+
+An earlier run over the same seeds returned identical counts for signed events, published reports, proactive attempts, admission holds, dispatch holds, accepted messages and completed jobs. The repeat added stronger checks for permission, profile distribution across time zones and individual bubble receipts. With the updated timer, the maximum simulated job age changed from 120,002 ms to 16,590 ms. This reflects test scheduling. It says nothing about production latency.
+
+## What remains outside this check
+
+- Convex Test serializes transactions in memory. The harness advances scheduled functions and explicitly drains delivery jobs. Worker timing, contention in a deployed database, physical phone delays and carrier rate limits require staging or device tests. The reported maximum job age uses the virtual clock. It varies with the event loop and cannot establish a latency target.
+- The app side uses authenticated backend calls. Native sign-in and logout, widgets, the share extension, accessibility, installation, permission dialogs, real calendar writes and TestFlight need separate verification.
+- The candidate text, model responses and video observations are fixtures. The movie header is sufficient for duration checks. The exercise cannot evaluate real video interpretation, model judgment, the value of a discovery, a full scout run, live social data, inbox access or cached provider freshness. See the [cache checks](CACHE.md) and [operator plan](OPERATIONS.md).
+- The ordinary cohort writer uses the repository fake model, which bypasses provider billing. Zero cost events in that report mean no paid calls were exercised. The separate transport tests exercise known watch estimates and unknown failed calls. Production margin needs real usage and provider reconciliation.
+- The results are aggregate fixture counts. Self-reports have no verified TikTok match. No pride, retention, conversion or causal lift can be inferred. Follow the staged pilot and human review gates in the [plan](PLAN.md) before expanding access.

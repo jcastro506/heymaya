@@ -108,3 +108,9 @@ The same original eight-second file returned all four correct intervals again. O
 - A signed failure on bubble one used to vanish after bubble two was sent. Store each Linq part, including the final album, immediately against the owning message. First-part reactions resolve their own idea. A receipt error wins over a later success write and prevents further delivery retries.
 - Unknown ids get four bounded lookups for the callback-before-response race. A chat id on its own never revokes someone's permission. An old pairing, inbound id, different chat or replay after fresh consent cannot pause the current owner. Receipt rows go away with the conversation or account.
 - The signed journey suite caught this before launch. All 14 transport cases at the fix and four additional receipt tests passed. Clean checkpoint passed guards, both TypeScript targets, lint on changed files and 1,844 tests in 230 suites, with two pre-existing skips. HTTP delivery remained simulated.
+
+### Rehearsal and design direction · December 17
+
+- Ran the full [28-day rehearsal](JOURNEYS.md) independently over a clean archive of 2a43fb92 plus the harness. Twenty groups of 50 fictional creators, 3,885 signed events, 8,509 settled jobs, 16 additional phone cases, zero failed jobs, zero unexpected network. The same scenarios passed twice in the working checkout. Repeats measure reproducibility. They do not increase the count of distinct creators.
+- The fast 17-case check, guards, lint on that harness and the root typecheck passed separately. A 50-creator simultaneous burst included ten duplicate callbacks. The writer ran once per creator. This is a functional test with scripted provider responses.
+- Split sprint 8 into acquisition, a dedicated explanation and conversion pass with personalized opportunities, and an iPhone visual and identity pass including the temporary logo replacement. Human conversion, real willingness to pay and physical iMessage delivery remain open.
