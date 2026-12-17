@@ -197,7 +197,7 @@ final class OnboardingModel {
           self.connectSeen = self.answered("connectSeen")
           self.watchSeen = self.answered("watchSeen")
           self.calendarAnswered = false
-          self.nearbySeen = self.answered("nearbySeen") || Nearby.answered
+          self.nearbySeen = self.answered("nearbySeen")
         }
         self.loaded = value != nil
         self.loadFailed = value == nil

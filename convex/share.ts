@@ -1,7 +1,7 @@
 /**
  * M5: the two native doors into the conversation (app spec §7.4, §10.1).
  *
- * - **Send to Maya** (the share extension): a TikTok or Instagram post shared from those apps
+ * - **Send to Maya** (the share extension): a TikTok post shared from the app
  *   reaches her exactly as if they'd texted her the link, and her read comes back in Messages.
  *   The extension holds a creator-scoped token, never the Clerk session and never a creator id.
  * - **Ask Maya** (every object screen): logged as a Reacted action with a 10-minute window, then
@@ -13,10 +13,10 @@
 
 import { platformOn } from "./config/platforms";
 import { v } from "convex/values";
-import { httpAction, internalQuery } from "./_generated/server";
+import { httpAction, internalQuery, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./lib/functions";
 import { internal } from "./_generated/api";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import { creatorForIdentity } from "./core/identity";
 import { configuredLines, herLine } from "./core/imessage";
 import { recordAction } from "./core/act";
@@ -31,6 +31,10 @@ import { clip } from "./lib/clip";
 
 export const SHARES_PER_DAY = 25; // a person sharing, not a script
 export const SHARE_DEDUPE_MS = 10 * 60_000;
+export const SHARE_LIFETIME_MS = 72 * 3_600_000;
+const MAX_SHARE_BYTES = 16_384;
+const tokenHash = (token: string) => sha256("maya.share.v2\n" + token);
+const ownerHash = (subject: string) => sha256("maya.owner.v1\n" + subject);
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -52,76 +56,131 @@ export function nextAwake(now: number, timezone: string, quiet: { start: string;
 
 /** Pure: only a TikTok post link; everything else is refused with a reason. */
 export function shareTarget(url: string): { ok: true; url: string; platform: "tiktok" | "instagram" } | { ok: false; reason: string } {
-  const link = parseLink(clip(url.trim(), 500));
-  if (!link || !platformOn(link.platform)) return { ok: false, reason: "only TikTok posts can be sent to Maya" };
+  const unsupported = { ok: false, reason: "only TikTok posts can be sent to Maya" } as const;
+  // The sheet extracts a single URL, never a block of free text. Strip tracking and
+  // canonicalize the full video URL before recording an action or checking repeats.
+  if (url.length > 4_096) return unsupported;
+  const raw = url.trim().split(/[?#]/, 1)[0];
+  const full = /^https?:\/\/(?:(?:www|m)\.)?tiktok\.com\/@([\w.-]+)\/video\/(\d+)\/?$/i.exec(raw);
+  const short = /^https?:\/\/((?:vt|vm)\.tiktok\.com\/|(?:www\.|m\.)?tiktok\.com\/t\/)([\w-]+)\/?$/i.exec(raw);
+  if (!full && !short) return unsupported;
+  const canonical = full
+    ? "https://www.tiktok.com/@" + full[1].toLowerCase() + "/video/" + full[2]
+    : "https://" + short![1].toLowerCase() + short![2] + "/";
+  const link = parseLink(canonical);
+  if (!link || link.platform !== "tiktok" || !platformOn(link.platform) || link.url !== canonical) return unsupported;
   return { ok: true, url: link.url, platform: link.platform };
 }
 
 // ------------------------------------------------------------------ the extension's token
 
-/** The app mints it after sign-in and puts it in the App Group; a new one replaces the old. */
+function available(c: Doc<"creators"> | null): c is Doc<"creators"> {
+  return c !== null && c.plan.status !== "deleting" && c.plan.status !== "canceled";
+}
+
+/** Check the capability in the very transaction that reads personal data or writes the
+ * inbound message. A preflight lookup followed by a call with creatorId races revocation. */
+async function forGrant(ctx: Pick<QueryCtx, "db">, hash: string): Promise<Doc<"creators"> | null> {
+  const c = await ctx.db.query("creators").withIndex("by_share_token", (q) => q.eq("shareToken.hash", hash)).unique();
+  if (!available(c) || !c.shareToken) return null;
+  const age = Date.now() - c.shareToken.issuedAt;
+  return age >= 0 && age < SHARE_LIFETIME_MS ? c : null;
+}
+
+/** The signed-in app may bind minting to the expected Clerk subject. A stale request
+ * dispatched by the client after a switch can never rotate the next creator's grant. */
 export const mintShareToken = mutation({
-  args: {},
-  handler: async (ctx): Promise<{ ok: boolean; token?: string }> => {
+  args: { expectedOwner: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; token?: string; owner?: string; expiresAt?: number }> => {
     const c = await creatorForIdentity(ctx);
-    if (!c) return { ok: false };
+    if (!available(c)) return { ok: false };
+    const owner = await ownerHash(c.clerkUserId);
+    if (a.expectedOwner !== undefined && owner !== a.expectedOwner) return { ok: false };
     const token = randomToken();
-    await ctx.db.patch(c._id, { shareToken: { hash: await sha256(token), issuedAt: Date.now() } });
-    return { ok: true, token };
+    const issuedAt = Date.now();
+    await ctx.db.patch(c._id, { shareToken: { hash: await tokenHash(token), issuedAt } });
+    return { ok: true, token, owner, expiresAt: issuedAt + SHARE_LIFETIME_MS };
   },
 });
 
-export const creatorForShareToken = internalQuery({
+/** Logout can finish after Clerk signs out. Only possession of this exact grant can
+ * disconnect it. Replaying the request after rotation leaves the replacement intact. */
+export const revokeShareToken = internalMutation({
   args: { hash: v.string() },
-  handler: async (ctx, a): Promise<Id<"creators"> | null> => {
-    const c = (await ctx.db.query("creators").withIndex("by_share_token", (q) => q.eq("shareToken.hash", a.hash)).first()) as Doc<"creators"> | null;
-    return c && c.plan.status !== "deleting" && c.plan.status !== "canceled" ? c._id : null;
+  handler: async (ctx, { hash }): Promise<void> => {
+    const c = await forGrant(ctx, hash);
+    if (c) await ctx.db.patch(c._id, { shareToken: undefined });
   },
 });
 
 // ------------------------------------------------------------------ Send to Maya
 
 export const receive = internalMutation({
-  args: { creatorId: v.id("creators"), url: v.string(), note: v.optional(v.string()), app: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; answersAt?: number; duplicate?: boolean }> => {
-    const creator = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!creator) return { ok: false, reason: "not found" };
+  // Only the internal product rehearsal supplies a creatorId. HTTP supplies a digest alone.
+  args: { creatorId: v.optional(v.id("creators")), hash: v.optional(v.string()), url: v.string(), note: v.optional(v.string()), app: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; status?: number; reason?: string; answersAt?: number; duplicate?: boolean }> => {
+    const creator = a.hash !== undefined ? await forGrant(ctx, a.hash) : a.creatorId ? await ctx.db.get(a.creatorId) : null;
+    if (!available(creator) || (a.hash !== undefined && a.creatorId !== undefined)) {
+      return { ok: false, status: 401, reason: "open Maya to reconnect sharing" };
+    }
+    if (creator.channel.optedOutAt !== undefined) return { ok: false, status: 403, reason: "texts are off" };
+    if (!creator.channel.paired) return { ok: false, status: 409, reason: "connect Messages in Maya first" };
+    const creatorId = creator._id;
     const now = Date.now();
-    const recent = (await ctx.db.query("userActions").withIndex("by_creator_at", (q) => q.eq("creatorId", a.creatorId).gte("at", now - 86_400_000)).collect()) as Doc<"userActions">[];
-    const shares = recent.filter((r) => r.kind === "share");
-    if (shares.length >= SHARES_PER_DAY) return { ok: false, reason: `that's ${SHARES_PER_DAY} today; send more tomorrow` };
+    const shares = await ctx.db.query("userActions")
+      .withIndex("by_creator_at", (q) => q.eq("creatorId", creatorId).gte("at", now - 86_400_000))
+      .filter((q) => q.eq(q.field("kind"), "share")).order("desc").take(SHARES_PER_DAY);
     if (shares.some((r) => r.objectId === a.url && now - r.at < SHARE_DEDUPE_MS)) return { ok: true, duplicate: true };
+    if (shares.length >= SHARES_PER_DAY) return { ok: false, reason: "that's " + SHARES_PER_DAY + " today. Send more tomorrow" };
 
     // Exactly as if they'd texted her the link: their note is their own words, in the same message.
-    const note = clip((a.note ?? "").trim(), 280);
+    const note = [...(a.note ?? "").trim()].slice(0, 280).join("");
     const surface = creator.channel.kind === "imessage" ? "imessage" : "telegram";
-    const { messageId } = await writeInbound(ctx, { creatorId: a.creatorId, surface, body: note ? `${a.url}\n${note}` : a.url, ts: now });
-    await recordAction(ctx, { creatorId: a.creatorId, kind: "share", source: "share_ext", objectId: a.url, summary: `sent you a post from ${a.app ?? "their phone"}${note ? ` with a note` : ""}` });
+    const { messageId } = await writeInbound(ctx, { creatorId, surface, body: note ? `${a.url}\n${note}` : a.url, ts: now });
+    await recordAction(ctx, { creatorId, kind: "share", source: "share_ext", objectId: a.url, summary: `sent you a post from ${a.app ?? "their phone"}${note ? ` with a note` : ""}` });
     const answersAt = nextAwake(now, creator.timezone, creator.quietHours ?? THRESHOLDS.quietHoursDefault);
-    await ctx.runMutation(internal.core.jobs.enqueue, { kind: "converse", idempotencyKey: `converse:${messageId}`, creatorId: a.creatorId, payloadJson: JSON.stringify({ messageId, kind: "share" }), runAfter: answersAt });
+    await ctx.runMutation(internal.core.jobs.enqueue, { kind: "converse", idempotencyKey: `converse:${messageId}`, creatorId, payloadJson: JSON.stringify({ messageId, kind: "share" }), runAfter: answersAt });
     return { ok: true, answersAt };
   },
 });
 
-const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {
+  status,
+  headers: { "content-type": "application/json", "cache-control": "private, no-store", "vary": "authorization" },
+});
 
-/** POST /share  Authorization: Bearer <share token>  {"url": "...", "note": "...", "app": "TikTok"} */
+async function requestHash(req: Request): Promise<string | null> {
+  const match = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get("authorization") ?? "");
+  return match ? tokenHash(match[1]) : null;
+}
+
+/** POST /share. The bearer is confined to the authorization header, even for logout. */
 export const shareHttp = httpAction(async (ctx, req) => {
-  const auth = req.headers.get("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!/^[0-9a-f]{64}$/.test(token)) return json(401, { ok: false, reason: "open Maya once to connect sharing" });
-  const creatorId = await ctx.runQuery(internal.share.creatorForShareToken, { hash: await sha256(token) });
-  if (!creatorId) return json(401, { ok: false, reason: "open Maya once to connect sharing" });
-  let body: { url?: unknown; note?: unknown; app?: unknown };
+  const hash = await requestHash(req);
+  if (!hash) return json(401, { ok: false, reason: "open Maya to reconnect sharing" });
+  const invalid = () => json(400, { ok: false, reason: "nothing to send" });
+  let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as typeof body;
+    if (Number(req.headers.get("content-length")) > MAX_SHARE_BYTES) return invalid();
+    const bytes = await req.arrayBuffer();
+    if (bytes.byteLength > MAX_SHARE_BYTES) return invalid();
+    body = JSON.parse(new TextDecoder().decode(bytes));
+    if (!body || typeof body !== "object" || Array.isArray(body)) return invalid();
   } catch {
-    return json(400, { ok: false, reason: "nothing to send" });
+    return invalid();
   }
-  const target = shareTarget(String(body.url ?? ""));
+  if (body.action === "revoke" && Object.keys(body).length === 1) {
+    await ctx.runMutation(internal.share.revokeShareToken, { hash });
+    return json(200, { ok: true });
+  }
+  if ("action" in body || typeof body.url !== "string" || (body.note !== undefined && typeof body.note !== "string")) return invalid();
+  const target = shareTarget(body.url);
   if (!target.ok) return json(400, target);
-  const r = await ctx.runMutation(internal.share.receive, { creatorId, url: target.url, note: typeof body.note === "string" ? body.note : undefined, app: typeof body.app === "string" ? clip(body.app, 20) : undefined });
-  if (!r.ok) return json(429, r);
+  const note = typeof body.note === "string" ? body.note.trim() : undefined;
+  if (note && /[\ud800-\udfff]/u.test(note)) return invalid();
+  if (note && [...note].length > 280) return json(400, { ok: false, reason: "keep your note to 280 characters" });
+  const r = await ctx.runMutation(internal.share.receive, { hash, url: target.url, note, app: "TikTok" });
+  if (!r.ok) return json(r.status ?? 429, { ok: false, reason: r.reason });
   return json(200, { ok: true, duplicate: Boolean(r.duplicate), later: r.answersAt !== undefined && r.answersAt > Date.now() + 60_000 });
 });
 
@@ -171,7 +230,7 @@ export const devMintShareToken = internalMutation({
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c || !(c.clerkUserId ?? "").startsWith("eval")) throw new Error("dev tokens are for eval personas only");
     const token = randomToken();
-    await ctx.db.patch(a.creatorId, { shareToken: { hash: await sha256(token), issuedAt: Date.now() } });
+    await ctx.db.patch(a.creatorId, { shareToken: { hash: await tokenHash(token), issuedAt: Date.now() } });
     return token;
   },
 });
@@ -198,17 +257,20 @@ const WIDGET_POSTS = 3;
 
 /** What the home-screen widget shows. Read-only, the creator's own rows only; nothing here that isn't a stored fact. */
 export const widgetData = internalQuery({
-  args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<WidgetData> => {
+  args: { hash: v.string() },
+  handler: async (ctx, { hash }): Promise<WidgetData | null> => {
+    const creator = await forGrant(ctx, hash);
+    if (!creator) return null;
+    const creatorId = creator._id;
     const now = Date.now();
-    const upcoming = ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", now)).take(20)) as Doc<"calendarBlocks">[])
+    const upcoming = ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).gte("start", now)).take(20)) as Doc<"calendarBlocks">[])
       .filter((b) => b.status !== "deleted" && b.kind === "film");
     const firm = (b: Doc<"calendarBlocks">) => b.status === "confirmed" || b.status === "moved";
     const chosen = [...upcoming.filter(firm), ...upcoming.filter((b) => !firm(b))].slice(0, WIDGET_BLOCKS).sort((x, y) => x.start - y.start);
     const hookOf = (i: Doc<"ideas">) => clip((i.version as { hook?: string } | undefined)?.hook ?? i.messageText, 90);
     const blockView = async (b: Doc<"calendarBlocks">): Promise<WidgetBlock> => {
       const idea = b.ideaId ? ((await ctx.db.get(b.ideaId)) as Doc<"ideas"> | null) : null;
-      const ours = idea && idea.creatorId === a.creatorId ? idea : null;
+      const ours = idea && idea.creatorId === creatorId ? idea : null;
       return { kind: b.kind, start: b.start, end: b.end, title: b.title.replace(/^(film|edit|post)( \(experiment\))?: /, ""), hook: ours ? hookOf(ours) : null, ideaId: ours ? String(ours._id) : null, booked: Boolean(b.consentAt) };
     };
     const blocks = await Promise.all(chosen.map(blockView));
@@ -216,13 +278,13 @@ export const widgetData = internalQuery({
     const headline = upcoming.find(firm) ?? upcoming[0] ?? null;
     const nextBlock = headline ? await blockView(headline) : null;
 
-    const unseen = await unseenIdeas(ctx, a.creatorId, now);
-    const open = unseen[0] ?? ((await ctx.db.query("ideas").withIndex("by_creator_status", (q) => q.eq("creatorId", a.creatorId).eq("status", "sent")).order("desc").first()) as Doc<"ideas"> | null);
+    const unseen = await unseenIdeas(ctx, creatorId, now);
+    const open = unseen[0] ?? ((await ctx.db.query("ideas").withIndex("by_creator_status", (q) => q.eq("creatorId", creatorId).eq("status", "sent")).order("desc").first()) as Doc<"ideas"> | null);
     const link = open?.evidenceLinks[0] ?? null;
     const coverPlatform = link ? (link.includes("instagram.com") ? "instagram" : link.includes("tiktok.com") ? "tiktok" : null) : null;
     const fitWhy = open?.fitWhy.trim() ? clip(open.fitWhy.trim(), 140) : null;
 
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(WIDGET_POSTS)) as Doc<"ownPosts">[];
+    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creatorId)).order("desc").take(WIDGET_POSTS)) as Doc<"ownPosts">[];
     const lastPosts = await Promise.all(posts.map(async (p): Promise<WidgetPost> => ({
       id: String(p._id), platform: p.platform, createTime: p.createTime, views: p.metrics.views,
       multiple: typeof p.multiple === "number" && Number.isFinite(p.multiple) ? p.multiple : null,
@@ -243,10 +305,8 @@ export const widgetData = internalQuery({
 
 /** GET /widget  Authorization: Bearer <share token>. The widget refreshes itself; no push needed. */
 export const widgetHttp = httpAction(async (ctx, req) => {
-  const auth = req.headers.get("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!/^[0-9a-f]{64}$/.test(token)) return json(401, { ok: false, reason: "open Maya once" });
-  const creatorId = await ctx.runQuery(internal.share.creatorForShareToken, { hash: await sha256(token) });
-  if (!creatorId) return json(401, { ok: false, reason: "open Maya once" });
-  return json(200, { ok: true, ...(await ctx.runQuery(internal.share.widgetData, { creatorId })) });
+  const hash = await requestHash(req);
+  const data = hash ? await ctx.runQuery(internal.share.widgetData, { hash }) : null;
+  if (!data) return json(401, { ok: false, reason: "open Maya once" });
+  return json(200, { ok: true, ...data });
 });

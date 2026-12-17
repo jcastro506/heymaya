@@ -669,16 +669,17 @@ private struct CalendarStep: View {
 
 /// The words, kept out of the view so the copy test can read them.
 enum NearbyWords {
-  static let title = "Maya keeps an eye on what's happening near you."
-  static let subtitle = "Markets, races, festivals. Wherever you are that week."
-  static let allow = "Allow location"
-  static let later = "No problem. You can turn it on later in Settings."
+  static let title = "Want ideas for events near you?"
+  static let subtitle = "When you open Maya, share your city and region about once a day for event searches. The city expires after a week. Turn it off anytime in Maya’s Settings."
+  static let allow = "Share my city"
+  static let later = "City sharing couldn’t start. You can skip it and try again in Maya’s Settings."
 }
 
 private struct NearbyStep: View {
   let model: OnboardingModel
   @State private var busy = false
   @State private var problem: String?
+  @State private var request: Task<Void, Never>?
 
   var body: some View {
     StepFrame(step: .nearby, kicker: "Near you", title: NearbyWords.title, subtitle: NearbyWords.subtitle) {
@@ -686,17 +687,26 @@ private struct NearbyStep: View {
       Problem(text: problem)
     } footer: {
       PrimaryButton(title: NearbyWords.allow, busy: busy) {
-        Task {
-          busy = true
-          let ok = model.preview ? true : await Nearby.shared.ask()
+        let session = MayaAuthProvider.confirmedSession
+        busy = true
+        request = Task {
+          let ok = model.preview ? true : await Nearby.shared.ask(for: session)
+          guard !Task.isCancelled, model.preview || session == MayaAuthProvider.confirmedSession else { return }
           busy = false
-          if !ok { problem = NearbyWords.later }
-          model.nearbySeen = true
+          if ok {
+            request = nil
+            model.nearbySeen = true
+            if !model.preview { await Nearby.shared.refresh() }
+          } else { problem = NearbyWords.later }
         }
       }
-      Button("Not now") { model.nearbySeen = true }
-        .font(MayaFont.callout).foregroundStyle(Palette.muted)
+      Button("Not now") {
+        request?.cancel()
+        model.nearbySeen = true
+      }
+      .font(MayaFont.callout).foregroundStyle(Palette.muted)
     }
+    .onDisappear { request?.cancel() }
   }
 }
 

@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
+    ShareStore.shared.purgeLegacy()
     let model = ShareModel(context: extensionContext)
     let host = UIHostingController(rootView: ShareSheet(model: model))
     addChild(host)
@@ -22,10 +23,15 @@ final class ShareViewController: UIViewController {
 @MainActor
 @Observable
 final class ShareModel {
-  enum Phase: Equatable { case finding, ready(url: String, platform: String), sending, sent(later: Bool), failed(String) }
+  enum Phase: Equatable { case finding, ready(url: String, platform: String), sending, sent(String), failed(String) }
   var phase: Phase = .finding
   var note = ""
+  let attempt = ShareAttempt()
+  private var finished = false
   private weak var context: NSExtensionContext?
+
+  var remaining: Int { 280 - note.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count }
+  var canSend: Bool { if case .ready = phase { return remaining >= 0 }; return false }
 
   init(context: NSExtensionContext?) { self.context = context }
 
@@ -36,7 +42,10 @@ final class ShareModel {
       if p.hasItemConformingToTypeIdentifier(UTType.url.identifier), let u = try? await p.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL { candidates.append(u.absoluteString) }
       if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier), let t = try? await p.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String { candidates.append(t) }
     }
-    if let found = ShareLink.postLink(in: candidates) {
+    guard !finished else { return }
+    if !attempt.isCurrent {
+      phase = .failed(ShareLink.reconnect)
+    } else if let found = ShareLink.postLink(in: candidates) {
       phase = .ready(url: found.url, platform: found.platform)
     } else {
       phase = .failed(ShareLink.notAPost)
@@ -44,32 +53,29 @@ final class ShareModel {
   }
 
   func send() async {
-    guard case .ready(let url, let platform) = phase else { return }
-    guard let token = ShareLink.token else { phase = .failed("Open Maya once so she knows it's you, then share again."); return }
-    guard let convexURL = Bundle.main.object(forInfoDictionaryKey: "MayaConvexURL") as? String, let endpoint = ShareLink.shareEndpoint(convexURL: convexURL) else { phase = .failed("Something's off with this build."); return }
+    guard !finished, canSend, case .ready(let url, _) = phase else { return }
     phase = .sending
-    var req = URLRequest(url: endpoint)
-    req.httpMethod = "POST"
-    req.setValue("application/json", forHTTPHeaderField: "content-type")
-    req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
-    req.httpBody = try? JSONSerialization.data(withJSONObject: ["url": url, "note": note.trimmingCharacters(in: .whitespacesAndNewlines), "app": platform])
-    struct Reply: Decodable { let ok: Bool; let reason: String?; let later: Bool? }
-    do {
-      let (data, _) = try await URLSession.shared.data(for: req)
-      let r = try JSONDecoder().decode(Reply.self, from: data)
-      if r.ok {
-        phase = .sent(later: r.later ?? false)
-        try? await Task.sleep(for: .seconds(1.4))
-        context?.completeRequest(returningItems: nil)
-      } else {
-        phase = .failed(r.reason.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "That didn't go through. Try again?")
-      }
-    } catch {
-      phase = .failed("Couldn't reach Maya. Check your connection and try again.")
+    let result = await attempt.send(url: url, note: note)
+    guard !finished else { return }
+    note = ""
+    switch result {
+    case .failed(let reason):
+      phase = .failed(reason)
+      return
+    case .duplicate: phase = .sent("Already shared. Check Messages for her reply.")
+    case .practice: phase = .sent("Practice complete. Nothing was sent.")
+    case .sent(let later): phase = .sent(later ? "Sent. She'll reply after quiet hours." : "Sent. She'll text you.")
     }
+    try? await Task.sleep(for: .seconds(1.6))
+    cancel()
   }
 
-  func cancel() { context?.completeRequest(returningItems: nil) }
+  func cancel() {
+    guard !finished, phase != .sending else { return }
+    note = ""
+    finished = true
+    context?.completeRequest(returningItems: nil)
+  }
 }
 
 struct ShareSheet: View {
@@ -85,11 +91,16 @@ struct ShareSheet: View {
           TextField("Add a note (optional)", text: $model.note, axis: .vertical)
             .lineLimit(1...3)
             .textFieldStyle(.roundedBorder)
-          Text("She'll text you her take in Messages.").font(.footnote).foregroundStyle(.secondary)
+          if model.remaining < 40 {
+            Text(model.remaining >= 0 ? "\(model.remaining) characters left" : "Trim \(-model.remaining) characters to send.")
+              .font(.caption).foregroundStyle(model.remaining < 0 ? Color.red : Color.secondary)
+          }
+          Text(model.attempt.isPractice ? "Practice only. Nothing leaves this phone." : "She'll text you her take in Messages.")
+            .font(.footnote).foregroundStyle(.secondary)
         }
         if case .sending = model.phase { ProgressView("Sending…").frame(maxWidth: .infinity) }
-        if case .sent(let later) = model.phase {
-          Label(later ? "Sent. She'll text you in the morning." : "Sent. She'll text you.", systemImage: "checkmark.circle.fill")
+        if case .sent(let message) = model.phase {
+          Label(message, systemImage: "checkmark.circle.fill")
             .font(.headline).foregroundStyle(.green)
         }
         if case .failed(let reason) = model.phase {
@@ -101,10 +112,12 @@ struct ShareSheet: View {
       .navigationTitle("Send to Maya")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancel() } }
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { model.cancel() }.disabled(model.phase == .sending)
+        }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Send") { Task { await model.send() } }
-            .disabled({ if case .ready = model.phase { return false }; return true }())
+          Button(model.attempt.isPractice ? "Practice" : "Send") { Task { await model.send() } }
+            .disabled(!model.canSend)
         }
       }
     }

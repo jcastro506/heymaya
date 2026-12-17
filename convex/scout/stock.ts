@@ -28,7 +28,7 @@ import { momentsOf } from "../onboarding/moments";
 import { multiplesHold } from "../calendar/firstIdeas";
 import { pairedRows } from "../core/schedule";
 import { isAfterNote } from "../agent/consolidate";
-import { upcomingLocal } from "./local";
+import { nearbySource, upcomingLocal } from "./local";
 import { spreadDelays, HOURLY_SPREAD_MS } from "../core/fanout";
 
 const D = 86_400_000;
@@ -154,7 +154,7 @@ export function parseStock(raw: string, n: number, allowedLinks: string[], have:
 
 export const inputs = internalQuery({
   args: { creatorId: v.id("creators"), now: v.number() },
-  handler: async (ctx, a): Promise<{ fresh: number; target: number; have: string[]; passed: string[]; lane: Array<{ kind: string; text: string; link: string }>; trends: Array<{ verdict: string; hook: string; what: string; link: string }>; calendar: string[]; life: string[]; haveTexts: string[]; local: Array<{ line: string; link: string }>; soon: string[] } | null> => {
+  handler: async (ctx, a): Promise<{ fresh: number; target: number; have: string[]; passed: string[]; lane: Array<{ kind: string; text: string; link: string }>; trends: Array<{ verdict: string; hook: string; what: string; link: string }>; calendar: string[]; life: string[]; haveTexts: string[]; nearbyScope?: string; local: Array<{ line: string; link: string }>; soon: string[] } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
     const ideas = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("createdAt", a.now - 90 * D)).take(300)) as Doc<"ideas">[];
@@ -171,20 +171,21 @@ export const inputs = internalQuery({
       if (t && t.status === "live" && t.recipe) trends.push({ verdict: p.verdict, hook: p.hook, what: clip(t.recipe.what, 200), link: t.examples[0]?.url ?? "" });
     }
     const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now).lte("start", a.now + STOCK.momentsAheadMs)).take(40)) as Doc<"calendarEvents">[];
-    const near = await upcomingLocal(ctx, a.creatorId, a.now);
+    const near = await upcomingLocal(ctx, c, a.now);
     const shown = events.filter((e) => e.status === "active" && e.class !== "private" && e.class !== "routine");
     // Coming up within two weeks and no idea since then names it: worth one idea even when the stock is full.
     const ideaTexts = ideas.map((i) => ({ at: i.createdAt, about: (i.version as { about?: string } | undefined)?.about, text: `${hookOf(i)} ${String((i.version as { why?: string } | undefined)?.why ?? "")}` }));
     const soon = [
       ...shown.filter((e) => e.start - a.now <= STOCK.soonMs).map((e) => ({ title: e.title, since: e.createdAt, start: e.start })),
-      ...(await ctx.db.query("localEvents").withIndex("by_creator_date", (q) => q.eq("creatorId", a.creatorId).gte("date", new Date(a.now).toISOString().slice(0, 10)).lte("date", new Date(a.now + STOCK.soonMs).toISOString().slice(0, 10))).take(10) as Doc<"localEvents">[]).map((e) => ({ title: e.title, since: e.foundAt, start: Date.parse(e.date) })),
+      ...near.filter((e) => Date.parse(e.date) <= a.now + STOCK.soonMs).map((e) => ({ title: e.title, since: e.foundAt, start: Date.parse(e.date) })),
     ].filter((s) => !ideaTexts.some((t) => coversSoon(t, s))).map((s) => s.title).slice(0, 2);
     return {
       fresh, target: stockTarget(ppw),
       have: ideas.filter((i) => i.status !== "passed").map(hookOf).slice(0, 60),
       passed: ideas.filter((i) => i.status === "passed").map(hookOf).slice(0, 20),
       lane, trends,
-      local: near.map((e) => ({ line: `${e.title} (${e.date}, in ${e.days} days, ${e.place}) · ${e.why}`, link: e.url })),
+      ...(near.length ? { nearbyScope: near[0].scope } : {}),
+      local: near.map((e) => ({ line: `${e.title} (${e.date}, in ${e.days} days) · ${e.why}`, link: e.url })),
       soon,
       calendar: shown.map((e) => `${e.title} (${new Date(e.start).toISOString().slice(0, 10)}, in ${Math.round((e.start - a.now) / D)} days)`).slice(0, 8),
       // What they told her about their life (plans, a move, a race): in the brief, not only deep in the prefix.
@@ -197,9 +198,12 @@ export const inputs = internalQuery({
 });
 
 export const write = internalMutation({
-  args: { creatorId: v.id("creators"), ideas: v.array(v.object({ hook: v.string(), why: v.string(), shoot: v.string(), evidencePostIds: v.array(v.string()), link: v.string() })), model: v.string(), about: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), ideas: v.array(v.object({ hook: v.string(), why: v.string(), shoot: v.string(), evidencePostIds: v.array(v.string()), link: v.string() })), model: v.string(), nearbyScope: v.optional(v.string()), about: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ideaIds: Id<"ideas">[] }> => {
     const now = Date.now();
+    // A model request that straddled a change of city or consent cannot create a new idea.
+    if (a.nearbyScope !== undefined && nearbySource(await ctx.db.get(a.creatorId), now)?.scope !== a.nearbyScope)
+      return { ideaIds: [] };
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(300)) as Doc<"ownPosts">[];
     const normals = normalsByPlatform(posts, now);
     const have = new Set(((await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(300)) as Doc<"ideas">[]).map((x) => String((x.version as { hook?: string } | undefined)?.hook ?? "").trim().toLowerCase()).filter(Boolean));
@@ -256,13 +260,15 @@ export const topUp = internalAction({
       "JSON only.",
     ].join("\n\n");
     const spec = REGISTRY.writer;
+    if (i.nearbyScope && !(await ctx.runQuery(internal.scout.local.stillCurrent, { creatorId: a.creatorId, scope: i.nearbyScope })))
+      return { added: 0, reason: "nearby preference changed" };
     const r = await callModel(ctx, { creatorId: a.creatorId, purpose: "idea_stock", model: spec.primary, temperature: 0.6, maxTokens: 1400, timeoutMs: 45_000, apiKey: process.env.OPENROUTER_API_KEY ?? "", messages: [{ role: "system", content: prefix }, { role: "user", content: brief }] });
     if (!r.ok) return { added: 0, reason: `no answer: ${r.reason ?? "model error"}` };
     const allowed = [...i.lane.map((l) => l.link), ...i.trends.map((t) => t.link), ...i.local.map((l) => l.link)].filter(Boolean);
     const ideas = parseStock(r.content, need, allowed, [...i.have, ...i.passed], full);
     if (!ideas.length) return { added: 0, reason: "the model gave no usable ideas" };
     // A "soon" idea remembers what it was for, so the same race or festival never gets a second one from this path.
-    const w = await ctx.runMutation(internal.scout.stock.write, { creatorId: a.creatorId, ideas, model: spec.primary, ...(soonOnly ? { about: aboutOf(ideas, i.soon) } : {}) });
+    const w = await ctx.runMutation(internal.scout.stock.write, { creatorId: a.creatorId, ideas, model: spec.primary, ...(i.nearbyScope ? { nearbyScope: i.nearbyScope } : {}), ...(soonOnly ? { about: aboutOf(ideas, i.soon) } : {}) });
     return { added: w.ideaIds.length, reason: `topped up to ${i.fresh + w.ideaIds.length} of ${i.target}` };
   },
 });

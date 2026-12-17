@@ -60,7 +60,7 @@ struct WidgetData: Codable, Equatable {
 enum WidgetState: Equatable {
   case ready
   case signedOut
-  /// Couldn't reach the server and there is nothing saved to show.
+  /// No personal fallback after a failed refresh.
   case unreachable
 }
 
@@ -71,8 +71,11 @@ struct MayaEntry: TimelineEntry {
   /// Downsampled JPEG bytes, fetched by the provider (views can't load URLs).
   var ideaCover: Data? = nil
   var postCovers: [String: Data] = [:]
-  /// When the data is a saved copy because the last refresh failed, how old it is.
+  /// Only old visual test fixtures use savedAt. The live provider never persists a copy.
   var savedAt: Date? = nil
+  var grantID: UUID?
+  var validUntil: Date?
+  var sample = false
 }
 
 /// Links into the app (apps/ios/Maya/App/Router.swift parses these).
@@ -125,9 +128,9 @@ enum WidgetImages {
   static let maxBytes = 3_000_000
   static let timeout: TimeInterval = 8
 
-  static func fetch(_ urlString: String?, maxPixel: Int, session: URLSession = .shared) async -> Data? {
-    guard let s = urlString, let url = URL(string: s), url.scheme == "https" || url.scheme == "http" else { return nil }
-    var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: timeout)
+  static func fetch(_ urlString: String?, maxPixel: Int, session: URLSession = ShareNetwork.session) async -> Data? {
+    guard let s = urlString, let url = URL(string: s), url.scheme == "https", url.user == nil, url.password == nil else { return nil }
+    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
     req.setValue("image/*", forHTTPHeaderField: "accept")
     guard let (data, response) = try? await session.data(for: req),
           (response as? HTTPURLResponse)?.statusCode == 200,

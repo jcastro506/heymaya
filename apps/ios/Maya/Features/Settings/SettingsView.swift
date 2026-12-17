@@ -44,7 +44,10 @@ struct SettingsView: View {
       } footer: {
         Text("iPhone shares busy times for 21 days from one calendar. Google Calendar also shares short event titles, which Maya can review for filming ideas. If both are connected, sessions go on Google.")
       }
-      if !Fixtures.enabled { AccountExportSection() }
+      if !Fixtures.enabled {
+        NearbySection()
+        AccountExportSection()
+      }
       Section("Plan") {
         if settings.beta == true { LabeledContent("Creator beta", value: "Complimentary") }
         else { NavigationLink { PlanView() } label: { LabeledContent("Your plan", value: settings.planName) } }
@@ -191,5 +194,69 @@ enum SessionActions {
     } catch {
       return "That didn't go through. Check your connection and try again."
     }
+  }
+}
+
+/// A separate choice for event ideas. A calendar or a market selected in Deals never enables it.
+private struct NearbySection: View {
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.openURL) private var openURL
+  @State private var starting = false
+  @State private var stopping = false
+  @State private var problem: String?
+  private let nearby = Nearby.shared
+
+  var body: some View {
+    Section {
+      switch nearby.setting {
+      case .off:
+        LabeledContent("City sharing", value: "Off on this iPhone")
+        Button("Share my city") {
+          let session = MayaAuthProvider.confirmedSession
+          starting = true
+          problem = nil
+          Task {
+            let ok = await nearby.ask(for: session)
+            guard session == MayaAuthProvider.confirmedSession else { return }
+            starting = false
+            if ok { await nearby.refresh() }
+            else if nearby.setting == .off, !stopping {
+              problem = "Check your connection and iPhone location permission, then try again."
+            }
+          }
+        }.disabled(starting || stopping)
+        if problem != nil, let url = URL(string: UIApplication.openSettingsURLString) {
+          Button("Open iPhone Settings") { openURL(url) }
+        }
+      case .thisPhone, .anotherPhone:
+        LabeledContent("City sharing", value: nearby.setting == .thisPhone ? "This iPhone" : "Another device")
+        stopButton("Stop sharing and forget city")
+      case .stopping:
+        Text("Sharing has stopped on this phone. Maya still needs a connection to clear the city on your account. We’ll retry when you reopen the app.")
+        stopButton("Retry clearing city")
+      }
+      if let problem { Text(problem).font(MayaFont.caption).foregroundStyle(Palette.err) }
+    } header: {
+      Text("Nearby event ideas")
+    } footer: {
+      Text("On days you open Maya, your phone can share your city and region for event searches and suggestions. Maya and her search and language providers never get your coordinates. Your city and matches expire after a week without a refresh. Saved ideas stay on your list.")
+    }
+    .task(id: phase) { if phase == .active { await nearby.inspect() } }
+  }
+
+  private func stopButton(_ title: String) -> some View {
+    Button(title, role: .destructive) {
+      let session = MayaAuthProvider.confirmedSession
+      stopping = true
+      problem = nil
+      Task {
+        let ok = await nearby.stop(for: session)
+        guard session == MayaAuthProvider.confirmedSession else { return }
+        stopping = false
+        if !ok, nearby.setting == .anotherPhone {
+          problem = "Your sharing settings changed on another device. Check them before trying again."
+        }
+      }
+    }.disabled(stopping)
   }
 }

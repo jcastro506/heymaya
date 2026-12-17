@@ -1,9 +1,11 @@
+import ClerkKit
 import ConvexMobile
 import SwiftUI
 
 /// Signed out → the welcome screen. Signed in → onboarding until they're set up (M3), then the tabs.
 struct RootView: View {
-  @State private var auth: AuthState<String> = .loading
+  private enum Phase { case loading, unauthenticated, authenticated }
+  @State private var auth = Phase.loading
   @State private var router = Router()
   @Environment(\.scenePhase) private var scenePhase
 
@@ -24,7 +26,19 @@ struct RootView: View {
     }
     // Their booked sessions onto the phone's calendar, and busy times back, every time the app opens.
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active, case .authenticated = auth { Task { await CalendarSync.sync(); await Nearby.shared.refresh() } }
+      guard phase == .active, !Fixtures.enabled, OnboardingPreview.step == nil else { return }
+      MayaAuthProvider.reconcile()
+      if auth == .authenticated, let session = MayaAuthProvider.confirmedSession {
+        ShareSetup.ensureToken()
+        Task {
+          guard MayaAuthProvider.confirmedSession == session else { return }
+          await CalendarSync.sync()
+        }
+        Task {
+          guard MayaAuthProvider.confirmedSession == session else { return }
+          await Nearby.shared.refresh()
+        }
+      }
     }
   }
 
@@ -36,23 +50,35 @@ struct RootView: View {
       case .unauthenticated:
         WelcomeView()
       case .authenticated:
-        OnboardingGate()
+        if let session = MayaAuthProvider.confirmedSession {
+          OnboardingGate().id(session.binding)
+        } else {
+          LaunchView()
+        }
       }
     }
-    .animation(.smooth(duration: 0.25), value: stateKey)
+    .onChange(of: Clerk.shared.isLoaded, initial: true) { _, loaded in
+      if loaded { MayaAuthProvider.reconcile() }
+    }
+    .onChange(of: MayaAuthProvider.confirmedSession, initial: true) { previous, session in
+      if previous != nil { router = Router() }
+      guard let session else { return }
+      ShareSetup.ensureToken()
+      Task {
+        guard MayaAuthProvider.confirmedSession == session else { return }
+        await Nearby.shared.refresh()
+      }
+    }
     .task {
       for await state in convex.authState.values {
-        auth = state
-        if case .authenticated = state { await ShareSetup.ensureToken() }
+        switch state {
+        case .loading: auth = .loading
+        case .unauthenticated:
+          if auth == .authenticated { MayaAuthProvider.authorizationLost() }
+          auth = .unauthenticated
+        case .authenticated: auth = .authenticated
+        }
       }
-    }
-  }
-
-  private var stateKey: Int {
-    switch auth {
-    case .loading: 0
-    case .unauthenticated: 1
-    case .authenticated: 2
     }
   }
 }
@@ -76,6 +102,8 @@ struct MainTabs: View {
         .tabItem { Label("You", systemImage: "person.crop.circle") }
         .tag(AppTab.you)
     }
+    // A new creator row may only exist once onboarding has finished.
+    .onAppear { if OnboardingPreview.step == nil { ShareSetup.ensureToken() } }
   }
 }
 

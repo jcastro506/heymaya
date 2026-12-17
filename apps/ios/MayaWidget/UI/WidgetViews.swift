@@ -22,20 +22,16 @@ struct MayaWidgetView: View {
   }
 
   @ViewBuilder private var content: some View {
-    switch family {
-    case .accessoryCircular: NewIdeasCircular(entry: entry)
-    case .accessoryRectangular: blockFirst ? AnyView(ShootRectangular(entry: entry)) : AnyView(IdeaRectangular(entry: entry))
-    case .accessoryInline: InlineLine(entry: entry, blockFirst: blockFirst)
-    default:
-      if entry.state != .ready || entry.data == nil {
-        StateCard(entry: entry, family: family)
-      } else if let data = entry.data {
-        switch family {
-        case .systemSmall: SmallView(entry: entry, data: data, blockFirst: blockFirst)
-        case .systemMedium: MediumView(entry: entry, data: data)
-        default: LargeView(entry: entry, data: data)
-        }
+    if !WidgetPrivacy.personalized(family) {
+      MayaShortcut(family: family, blockFirst: blockFirst)
+    } else if entry.state == .ready, let data = entry.data {
+      if family == .systemMedium {
+        MediumView(entry: entry, data: data)
+      } else {
+        LargeView(entry: entry, data: data)
       }
+    } else {
+      StateCard(entry: entry, family: family)
     }
   }
 }
@@ -46,11 +42,7 @@ struct MayaWidgetBackground: View {
   var blockFirst = false
 
   var body: some View {
-    if family == .systemSmall, entry.state == .ready, let data = entry.data, SmallView.showsIdea(data, blockFirst: blockFirst, now: entry.date) {
-      IdeaBackdrop(cover: entry.ideaCover)
-    } else {
-      WarmGround()
-    }
+    if family == .systemSmall { BrandGradient() } else { WarmGround() }
   }
 }
 
@@ -63,27 +55,6 @@ struct WarmGround: View {
       Palette.ground
       RadialGradient(colors: [Palette.coral.opacity(0.16), .clear], center: .topTrailing, startRadius: 0, endRadius: 220)
       RadialGradient(colors: [Palette.purple.opacity(0.12), .clear], center: .bottomLeading, startRadius: 0, endRadius: 260)
-    }
-  }
-}
-
-/// The idea's cover, full-bleed, with a scrim so white text reads on any photo. Without a cover,
-/// a deep brand gradient (never a broken image, never a grey box).
-struct IdeaBackdrop: View {
-  let cover: Data?
-  var body: some View {
-    ZStack {
-      if let img = cover.flatMap(UIImage.init(data:)) {
-        Color.clear.overlay {
-          Image(uiImage: img).resizable().widgetAccentedRenderingMode(.accentedDesaturated).aspectRatio(contentMode: .fill)
-        }
-        .clipped()
-        LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .black.opacity(0.0), location: 0.3),
-                               .init(color: .black.opacity(0.35), location: 0.55), .init(color: .black.opacity(0.82), location: 1)],
-                       startPoint: .top, endPoint: .bottom)
-      } else {
-        BrandGradient()
-      }
     }
   }
 }
@@ -221,84 +192,51 @@ private func savedLine(_ entry: MayaEntry) -> String? {
   return "Updated \(mins / (60 * 24))d ago"
 }
 
-// MARK: - Small
+// MARK: - StandBy and Lock Screen
 
-struct SmallView: View {
-  let entry: MayaEntry
-  let data: WidgetData
-  var blockFirst = false
-
-  /// The one thing to do next: a shoot within the next 12 hours wins; otherwise the best idea.
-  static func showsIdea(_ data: WidgetData, blockFirst: Bool, now: Date = .now) -> Bool {
-    guard data.bestIdea != nil else { return false }
-    guard let b = data.nextBlock else { return !blockFirst }
-    if blockFirst { return false }
-    return Date(timeIntervalSince1970: b.start / 1000).timeIntervalSince(now) > 12 * 3600
-  }
+/// The shortcut doesn't accept an entry, so even a pre-upgrade timeline can't supply
+/// private labels, counts, image data, accessibility content or object identifiers.
+struct MayaShortcut: View {
+  let family: WidgetFamily
+  let blockFirst: Bool
 
   var body: some View {
-    if Self.showsIdea(data, blockFirst: blockFirst, now: entry.date), let idea = data.bestIdea {
-      idea_(idea)
-    } else if let b = data.nextBlock {
-      block(b)
-    } else {
-      StateCard(entry: entry, family: .systemSmall)
-    }
-  }
-
-  private func idea_(_ idea: WidgetData.Idea) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top) {
-        FlowerMark(size: 24)
-        Spacer(minLength: 4)
-        if data.newIdeas > 0 { Pill(text: "\(data.newIdeas) new", color: Palette.coral, solid: true) }
-      }
-      Spacer(minLength: 6)
-      Text(idea.isNew ? "New idea" : "Her pick")
-        .font(.system(size: 11, weight: .bold, design: .rounded))
-        .foregroundStyle(.white.opacity(0.78))
-        .padding(.bottom, 2)
-      Text(idea.hook)
-        .font(.system(size: 16, weight: .bold, design: .rounded))
+    let title = blockFirst ? "Plan a shoot" : "Find an idea"
+    let icon = blockFirst ? "video.fill" : "lightbulb.fill"
+    Group {
+      switch family {
+      case .accessoryCircular:
+        ZStack {
+          AccessoryWidgetBackground()
+          Image(systemName: icon).font(.headline).widgetAccentable()
+        }
+      case .accessoryRectangular:
+        VStack(alignment: .leading, spacing: 3) {
+          Label("Maya", systemImage: icon).font(.headline).widgetAccentable()
+          Text(title).font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      case .accessoryInline:
+        Label("Maya · " + title, systemImage: icon)
+      default:
+        VStack(alignment: .leading, spacing: 4) {
+          HStack {
+            FlowerMark(size: 26).frame(width: 36, height: 36).background(Palette.ground, in: Circle())
+            Spacer()
+            Image(systemName: "arrow.up.right").font(.headline)
+          }
+          Spacer(minLength: 4)
+          Label("Maya", systemImage: icon).font(.caption.weight(.bold)).widgetAccentable()
+          Text(title).font(.system(size: 21, weight: .bold, design: .rounded))
+            .lineLimit(2).minimumScaleFactor(0.75)
+        }
         .foregroundStyle(.white)
-        .lineLimit(4)
-        .minimumScaleFactor(0.8)
-        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-        .widgetAccentable()
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    .widgetURL(WidgetLinks.idea(idea.id))
-  }
-
-  private func block(_ b: WidgetData.Block) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top) {
-        Image(systemName: "video.fill")
-          .font(.system(size: 12, weight: .bold))
-          .foregroundStyle(.white)
-          .frame(width: 28, height: 28)
-          .background(Palette.purple, in: Circle())
-          .widgetAccentable()
-        Spacer(minLength: 4)
-        if !b.booked { Pill(text: "Not booked", color: Palette.coral) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
       }
-      Spacer(minLength: 6)
-      Kicker(text: "Next shoot")
-      Text(WidgetWords.day(b.start, now: entry.date))
-        .font(.system(size: 22, weight: .bold, design: .rounded))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1).minimumScaleFactor(0.7)
-      Text(WidgetWords.time(b.start))
-        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
-        .foregroundStyle(Palette.purple)
-      Text(b.hook ?? b.title)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(Palette.muted)
-        .lineLimit(2)
-        .padding(.top, 3)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    .widgetURL(WidgetLinks.block(b))
+    .widgetURL(blockFirst ? WidgetLinks.today : WidgetLinks.ideas)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Maya, " + title)
   }
 }
 
@@ -627,8 +565,8 @@ struct StateCard: View {
   private var words: (title: String, detail: String, icon: String?) {
     switch entry.state {
     case .signedOut: return ("Open Maya to connect", "Your ideas and shoots will show up here.", nil)
-    case .unreachable: return ("Can't reach Maya", "Trying again in a few minutes.", "wifi.slash")
-    case .ready: return ("She's watching your niche", "New ideas and your next shoot land here.", nil)
+    case .unreachable: return ("Can't reach Maya", "Check your connection and open Maya.", "wifi.slash")
+    case .ready: return ("Pick a first idea", "Open Maya to plan a post or a shoot.", nil)
     }
   }
 
@@ -701,78 +639,5 @@ struct StateCard: View {
     .padding(12)
     .background(Palette.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .accessibilityHidden(true)
-  }
-}
-
-// MARK: - Lock screen
-
-struct NewIdeasCircular: View {
-  let entry: MayaEntry
-  var body: some View {
-    let n = entry.data?.newIdeas ?? 0
-    ZStack {
-      AccessoryWidgetBackground()
-      VStack(spacing: -1) {
-        Image(systemName: "lightbulb.fill").font(.system(size: 11, weight: .semibold))
-        if entry.state == .ready {
-          Text("\(n)").font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit()).minimumScaleFactor(0.6)
-          Text("new").font(.system(size: 9, weight: .semibold, design: .rounded))
-        }
-      }
-    }
-    .widgetURL(WidgetLinks.ideas)
-    .accessibilityLabel(entry.state == .ready ? WidgetWords.newIdeas(n) : "Open Maya")
-  }
-}
-
-struct IdeaRectangular: View {
-  let entry: MayaEntry
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      if let idea = entry.data?.bestIdea {
-        Label(entry.data.map { $0.newIdeas > 0 ? WidgetWords.newIdeas($0.newIdeas) : "Her pick" } ?? "Her pick", systemImage: "lightbulb.fill")
-          .font(.system(size: 13, weight: .bold, design: .rounded))
-          .widgetAccentable()
-        Text(idea.hook).font(.system(size: 13)).lineLimit(2)
-      } else {
-        Label("Maya", systemImage: "lightbulb.fill").font(.system(size: 13, weight: .bold, design: .rounded)).widgetAccentable()
-        Text(entry.state == .signedOut ? "Open Maya to connect" : "No new ideas yet").font(.system(size: 13)).lineLimit(2)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .widgetURL(entry.data?.bestIdea.map { WidgetLinks.idea($0.id) } ?? WidgetLinks.ideas)
-  }
-}
-
-struct ShootRectangular: View {
-  let entry: MayaEntry
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      if let b = entry.data?.nextBlock {
-        Label(WidgetWords.when(b.start, now: entry.date), systemImage: "video.fill")
-          .font(.system(size: 13, weight: .bold, design: .rounded))
-          .widgetAccentable()
-        Text(b.hook ?? b.title).font(.system(size: 13)).lineLimit(2)
-      } else {
-        Label("Next shoot", systemImage: "video.fill").font(.system(size: 13, weight: .bold, design: .rounded)).widgetAccentable()
-        Text(entry.state == .signedOut ? "Open Maya to connect" : "Nothing booked yet").font(.system(size: 13)).lineLimit(2)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .widgetURL(entry.data?.nextBlock.map(WidgetLinks.block) ?? WidgetLinks.today)
-  }
-}
-
-struct InlineLine: View {
-  let entry: MayaEntry
-  let blockFirst: Bool
-  var body: some View {
-    if blockFirst, let b = entry.data?.nextBlock {
-      Label("Shoot \(WidgetWords.when(b.start, now: entry.date))", systemImage: "video.fill")
-    } else if let n = entry.data?.newIdeas, n > 0 {
-      Label(WidgetWords.newIdeas(n), systemImage: "lightbulb.fill")
-    } else {
-      Label("Maya", systemImage: "lightbulb.fill")
-    }
   }
 }

@@ -90,7 +90,7 @@ export const requestDelete = mutation({
  * bundles, payment identifiers, vendor responses or another person's comments. */
 const creatorFields = [
   "firstName lastName email phone handles niche timezone quietHours attentionPace messagingPausedAt messageConsentAt",
-  "accountTypes creativePrefs discoveryRegion localScout filmPrefs noEditBlock videoReplies textFirstPace preferredSendHour",
+  "accountTypes creativePrefs discoveryRegion filmPrefs noEditBlock videoReplies textFirstPace preferredSendHour",
   "tone mode notes growthPlan taste affinities experiments lanes createdAt updatedAt usageConsent",
 ].join(" ");
 
@@ -165,6 +165,7 @@ function fields(row: DataRow, allowlist: string) {
 function creatorRecord(c: Doc<"creators">) {
   return {
     ...fields(c, creatorFields),
+    nearbyEnabled: c.nearbyConsent?.enabled === true,
     membership: { status: c.plan.status, pilot: Boolean(c.beta), tier: c.plan.tier ?? null },
     paired: c.channel.paired,
   };

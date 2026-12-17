@@ -14,6 +14,7 @@ import { v } from "convex/values";
 import { HOURLY_SPREAD_MS, spreadDelays } from "../core/fanout";
 import { eventDescription, ideaForEvent } from "./eventBody";
 import { namesIt } from "../scout/stock";
+import { nearbySource } from "../scout/local";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -63,7 +64,8 @@ export const inputsFor = internalQuery({
     const skipped = skippedPlans(past.filter((b) => b.status !== "deleted").map((b) => ({ ideaId: b.ideaId ? String(b.ideaId) : null, planKey: b.planKey ?? null, kind: b.kind, filmed: Boolean(b.filmedAt) })), thisKey);
     // What each idea is for, when that's dated inside the window: a "soon" idea names it (about); a local idea links its page and names it.
     const today = new Date(a.now).toISOString().slice(0, 10);
-    const local = (await ctx.db.query("localEvents").withIndex("by_creator_date", (q) => q.eq("creatorId", a.creatorId).gte("date", today).lte("date", new Date(horizon).toISOString().slice(0, 10))).take(20)) as Doc<"localEvents">[];
+    const source = nearbySource(creator, a.now);
+    const local = source ? (await ctx.db.query("localEvents").withIndex("by_creator_date", (q) => q.eq("creatorId", a.creatorId).gte("date", today).lte("date", new Date(horizon).toISOString().slice(0, 10))).take(20)).filter((event) => event.scope === source.scope) : [];
     const dated = [
       ...local.map((e) => ({ title: e.title, date: e.date, url: e.url })),
       ...events.filter((e) => e.status === "active" && e.start >= a.now).map((e) => ({ title: e.title, date: new Date(e.start).toISOString().slice(0, 10), url: "" })),

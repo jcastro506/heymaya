@@ -47,6 +47,8 @@ export default defineSchema({
     shareToken: v.optional(v.object({ hash: v.string(), issuedAt: v.number() })),
     /** A1: each platform's account type from their public profile (weekly), for the setup advice. */
     accountTypes: v.optional(v.object({ tiktok: v.optional(v.union(v.literal("personal"), v.literal("creator"), v.literal("business"))), instagram: v.optional(v.union(v.literal("personal"), v.literal("creator"), v.literal("business"))), checkedAt: v.number() })),
+    /** Nearby is opt-in. A fresh revision replaces all older device grants. The opaque scope changes with the city. */
+    nearbyConsent: v.optional(v.object({ revision: v.string(), enabled: v.boolean(), scope: v.optional(v.string()) })),
     /** Where their phone says they are (the app, with their permission): a city, never coordinates. Stale after a week. */
     whereNow: v.optional(v.object({ place: v.string(), at: v.number() })),
     /** scout/local: the last weekly look for what's on near them (where, how many found, and why). */
@@ -648,7 +650,8 @@ export default defineSchema({
   // What's on near them (scout/local, weekly): an event from a web page, its date said on that page.
   localEvents: defineTable({
     creatorId: v.id("creators"),
-    place: v.string(),
+    place: v.optional(v.string()), // legacy rows only
+    scope: v.optional(v.string()), // requires the current, unexpired nearbyConsent.scope
     title: v.string(),
     date: v.string(), // YYYY-MM-DD, the first day, as the page says it
     url: v.string(),
