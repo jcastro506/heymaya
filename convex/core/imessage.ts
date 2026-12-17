@@ -272,14 +272,56 @@ export const recordLine = internalMutation({
   },
 });
 
-/** A send the vendor accepted and then failed (message.failed): named on the row, never silent. */
-export const markFailedByVendorId = internalMutation({
-  args: { channelMessageId: v.string(), reason: v.string() },
-  handler: async (ctx, a): Promise<{ found: boolean }> => {
-    const row = (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first()) as Doc<"messages"> | null;
-    if (!row) return { found: false };
-    await ctx.db.patch(row._id, { deliveredAt: undefined, deliveryError: a.reason });
-    return { found: true };
+/** Bind every accepted part to the original owner before starting the next one.
+ * The HTTP response can race a STOP, deletion, or reassignment of this number.
+ * Keep a receipt for a past send but never patch the new owner's chat. */
+export const linqPart = internalMutation({
+  args: {
+    messageId: v.id("messages"), phone: v.string(),
+    vendorId: v.string(), chatId: v.string(),
+    health: v.optional(v.string()), line: v.optional(v.string()),
+  },
+  handler: async (ctx, a): Promise<Id<"creators"> | null> => {
+    const row = await ctx.db.get(a.messageId);
+    if (!row || row.direction !== "out") return null;
+    const c = await ctx.db.get(row.creatorId);
+    if (!c || c.plan.status === "deleting") return null;
+    const prior = await ctx.db.query("phoneReceipts").withIndex("by_vendor", q => q.eq("vendorId", a.vendorId)).unique();
+    if (prior && (prior.messageId !== a.messageId || prior.creatorId !== row.creatorId || prior.chatId !== a.chatId)) {
+      await ctx.db.patch(a.messageId, { failedReceiptAt: Date.now(), deliveryError: "conflicting delivery receipt", deliveredAt: undefined });
+      return null;
+    }
+    if (!prior) {
+      await ctx.db.insert("phoneReceipts", {
+        creatorId: row.creatorId, messageId: a.messageId, vendorId: a.vendorId, chatId: a.chatId,
+      });
+      await ctx.db.patch(a.messageId, { channelMessageId: a.vendorId });
+    }
+    if (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage"
+      || (row.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) || row.failedReceiptAt !== undefined) return null;
+    if (!prior && (c.channel.chatId !== a.chatId || a.health || a.line)) {
+      const now = Date.now();
+      await ctx.db.patch(c._id, {
+        channel: {
+          ...c.channel, chatId: a.chatId,
+          ...(a.health ? { health: a.health, healthAt: now } : {}),
+          ...(a.line ? { line: a.line } : {}),
+        },
+        updatedAt: now,
+      });
+    }
+    return row.creatorId;
+  },
+});
+
+export const refusal = internalMutation({
+  args: { messageId: v.id("messages"), phone: v.string() },
+  handler: async (ctx, a) => {
+    const row = await ctx.db.get(a.messageId);
+    if (!row || row.direction !== "out") return;
+    const c = await ctx.db.get(row.creatorId);
+    if (c && c.plan.status !== "deleting" && c.phone === a.phone && c.channel.paired && c.channel.kind === "imessage"
+      && (row.contactEpoch ?? 0) === (c.contactEpoch ?? 0)) await pauseCreator(ctx, c, true);
   },
 });
 
@@ -553,13 +595,13 @@ async function deliverLinq(
   if (a.frames?.length) sends.push({ key: `${a.messageId}:frames`, parts: [{ type: "text", value: a.frames.map((f) => f.caption).join(" · ").slice(0, 900) }, ...a.frames.map((f) => ({ type: "media" as const, url: f.url }))] });
   let lastId: string | null = null;
   let chatId: string | null = null;
+  let owner: Id<"creators"> | null = null;
   for (let i = 0; i < sends.length; i++) {
     const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0 });
     if (hold) return { delivered: true, reason: hold };
     const r = await sendMessage(identity, { to: a.phone, parts: sends[i].parts, idempotencyKey: sends[i].key });
     if (!r.ok) {
-      const creator = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone: a.phone });
-      if (r.kind === "opted_out" && creator) await ctx.runMutation(internal.core.imessage.markOptedOut, { creatorId: creator.creatorId });
+      if (r.kind === "opted_out") await ctx.runMutation(internal.core.imessage.refusal, { messageId: a.messageId, phone: a.phone });
       const reason = `${r.reason}${r.retryAfterS ? ` (retry after ${r.retryAfterS}s)` : ""}${i > 0 ? ` (after ${i} of ${sends.length} texts)` : ""}`;
       await ctx.runMutation(internal.core.telegram.markDelivered, { messageId: a.messageId, error: reason, ...(lastId ? { telegramMessageId: lastId } : {}) });
       // The first part failing is a failed delivery (the job retries, and the key makes a retry safe); a later part is partial.
@@ -567,26 +609,28 @@ async function deliverLinq(
     }
     lastId = r.messageId;
     chatId = r.chatId;
-    if (i === 0) await ctx.runMutation(internal.core.imessage.recordChat, { phone: a.phone, chatId: r.chatId, ...(r.health ? { health: r.health } : {}), ...(r.from ? { line: r.from } : {}) });
+    owner = await ctx.runMutation(internal.core.imessage.linqPart, {
+      messageId: a.messageId, phone: a.phone, vendorId: lastId, chatId,
+      ...(r.health ? { health: r.health } : {}), ...(r.from ? { line: r.from } : {}),
+    });
     if (i < sends.length - 1) {
       // Typed, not dumped (2026-10-02): the dots, then a pause that fits the next bubble's length.
       const next = sends[i + 1].parts.find((p) => p.type === "text");
       const gap = partGapMs(next && next.type === "text" ? next.value : "") * PART_GAP_SCALE();
-      if (chatId && gap > 0) await startTyping(identity, chatId).catch(() => undefined);
+      if (owner && chatId && gap > 0) await startTyping(identity, chatId).catch(() => undefined);
       await new Promise((res) => setTimeout(res, gap));
       // "hold on" between two of her texts: the rest of this row stays unsent (core/burst).
       if (await ctx.runQuery(internal.core.burst.isWithdrawn, { messageId: a.messageId })) break;
     }
   }
   await ctx.runMutation(internal.core.telegram.markDelivered, { messageId: a.messageId, ...(lastId ? { telegramMessageId: lastId } : {}) });
-  if (lastId) await ctx.runMutation(internal.core.imessage.markVendorId, { messageId: a.messageId, channelMessageId: lastId });
-  // Her name and photo: offered after an outbound, at most once a day (no card on the line yet is not an error for them).
-  const creator = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone: a.phone });
-  const chat = creator ? await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: creator.creatorId }) : null;
-  if (creator && chatId && !chat?.optedOut && (!chat?.cardSharedAt || Date.now() - chat.cardSharedAt >= CARD_SHARE_EVERY_MS)) {
+  // Don't offer a card to the phone's new owner or after a provider opt-out.
+  const chat = owner ? await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: owner }) : null;
+  if (owner && chatId && chat?.phone === a.phone && chat.chatId === chatId && !chat.optedOut &&
+    (!chat.cardSharedAt || Date.now() - chat.cardSharedAt >= CARD_SHARE_EVERY_MS)) {
     const shared = await shareContactCard(identity, chatId);
-    if (shared.ok) await ctx.runMutation(internal.core.imessage.markCardShared, { creatorId: creator.creatorId });
-    else console.warn(`[imessage] contact card not shared for ${creator.creatorId}: ${shared.reason}`);
+    if (shared.ok) await ctx.runMutation(internal.core.imessage.markCardShared, { creatorId: owner });
+    else console.warn(`[imessage] contact card not shared for ${owner}: ${shared.reason}`);
   }
   return { delivered: true };
 }

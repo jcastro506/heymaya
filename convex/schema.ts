@@ -941,6 +941,17 @@ export default defineSchema({
     .index("by_creator_and_active", ["creatorId", "active"])
     .index("by_creator_and_kind", ["creatorId", "kind"]),
 
+  // A single reply can occupy several bubbles, each with its own receipt.
+  // No content or destination number. Purge with its message or account.
+  phoneReceipts: defineTable({
+    creatorId: v.id("creators"),
+    messageId: v.id("messages"),
+    vendorId: v.string(),
+    chatId: v.string(),
+  }).index("by_creator", ["creatorId"])
+    .index("by_message", ["messageId"])
+    .index("by_vendor", ["vendorId"]),
+
   // ------------------------------------------------------------------ messages
   messages: defineTable({
     creatorId: v.id("creators"),
@@ -960,6 +971,7 @@ export default defineSchema({
     awaitingAnswer: v.optional(v.boolean()), // the one open question
     deliveredAt: v.optional(v.number()),
     deliveryError: v.optional(v.string()),
+    failedReceiptAt: v.optional(v.number()), // asynchronous vendor failure is terminal, even while sending
     telegramMessageId: v.optional(v.string()),
     telegramUpdateId: v.optional(v.number()),
     // §23: the phone channel's vendor id for this row (outbound once sent; inbound as received). The replay guard.
@@ -988,6 +1000,7 @@ export default defineSchema({
     .index("by_creator_tg_message", ["creatorId", "telegramMessageId"])
     .searchIndex("by_body", { searchField: "body", filterFields: ["creatorId", "memoryExcludedAt"] })
     .index("by_draft_expiry", ["draftExpiresAt"])
+    .index("by_message_time", ["ts"])
     .index("by_creator_and_ts", ["creatorId", "ts"])
     .index("by_creator_direction_kind", ["creatorId", "direction", "kind", "ts"])
     .index("by_creator_and_dedupe", ["creatorId", "dedupeKey"])

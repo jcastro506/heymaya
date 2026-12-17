@@ -143,6 +143,12 @@ export const messageByTelegramId = internalQuery({
     const same = (await ctx.db.query("messages").withIndex("by_creator_tg_message", (q) => q.eq("creatorId", a.creatorId).eq("telegramMessageId", a.telegramMessageId)).collect()) as Doc<"messages">[];
     const m = same.find((row) => row.direction === "out");
     if (m) return { ideaId: m.ideaId ?? null };
+    const part = await ctx.db.query("phoneReceipts").withIndex("by_vendor", q => q.eq("vendorId", a.telegramMessageId)).unique();
+    if (part) {
+      if (part.creatorId !== a.creatorId) return null;
+      const parent = await ctx.db.get(part.messageId);
+      return parent?.creatorId === a.creatorId && parent.direction === "out" ? { ideaId: parent.ideaId ?? null } : null;
+    }
     const byVendor = (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.telegramMessageId)).collect()) as Doc<"messages">[];
     const out = byVendor.find((row) => row.direction === "out" && row.creatorId === a.creatorId);
     return out ? { ideaId: out.ideaId ?? null } : null;

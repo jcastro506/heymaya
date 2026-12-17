@@ -29,7 +29,7 @@ export const markDelivered = internalMutation({
   },
   handler: async (ctx, args): Promise<null> => {
     const message = await ctx.db.get(args.messageId);
-    if (!message || message.withdrawnAt) return null;
+    if (!message || message.withdrawnAt || message.failedReceiptAt !== undefined) return null;
     const deliveredAt = args.error ? undefined : (args.deliveredAt ?? Date.now());
     if (message.proactive && deliveredAt) {
       const c = await ctx.db.get(message.creatorId);
@@ -86,7 +86,7 @@ export const deliveryTarget = internalQuery({
       // Idempotency: the queue retries, and a retry must not re-send a message
       // that already landed. People notice being told the same thing twice.
       // Withdrawn (they said "hold on" before it went, core/burst): done, never sent.
-      alreadyDelivered: message.deliveredAt !== undefined || message.withdrawnAt !== undefined,
+      alreadyDelivered: message.deliveredAt !== undefined || message.withdrawnAt !== undefined || message.failedReceiptAt !== undefined,
     };
   },
 });

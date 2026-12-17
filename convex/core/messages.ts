@@ -469,7 +469,7 @@ export const beforePart = internalMutation({
   args: { messageId: v.id("messages"), phone: v.optional(v.string()), chatId: v.optional(v.string()), partial: v.boolean() },
   handler: async (ctx, a): Promise<string | null> => {
     const m = await ctx.db.get(a.messageId);
-    if (!m || m.direction !== "out" || m.deliveredAt !== undefined || m.withdrawnAt !== undefined) return "already handled";
+    if (!m || m.direction !== "out" || m.deliveredAt !== undefined || m.withdrawnAt !== undefined || m.failedReceiptAt !== undefined) return "already handled";
     const c = await ctx.db.get(m.creatorId);
     const now = Date.now();
     const reason = !c || c.plan.status === "deleting" ? "account unavailable"

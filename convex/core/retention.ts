@@ -27,9 +27,12 @@ export const nightly = internalMutation({
     }
     const finishes = await ctx.db.query("finishes").withIndex("by_expiry",q=>q.gt("expiresAt",0).lte("expiresAt",now)).take(BATCH);
     for (const f of finishes) await ctx.db.delete(f._id);
-    const oldMessages = (await ctx.db.query("messages").filter((q) => q.lt(q.field("ts"), now - MESSAGE_DAYS * 86_400_000)).take(BATCH)) as Doc<"messages">[];
+    const oldMessages = (await ctx.db.query("messages").withIndex("by_message_time", q => q.lt("ts", now - MESSAGE_DAYS * 86_400_000)).take(BATCH)) as Doc<"messages">[];
     for (const m of oldMessages) {
       if (m.fileId) await ctx.storage.delete(m.fileId).catch(() => undefined);
+      for (const part of await ctx.db.query("phoneReceipts").withIndex("by_message", q => q.eq("messageId", m._id)).collect()) {
+        await ctx.db.delete(part._id);
+      }
       await ctx.db.delete(m._id);
       messages++;
     }

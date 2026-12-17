@@ -3,6 +3,7 @@
  * idempotent: an at-least-once redelivery changes nothing the first delivery didn't.
  */
 import { v } from "convex/values";
+import { internal } from "../_generated/api";
 import { pauseCreator } from "../core/paused";
 import { internalMutation } from "../lib/functions";
 import type { Doc } from "../_generated/dataModel";
@@ -18,20 +19,44 @@ export const healthByChat = internalMutation({
   },
 });
 
-/**
- * A send Linq accepted and then couldn't deliver: named on the row (never silent), and a 2024
- * (they opted out) is honoured at once.
- */
+/** A failure belongs to one accepted bubble. A chat alone cannot identify
+ * who owned a phone at send time. Never revoke a newer grant on a replay. */
 export const failed = internalMutation({
-  args: { channelMessageId: v.string(), reason: v.string(), code: v.optional(v.number()), chatId: v.optional(v.string()) },
+  args: {
+    channelMessageId: v.string(), reason: v.string(), code: v.optional(v.number()),
+    chatId: v.optional(v.string()), attempt: v.optional(v.number()),
+  },
   handler: async (ctx, a): Promise<{ found: boolean }> => {
-    const row = (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first()) as Doc<"messages"> | null;
-    if (row) await ctx.db.patch(row._id, { deliveredAt: undefined, deliveryError: `not delivered: ${a.reason}` });
-    if (a.code === 2024) {
-      const c = row ? ((await ctx.db.get(row.creatorId)) as Doc<"creators"> | null) : a.chatId ? ((await ctx.db.query("creators").withIndex("by_chat", (q) => q.eq("channel.chatId", a.chatId)).first()) as Doc<"creators"> | null) : null;
-      if (c) await pauseCreator(ctx, c, true);
+    if (!a.channelMessageId) return { found: false };
+    const part = await ctx.db.query("phoneReceipts").withIndex("by_vendor", q => q.eq("vendorId", a.channelMessageId)).unique();
+    const row = part ? await ctx.db.get(part.messageId) :
+      await ctx.db.query("messages").withIndex("by_channel_message", q => q.eq("channelMessageId", a.channelMessageId)).first();
+    if (!row) {
+      // A signed callback may outrun the HTTP response and its first write.
+      const attempt = a.attempt ?? 0;
+      const delay = [200, 1_000, 5_000, 30_000][attempt];
+      if (!part && delay) await ctx.scheduler.runAfter(delay, internal.imessage.linqEvents.failed, { ...a, attempt: attempt + 1 });
+      return { found: false };
     }
-    return { found: Boolean(row) };
+    if (row.direction !== "out" || (part && part.creatorId !== row.creatorId)) return { found: false };
+    const c = await ctx.db.get(row.creatorId);
+    if (!c || c.plan.status === "deleting") return { found: false };
+    // Before individual receipts existed, only the last message id was kept.
+    const chat = part?.chatId ?? c.channel.chatId;
+    if ((!part && (row.surface !== "imessage" || !chat || !a.chatId)) ||
+      (a.chatId && a.chatId !== chat)) return { found: false };
+    if (row.failedReceiptAt === undefined) {
+      await ctx.db.patch(row._id, {
+        deliveredAt: undefined, deliveryError: "not delivered: " + a.reason.slice(0, 300),
+        failedReceiptAt: Date.now(), awaitingAnswer: false,
+      });
+    }
+    if ((a.code === 2024 || a.code === 2026) && c.channel.paired && c.channel.kind === "imessage"
+      && c.channel.chatId === chat && (row.contactEpoch ?? 0) === (c.contactEpoch ?? 0)
+      && row.ts >= (c.channel.pairedAt ?? 0)) {
+      await pauseCreator(ctx, c, true);
+    }
+    return { found: true };
   },
 });
 
