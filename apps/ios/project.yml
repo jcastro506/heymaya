@@ -166,7 +166,26 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  MayaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [MayaUITests]
+    dependencies:
+      - target: Maya
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Maya
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
+  MayaJourneys:
+    build:
+      targets:
+        Maya: all
+        MayaUITests: [test]
+    test:
+      targets:
+        - MayaUITests
   Maya:
     build:
       targets:

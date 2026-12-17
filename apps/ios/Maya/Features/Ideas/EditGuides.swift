@@ -77,23 +77,41 @@ extension Actions {
 /// A project never absorbs draft feedback by inference. Only an explicit link shows it here.
 struct ProjectEditsLink: View {
   let idea: Idea
-  @State private var edits = Live<[EditRecord]?>("agent/draftGuide:list")
+  let record: EditRecord?
 
   var body: some View {
     Group {
-      if case .value(let all?) = edits.state, all.contains(where: { $0.ideaId == idea.id }) {
+      if let own = record, own.ideaId == idea.id {
         NavigationLink { EditsView(idea: idea) } label: {
-          Label("See edits for this video", systemImage: "scissors")
-            .font(MayaFont.headline)
+          HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "scissors").font(.title3).foregroundStyle(Palette.purple)
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Edit notes").font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
+              Text(own.guide.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+              if let first = own.guide.steps.first, !first.why.isEmpty, first.why != own.guide.title {
+                Text(first.why).font(MayaFont.callout).foregroundStyle(Palette.muted)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+          }
+          .padding(16).multilineTextAlignment(.leading)
+          .background(Palette.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line))
+          .contentShape(Rectangle())
         }
-      } else if idea.inProgress && idea.project?.step == .editing {
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("project.edits")
+      } else if idea.inProgress && [.filmed, .editing, .ready].contains(idea.project?.step) {
         NavigationLink { EditsView() } label: {
-          Label("Find an edit from Messages", systemImage: "scissors")
-            .font(MayaFont.headline)
+          Label("Edits from Messages", systemImage: "scissors")
+            .font(MayaFont.headline).frame(minHeight: 44)
         }
+        .accessibilityIdentifier("project.edits")
       }
     }
-    .task { await edits.run() }
   }
 }
 

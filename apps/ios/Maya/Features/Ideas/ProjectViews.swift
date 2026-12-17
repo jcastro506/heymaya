@@ -71,14 +71,48 @@ struct ProjectState: Decodable, Equatable {
 extension Idea {
   var isOpen: Bool { status == "sent" || status == "hearted" }
   var inProgress: Bool { isOpen && project?.step != nil && project?.step != .parked }
+  /// Show only creator-facing fields. The fit rationale can contain internal ranking notes.
+  var videoTitle: String {
+    for text in [hook, version?.onScreenText] {
+      if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+    }
+    return project == nil ? "A video idea" : "Your video"
+  }
+
+  var shoot: VideoPlan { VideoPlan(text: shotList, hasEffort: effort != nil) }
+
   var nextAction: String {
     if let tip = project?.obstacle?.tip { return tip }
     switch project?.step {
-    case .planned: return shotList?.components(separatedBy: .newlines).first ?? "Decide what someone sees in the first two seconds."
-    case .filmed: return "Choose the clip that shows the payoff. Build the rough cut around it."
-    case .editing: return "Send Maya up to four clips in Messages and ask which one to open with."
-    case .ready: return "Check for private details and watch once with the sound off. Post when it feels right."
-    case .parked, nil: return fitWhy
+    case .planned, nil:
+      return shoot.shots.first ?? "What changes by the end? Try filming that moment first."
+    case .filmed: return "Which clip did you replay? Try it as your opener."
+    case .editing: return "Try cutting the first second. Does the opening feel quicker or just rushed?"
+    case .ready: return "Watch it once on mute. Does the story still land?"
+    case .parked: return "Come back to this one whenever you feel like it."
+    }
+  }
+
+  var cueLabel: String {
+    if project?.obstacle != nil { return "One thing to try" }
+    switch project?.step {
+    case .planned, nil: return shoot.shots.isEmpty ? "A place to start" : "First shot"
+    case .filmed: return "Picking an opener"
+    case .editing: return "Try this cut"
+    case .ready: return "One last look"
+    case .parked: return "Set aside"
+    }
+  }
+
+  var openLabel: String {
+    if project?.obstacle != nil { return "Open this video" }
+    switch project?.step {
+    case .planned: return shoot.shots.isEmpty ? "Plan this video" : "Open the shot list"
+    case .filmed: return "Plan the edit"
+    case .editing: return "Continue the edit"
+    case .ready: return "Do a final check"
+    case .parked: return "Revisit this video"
+    case nil: return "See the idea"
     }
   }
 
@@ -127,61 +161,113 @@ extension Actions {
   }
 }
 
-struct ProjectControls: View {
-  let idea: Idea
-  @State private var saving = false
-  @State private var problem: String?
-  @State private var preview: ProjectState?
-  private var project: ProjectState? { preview ?? idea.project }
+/// Starter and effort briefs contain three shots followed by presentation/skip notes.
+/// Other briefs may have more shots. Keep timecodes such as "0:02" intact.
+struct VideoPlan: Equatable {
+  let shots: [String]
+  let notes: [String]
+
+  init(text: String?, hasEffort: Bool) {
+    let lines = (text ?? "").split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces)
+        .replacingOccurrences(of: #"^(?:[0-9]{1,2}[.)]|[•–-])\s+"#, with: "", options: .regularExpression) }
+      .filter { !$0.isEmpty }
+    let count = hasEffort ? 3 : lines.count
+    shots = Array(lines.prefix(count))
+    notes = Array(lines.dropFirst(count))
+  }
+}
+
+/// Four beats from planning to ready. No progress is implied for an idea set aside.
+struct ProjectPhase: View {
+  let stage: ProjectStage
+  private static let steps: [ProjectStage] = [.planned, .filmed, .editing, .ready]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      if let step = project?.step {
-        HStack {
+    HStack(spacing: 9) {
+      if let current = Self.steps.firstIndex(of: stage) {
+        HStack(spacing: 3) {
+          ForEach(Self.steps.indices, id: \.self) { index in
+            Capsule().fill(index <= current ? Palette.purple : Palette.line)
+              .frame(width: index == current ? 15 : 8, height: 6)
+          }
+        }.accessibilityHidden(true)
+      }
+      Text(stage.label).font(MayaFont.callout.weight(.semibold))
+    }
+    .foregroundStyle(Palette.ink)
+  }
+}
+
+struct ProjectControls: View {
+  let project: ProjectState
+  let update: (ProjectStage, CreativeBlock?) -> Void
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    if let step = project.step {
+      let layout = typeSize >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+        : AnyLayout(HStackLayout(spacing: 8))
+      layout {
+        Menu {
+          ForEach(ProjectStage.allCases) { pick in
+            Button {
+              if step != pick { update(pick, nil) }
+            } label: {
+              if step == pick { Label(pick.label, systemImage: "checkmark") }
+              else { Text(pick.label) }
+            }
+            .accessibilityIdentifier("project.stage.\(pick.rawValue)")
+          }
+        } label: {
+          HStack(spacing: 6) {
+            ProjectPhase(stage: step)
+            Image(systemName: "chevron.down").font(.caption.weight(.bold))
+          }.frame(minHeight: 44)
+        }
+        .accessibilityLabel("Change step, \(step.label)")
+        .accessibilityIdentifier("project.stage")
+        if step != .parked {
+          if typeSize < .xxLarge { Spacer(minLength: 0) }
           Menu {
-            ForEach(ProjectStage.allCases) { pick in
-              Button(pick.label) { update(pick) }
+            if project.obstacle != nil {
+              Button("I’m unstuck") { update(step, nil) }
+                .accessibilityIdentifier("project.blocker.clear")
+            }
+            ForEach(CreativeBlock.allCases) { reason in
+              Button(reason.label) { update(step, reason) }
+                .accessibilityIdentifier("project.blocker.\(reason.rawValue)")
             }
           } label: {
-            Label(step.label, systemImage: "chevron.up.chevron.down").font(MayaFont.headline)
+            Label(project.obstacle == nil ? "I’m stuck" : "Change tip", systemImage: "lifepreserver")
+              .font(MayaFont.callout.weight(.medium)).frame(minHeight: 44)
           }
-          .accessibilityLabel("Change step, \(step.label)")
-          Spacer()
-          if saving { ProgressView() }
+          .accessibilityIdentifier("project.blocker")
         }
-        if step != .parked {
-          Text(project?.obstacle?.tip ?? idea.nextAction).font(MayaFont.body).foregroundStyle(Palette.ink)
-          Menu {
-            ForEach(CreativeBlock.allCases) { reason in Button(reason.label) { update(step, reason) } }
-            if project?.obstacle != nil { Button("I’m unstuck") { update(step) } }
-          } label: {
-            Label(project?.obstacle?.label ?? "I’m stuck", systemImage: "lifepreserver")
-              .font(MayaFont.callout.weight(.medium))
-          }
-        }
-        if let next = step.next {
-          Button(next.0) { update(next.1) }.buttonStyle(.borderedProminent)
-        }
-      } else {
-        Button { update(.planned) } label: {
-          Label("Make this video", systemImage: "video.badge.plus").font(MayaFont.headline)
-        }.buttonStyle(.borderedProminent)
       }
-      if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
     }
-    .disabled(saving)
-    .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 20))
   }
+}
 
-  private func update(_ stage: ProjectStage, _ blocker: CreativeBlock? = nil) {
-    saving = true
-    Task {
-      defer { saving = false }
-      let r = await Actions.progress(idea: idea, stage: stage, blocker: blocker)
-      problem = r.ok ? nil : r.body
-      if Fixtures.enabled { preview = ProjectState(stage: stage.rawValue, changedAt: 0, blocker: blocker?.rawValue) }
+struct VideoActionLabel: View {
+  let title: String
+  var icon: String = "arrow.right"
+  var saving: Bool = false
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Text(title).font(MayaFont.headline)
+      Spacer(minLength: 0)
+      if saving { ProgressView().tint(.white) }
+      else { Image(systemName: icon).font(.body.weight(.semibold)).accessibilityHidden(true) }
     }
+    .multilineTextAlignment(.leading)
+    .padding(.horizontal, 18).padding(.vertical, 10)
+    .frame(maxWidth: .infinity, minHeight: 54)
+    .foregroundStyle(.white)
+    .background(Palette.purple, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
   }
 }
 
@@ -189,25 +275,40 @@ struct AddProjectSheet: View {
   let created: (String) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var title = ""
-  @State private var stage = ProjectStage.planned
+  @State private var stage: ProjectStage
   @State private var problem: String?
   @State private var saving = false
+
+  init(stage: ProjectStage = .planned, created: @escaping (String) -> Void) {
+    self.created = created
+    _stage = State(initialValue: stage)
+  }
 
   var body: some View {
     NavigationStack {
       Form {
-        Section("Working title") {
-          TextField("My apartment makeover", text: $title, axis: .vertical)
+        Section {
+          TextField("My iced latte routine", text: $title, axis: .vertical)
+            .lineLimit(1...4).accessibilityIdentifier("project.title")
+        } header: {
+          Text("Working title")
+        } footer: {
+          Text("A short title is plenty. You can share clips later.")
         }
         Picker("Where are you?", selection: $stage) {
           ForEach(ProjectStage.allCases.filter { $0 != .parked }) { step in Text(step.label).tag(step) }
-        }.pickerStyle(.inline)
+        }.pickerStyle(.inline).accessibilityIdentifier("project.startStage")
         if let problem { Text(problem).foregroundStyle(Palette.err) }
       }
-      .navigationTitle("Your video")
+      .scrollContentBackground(.hidden)
+      .background(Palette.ground)
+      .interactiveDismissDisabled(saving)
+      .navigationTitle("Add a video")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }.disabled(saving).accessibilityIdentifier("project.cancel")
+        }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") {
             saving = true
@@ -217,7 +318,9 @@ struct AddProjectSheet: View {
               if let id = r.ideaId, r.ok { dismiss(); created(id) }
               else { problem = Fixtures.enabled ? "Preview mode doesn’t save new videos." : r.body }
             }
-          }.disabled(saving || !(2...140).contains(title.trimmingCharacters(in: .whitespacesAndNewlines).count))
+          }
+          .disabled(saving || !(2...140).contains(title.trimmingCharacters(in: .whitespacesAndNewlines).count))
+          .accessibilityIdentifier("project.create")
         }
       }
     }
