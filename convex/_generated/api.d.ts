@@ -288,6 +288,7 @@ import type * as scout_stock from "../scout/stock.js";
 import type * as scout_sweep from "../scout/sweep.js";
 import type * as scout_trends from "../scout/trends.js";
 import type * as share from "../share.js";
+import type * as siteUsage from "../siteUsage.js";
 import type * as taste_affinities from "../taste/affinities.js";
 import type * as taste_events from "../taste/events.js";
 import type * as taste_outcomes from "../taste/outcomes.js";
@@ -583,6 +584,7 @@ declare const fullApi: ApiFromModules<{
   "scout/sweep": typeof scout_sweep;
   "scout/trends": typeof scout_trends;
   share: typeof share;
+  siteUsage: typeof siteUsage;
   "taste/affinities": typeof taste_affinities;
   "taste/events": typeof taste_events;
   "taste/outcomes": typeof taste_outcomes;

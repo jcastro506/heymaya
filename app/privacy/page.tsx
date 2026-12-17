@@ -1,51 +1,148 @@
 import Link from "next/link";
+import { Article, Contact } from "../landing/Site";
+import { siteMetadata } from "../landing/siteMetadata";
 
-/** Privacy (plan §7 S1 legal, §16.5). Names the vendors, states the posture, gives the deletion path. Reviewed by a person before launch. */
+export const metadata = siteMetadata(
+  "/privacy",
+  "Privacy at Maya",
+  "What Maya uses to help you make TikToks, the connections you control and how to request a copy or delete your account.",
+);
+
 export default function Privacy() {
   return (
-    <main className="max-w-2xl mx-auto px-6 py-12 flex flex-col gap-6 text-sm leading-relaxed">
-      <h1 className="text-2xl font-semibold">Privacy</h1>
-      <p className="opacity-60">Last updated 2 September 2026. This page describes the pilot. It changes when the product does, and the date changes with it.</p>
+    <Article label="Creator beta · December 16, 2026" title="Privacy at Maya">
+      <p className="article-lede">
+        Maya is software. To suggest a shot or review an edit, she uses what you tell her, what you share and the
+        accounts you choose to connect.
+      </p>
+      <p>
+        Start with a subject and a few filming preferences if you like. You can use a shot list without connecting
+        TikTok, a calendar or an inbox. The beta is for adults 18 and older.
+      </p>
 
-      <h2 className="font-semibold text-base">What Maya is</h2>
-      <p>Maya is a creator&apos;s assistant for TikTok. She reads public posts, watches short videos, reads a calendar you connect, and texts you on Telegram. She is software. Where she uses language and video models, those are named below.</p>
-
-      <h2 className="font-semibold text-base">What we collect from you</h2>
-      <ul className="list-disc pl-5 flex flex-col gap-1">
-        <li>Your email and sign-in, held by Clerk.</li>
-        <li>Your TikTok handle, and the handles of accounts you tell us you admire. We never ask for, hold, or use your platform passwords. Ownership of a handle is not verified during the pilot; you are telling us it is yours.</li>
-        <li>Your messages with Maya on Telegram, including files, screenshots and voice notes you send her, and her replies.</li>
-        <li>What you do with her ideas: reactions, taps, replies, and which ideas you posted. This is how she learns your taste.</li>
-        <li>If you connect Google Calendar: event titles, start and end times, the all-day flag and the calendar id, for the next fourteen days, kept for ninety days rolling. Never descriptions, attendees, locations or attachments. Events that look private (health, legal, money, work reviews, relationships) keep no title and are never referenced.</li>
-        <li>Billing: your card is held by Stripe. We keep the Stripe customer and subscription ids and your plan status.</li>
+      <h2>What you share</h2>
+      <ul>
+        <li>
+          <strong>Account.</strong> We use sign-in details, your name, invitation status and age confirmation to provide
+          access. Pairing in Messages connects your phone number and records your choice to receive texts.
+        </li>
+        <li>
+          <strong>Conversation.</strong> We process your messages and Maya’s replies, including the links, screenshots,
+          video clips and voice notes you send. A draft can include faces, voices, background details and text. Check
+          what’s visible and get permission before sharing someone else’s information.
+        </li>
+        <li>
+          <strong>Your work.</strong> We keep the ideas, shot lists, edit notes and projects you work on. Preferences,
+          corrections, reactions and things you tell Maya can inform future suggestions. You can review filming
+          preferences and remove saved notes in the app. Removing a note leaves the original conversation and projects
+          in place.
+        </li>
       </ul>
 
-      <h2 className="font-semibold text-base">What we read that is public</h2>
-      <p>Your public posts and their public counts, and the public posts of the accounts you admire and of accounts in your lane, are read through ScrapeCreators, a vendor that reads what any signed-out visitor can see. We keep captions, transcripts, counts and short written descriptions of how a video is made. We never keep the video files of other people&apos;s posts.</p>
+      <h2>Your accounts and other public posts</h2>
+      <p>
+        Public TikTok links and accounts can provide captions, clips to analyze, transcripts, public comments, sounds
+        and counts. We may reuse public data and observations about how a public video was made across relevant
+        requests. Your unpublished clips, private analytics, calendar and personal advice stay separate from that shared
+        research.
+      </p>
+      <p>
+        When you connect TikTok, Zernio handles the authorized connection. We can use available account and post metrics
+        to compare your own work. Maya doesn’t need your TikTok password. You can also share a screenshot of the
+        specific numbers you want help with.
+      </p>
 
-      <h2 className="font-semibold text-base">Who processes it</h2>
-      <ul className="list-disc pl-5 flex flex-col gap-1">
-        <li><b>Convex</b> stores everything and runs Maya.</li>
-        <li><b>Clerk</b> handles sign-in. <b>Stripe</b> handles payment. <b>Telegram</b> carries the chat.</li>
-        <li><b>ScrapeCreators</b> reads public posts. <b>Google</b> (Calendar API, and the Gemini models that watch videos and read screenshots). <b>OpenRouter</b> routes text to language models (Google Gemini and Z.ai GLM during the pilot). Prompts sent to models contain your posts, your messages and what Maya knows about you; none of these vendors train on it under the terms we use.</li>
-        <li><b>Zernio</b>, when you choose to connect an account for your own analytics after the pilot. Not used during the trial.</li>
-        <li><b>PostHog</b> for product analytics on the website, if you accept it. We default to declining.</li>
+      <h2>Optional permissions</h2>
+      <ul>
+        <li>
+          <strong>Calendar.</strong> With permission, Maya can check availability and add or update filming sessions.
+          The iPhone connection shares the next 21 days of busy times from one calendar you choose. Personal event
+          titles, notes and locations stay on your phone. Maya writes sessions you book there, or to Google Calendar if
+          you connect both.
+        </li>
+        <li>
+          <strong>Google Calendar.</strong> This separate connection requests calendar read access and permission to
+          manage events. We start with your primary calendar. Maya can check selected calendars from the past day
+          through the next three weeks, process short titles, times, links, identifiers, recurrence and all-day status,
+          and edit filming sessions. A language model can help classify titles for planning. Calendar access can reveal
+          sensitive details. Leave it off if you prefer.
+        </li>
+        <li>
+          <strong>Nearby suggestions.</strong> A city or market you choose can help Maya check relevant events or
+          opportunities. You don’t need to give your home address.
+        </li>
+        <li>
+          <strong>Brand work.</strong> If you opt in, Maya can use your work and preferences to suggest leads. We keep
+          your choices, saved matches and outcomes you report. In the beta, edits to a sample pitch stay on your screen
+          until you copy them or open your mail app. You choose whether to send. Maya doesn’t need inbox access.
+          Existing accounts with media kits should review them before publishing. Anyone with the public link can see
+          what you publish.
+        </li>
       </ul>
 
-      <h2 className="font-semibold text-base">Retention</h2>
-      <p>Messages twelve months. What she learned from your posts for as long as you have an account. Calendar fields ninety days rolling. Notes until they expire or you confirm them. Public content about other accounts indefinitely, without video files.</p>
+      <h2>Who helps run Maya</h2>
+      <p>
+        Vercel hosts the website, Clerk manages sign-in and Convex stores data and runs the service. Our messaging
+        provider, Linq or Claw, and your phone service handle texts and attachments. Stripe processes existing paid
+        subscriptions. The invitation-only beta doesn’t ask for payment.
+      </p>
+      <p>
+        ScrapeCreators supplies public post data. Tavily can help check public information. Google’s Gemini models
+        analyze media and help retrieve relevant notes. OpenRouter routes text tasks to model providers, including
+        Google and Z.ai. Prompts can include relevant conversation, project notes, preferences, descriptions of media
+        and account information. We may use other configured models to complete or check a response if one fails. Don’t
+        share passwords or verification codes.
+      </p>
 
-      <h2 className="font-semibold text-base">Your export and your deletion</h2>
-      <p>From Settings you can download everything we hold about you as one file, and you can delete your account. Deletion is one procedure: your subscription is canceled, your calendar token is revoked at Google and every calendar row deleted, Maya sends a final message and the Telegram pairing is removed, every row keyed to you is deleted, files you sent are deleted, and your sign-in is deleted. Two things remain: Stripe invoices, because tax law requires it, and application logs with ids and no content for thirty days. Public posts of yours that other creators&apos; lanes observed are public information about a public account; if you ask, we remove them by hand.</p>
-      <p>The data deletion URL for platform reviews is this page and the Settings procedure it describes: <span className="opacity-70">/app/settings</span>.</p>
+      <h2>What we measure</h2>
+      <p>
+        We keep operational records such as delivery attempts, errors, model usage and cost to run and troubleshoot
+        Maya. Optional usage reporting helps us understand whether creators start and finish projects. It’s separate
+        from your conversation and the data needed to provide the service.
+      </p>
+      <p>
+        On these public pages we don’t use advertising trackers or session replay. Edits to the fictional pitch on this
+        website stay in your browser. Where available, you can opt in to website stats in the footer. This counts
+        visits, sample edits, views of the invitation page and taps on installation links. The setting lasts for the
+        tab. Turn it off there to stop future counts. The counters contain no visitor or account ID, page address or
+        message. Our host still receives technical information like your IP address to serve the site.
+      </p>
 
-      <h2 className="font-semibold text-base">Age</h2>
-      <p>Maya is for people 18 and over.</p>
+      <h2 id="retention">How long things stay</h2>
+      <ul>
+        <li>
+          Maya stops using private draft files and their watch notes after seven days. Edit guides expire after 30 days.
+          The surrounding text conversation is separate.
+        </li>
+        <li>
+          We schedule cleanup of messages after 365 days and calendar event records 90 days after the event starts.
+          Cleanup runs in batches, so removal can take longer.
+        </li>
+        <li>
+          Account preferences, projects and information learned from your posts can stay while you have an account.
+          Public research can remain available independently.
+        </li>
+        <li>
+          Optional website counts are grouped by week and scheduled for removal 35 days after the week begins. Since
+          those totals aren’t linked to you, we can’t single out your past actions.
+        </li>
+      </ul>
 
-      <h2 className="font-semibold text-base">Contact</h2>
-      <p>Write to the founder at the address on the signup email, or tell Maya &ldquo;talk to a person&rdquo; and a person replies in the same chat.</p>
-
-      <p className="opacity-50"><Link className="underline" href="/">Home</Link> · <Link className="underline" href="/terms">Terms</Link></p>
-    </main>
+      <h2>Your choices</h2>
+      <p>
+        Reply STOP to pause check-ins and reminders. Change quiet hours and connections in Settings. You can also turn
+        off calendar access in your iPhone settings.
+      </p>
+      <p>
+        Ask for a copy of your account data before deleting your account. In <strong>You</strong>, open Settings and
+        choose <strong>Delete account</strong> to start deletion. That removes your account records, including saved
+        work, stored messages and associated files, and requests disconnection of linked services. Some steps may need a
+        retry. Copies on your device, messages or emails you’ve sent, public posts and records kept separately by
+        providers may remain.
+      </p>
+      <p>
+        See <Link href="/support">support</Link> for help. <Contact />
+      </p>
+    </Article>
   );
 }

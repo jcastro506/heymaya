@@ -1,35 +1,82 @@
 import Link from "next/link";
-import { paymentLine } from "../landing/platformCopy";
+import { Article } from "../landing/Site";
+import { siteMetadata } from "../landing/siteMetadata";
+import { paymentLine, pilot } from "../landing/platformCopy";
 
-/** Terms (plan §7 S1 legal). Short on purpose; reviewed by a person before launch. */
+export const metadata = siteMetadata(
+  "/terms",
+  "Maya terms",
+  "Terms for the invitation-only creator beta on iPhone and existing subscription information.",
+);
+
 export default function Terms() {
   return (
-    <main className="max-w-2xl mx-auto px-6 py-12 flex flex-col gap-6 text-sm leading-relaxed">
-      <h1 className="text-2xl font-semibold">Terms</h1>
-      <p className="opacity-60">Last updated 2 September 2026. Pilot terms.</p>
+    <Article label="December 16, 2026" title="Maya terms">
+      <p className="article-lede">
+        Maya helps you plan, film and review your TikToks. You choose what to make, what to publish and who to contact.
+      </p>
 
-      <h2 className="font-semibold text-base">The service</h2>
-      <p>Maya is an assistant that reads public posts, watches videos, reads a calendar you connect, and texts you ideas and opinions. She does not post on your behalf and never holds your platform credentials. Her opinions are opinions; she keeps score on them, and no result is promised.</p>
+      <h2>Joining the creator beta</h2>
+      <p>
+        This pilot is by invitation for adults aged 18 and over, starting with iPhone users in the U.S. Keep your
+        invitation and sign-in private. Use one account per person and only connect accounts and phone numbers you’re
+        authorized to use.
+      </p>
+      <p>
+        <strong>{pilot.terms}</strong> An invitation includes one membership with all pilot features. Access may be
+        limited or paused while we test. It won’t start a paid subscription. You’d need to choose one separately.
+      </p>
 
-      <h2 className="font-semibold text-base">Your account</h2>
-      <p>You must be 18 or older. You are responsible for the handles you give us being yours and for what you do with the ideas. One person, one account, one Telegram chat.</p>
+      <h2>Messages and preferences</h2>
+      <p>
+        {pilot.phone} To restart check-ins after STOP, text RESUME from the same number. See{" "}
+        <Link href="/support#texts">message controls</Link> for help.
+      </p>
 
-      <h2 className="font-semibold text-base">Payment</h2>
-      <p>Seven days free with a card on file, then {paymentLine()}. You are charged on day seven unless you cancel first. Cancel any time from Settings; the current period runs out and there are no pro-rata refunds. Exceptions are at the founder&apos;s discretion.</p>
+      <h2>Your work and decisions</h2>
+      <p>
+        Ideas, hooks and shot lists Maya writes for you are yours to use. You’re responsible for what you share and
+        publish. Respect other people’s rights and privacy. Get the permissions you need for footage, music and brand
+        work. A reference to a public post doesn’t grant permission to copy it.
+      </p>
+      <p>
+        Maya is software and can miss details or make mistakes. Check facts, opportunities and terms for yourself. You
+        make the edit, publish the post and send any pitch. We don’t promise reach, followers, income or a deal. Maya is
+        independent of TikTok.
+      </p>
 
-      <h2 className="font-semibold text-base">Fair use</h2>
-      <p>The trial and the paid plan have the same budgets for how much she watches and reads each day. Using Maya to harass, impersonate or scrape people, or to feed her content you have no right to share, ends the account.</p>
+      <h2>Fair use and availability</h2>
+      <p>
+        We limit daily research and media analysis so the service stays available. We may suspend access for harassment,
+        impersonation, unauthorized scraping or sharing material you have no right to share. The service can be
+        interrupted or delayed.
+      </p>
 
-      <h2 className="font-semibold text-base">Content</h2>
-      <p>Ideas, hooks and shot lists she writes for you are yours. Public content she reads belongs to whoever posted it; she cites it with links and never republishes it.</p>
+      <h2>Existing paid subscriptions</h2>
+      <p>
+        These terms apply separately to people who already subscribed. An invitation won’t replace or cancel that
+        subscription. Your original checkout and plan details govern your charges.
+      </p>
+      <details className="paid-details">
+        <summary>Existing plan prices and cancellation</summary>
+        <p>
+          The standard paid options are {paymentLine()}. If you signed up for a seven-day paid-plan trial with a card,
+          billing starts on day seven unless you cancel first. Manage your plan in Settings. After cancellation, access
+          continues through the paid period. There are no prorated refunds except where required by law or approved
+          individually.
+        </p>
+      </details>
 
-      <h2 className="font-semibold text-base">Availability and liability</h2>
-      <p>This is a pilot. She may be down, late or wrong. We are not liable for what you post, for a platform&apos;s decisions about your account, or for lost views. Our liability is limited to what you paid in the last month.</p>
-
-      <h2 className="font-semibold text-base">Changes and ending</h2>
-      <p>We can change these terms with notice on this page and in the chat. You can leave any time from Settings, with an export first if you want it. See <Link className="underline" href="/privacy">Privacy</Link> for what is kept and what is deleted.</p>
-
-      <p className="opacity-50"><Link className="underline" href="/">Home</Link></p>
-    </main>
+      <h2>Liability and changes</h2>
+      <p>
+        To the extent allowed by law, we aren’t liable for what you publish, platform decisions or lost views. Our
+        liability is limited to what you paid us in the last month. We can update these terms with notice here and in
+        Messages.
+      </p>
+      <p>
+        You can leave at any time. See <Link href="/privacy">privacy</Link> for data use and deletion or{" "}
+        <Link href="/support">support</Link> to get help.
+      </p>
+    </Article>
   );
 }

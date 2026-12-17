@@ -1,48 +1,85 @@
 "use client";
 
-import { useEffect } from "react";
-import { usePathname } from "next/navigation";
-import posthog from "posthog-js";
+import { useEffect, useState } from "react";
+import type { SiteEvent } from "@/lib/siteEvents";
 
-/**
- * Product analytics on the website only (plan §7 S1: view, scroll depth, CTA click).
- * Off unless a key is set; no cookies beyond the vendor's own, and nothing personal is
- * sent: no handles, no emails, no message text. The app tabs are not tracked.
- */
-let started = false;
+const key = "maya-site-opt-in-v1";
+function allowed() {
+  return (
+    navigator.doNotTrack !== "1" &&
+    (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl !== true
+  );
+}
 
-function start(): boolean {
-  const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-  if (!key || typeof window === "undefined") return false;
-  if (!started) {
-    posthog.init(key, { api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com", capture_pageview: false, persistence: "memory", autocapture: false, disable_session_recording: true });
-    started = true;
+/** Only a fixed event name leaves the page. No link, cookie or visitor ID.
+ * A browser that blocks storage or asks to avoid tracking always wins. */
+export function countOnce(name: SiteEvent) {
+  try {
+    if (!allowed() || sessionStorage.getItem(key) !== "yes" || sessionStorage.getItem(key + "-" + name)) return;
+    sessionStorage.setItem(key + "-" + name, "1");
+    void fetch("/api/site-usage", {
+      method: "POST",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      mode: "same-origin",
+      redirect: "error",
+      headers: { "Content-Type": "text/plain", "X-Maya-Opt-In": "yes" },
+      body: name,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* All controls keep working even if storage is locked. */
   }
-  return true;
 }
 
-export function track(event: string, props: Record<string, string | number | boolean> = {}): void {
-  if (!start()) return;
-  posthog.capture(event, props);
-}
-
-/** Mounted on the landing page only. */
-export function LandingAnalytics() {
-  const path = usePathname();
+export function SiteConsent({ page }: { page?: "visit" | "access" }) {
+  const [value, setValue] = useState<"loading" | "yes" | "no" | "blocked">("loading");
   useEffect(() => {
-    if (!start()) return;
-    posthog.capture("landing_view", { path });
-    const marks = new Set<number>();
-    const onScroll = () => {
-      const h = document.documentElement;
-      const depth = Math.round(((window.scrollY + window.innerHeight) / h.scrollHeight) * 100);
-      for (const m of [25, 50, 75, 100]) if (depth >= m && !marks.has(m)) {
-        marks.add(m);
-        posthog.capture("landing_scroll", { depth: m });
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        if (!allowed()) return setValue("blocked");
+        const enabled = sessionStorage.getItem(key) === "yes";
+        setValue(enabled ? "yes" : "no");
+        if (enabled && page) countOnce(page);
+      } catch {
+        setValue("blocked");
       }
+    });
+    return () => {
+      active = false;
     };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [path]);
-  return null;
+  }, [page]);
+  function change() {
+    try {
+      if (value === "yes" || !allowed()) {
+        sessionStorage.removeItem(key);
+        setValue("no");
+      } else {
+        sessionStorage.setItem(key, "yes");
+        setValue("yes");
+        if (page) countOnce(page);
+      }
+    } catch {
+      setValue("blocked");
+    }
+  }
+  return (
+    <details className="site-consent">
+      <summary>Website stats</summary>
+      <p>
+        Help us count visits, sample edits, invite page views and taps on install links. We keep group totals for up to
+        35 days. Your choice lasts for this tab.
+      </p>
+      {value === "blocked" ? (
+        <p>Your browser keeps this off.</p>
+      ) : (
+        <label>
+          <input type="checkbox" disabled={value === "loading"} checked={value === "yes"} onChange={change} />
+          Share anonymous counts
+        </label>
+      )}
+    </details>
+  );
 }

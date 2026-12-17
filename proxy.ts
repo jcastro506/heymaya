@@ -1,24 +1,53 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest, type NextFetchEvent } from "next/server";
 
-/**
- * Next 16 proxy (the file formerly called middleware). Public routes are listed
- * here and nowhere else; everything under /app requires a session. Webhooks are
- * NOT here: they are Convex HTTP routes with their own secret checks (scar tissue:
- * the Stripe webhook 404'd behind Clerk for months in the old product).
- */
+// Public reading and opt-in website metrics never invoke an account provider.
+// The metrics handler performs its own strict origin, consent and event checks.
+const isWebsite = createRouteMatcher([
+  "/",
+  "/join",
+  "/support",
+  "/privacy",
+  "/terms",
+  "/api/site-usage",
+  "/api/health",
+  "/opengraph-image",
+  "/icon",
+  "/apple-icon",
+]);
+
+// Preserve the existing gates on operational and one-time link pages.
 const isPublic = createRouteMatcher([
-  "/ops", "/ops/(.*)", "/", "/join", "/privacy", "/terms", "/sign-in(.*)", "/sign-up(.*)", "/api/health", "/onboarding-preview", "/mission-control-preview", "/o/(.*)", "/k/(.*)", "/m/(.*)", "/go/(.*)", "/g/(.*)",
-  // Google's return from the app's calendar connect: no website session there; the one-use state is the credential.
-  "/api/google-calendar/callback"]);
-
-// Sign-up and onboarding live in the iPhone app now (app spec §5); the old web screens send people to it.
+  "/ops",
+  "/ops/(.*)",
+  "/sign-in(.*)",
+  "/onboarding-preview",
+  "/mission-control-preview",
+  "/o/(.*)",
+  "/k/(.*)",
+  "/m/(.*)",
+  "/go/(.*)",
+  "/g/(.*)",
+  "/api/google-calendar/callback",
+]);
 const isRetired = createRouteMatcher(["/sign-up(.*)", "/start(.*)", "/app(.*)"]);
 
-export const proxy = clerkMiddleware(async (auth, req) => {
-  if (isRetired(req)) return NextResponse.redirect(new URL("/join?where=web", req.url));
+const account = clerkMiddleware(async (auth, req) => {
   if (!isPublic(req)) await auth.protect();
 });
+
+export function proxy(req: NextRequest, event: NextFetchEvent) {
+  if (isWebsite(req)) {
+    const response = NextResponse.next();
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    if (process.env.VERCEL_ENV !== "production") response.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return response;
+  }
+  if (isRetired(req)) return NextResponse.redirect(new URL("/join?where=web", req.url));
+  return account(req, event);
+}
 
 export const config = {
   matcher: ["/((?!_next|.*\\..*).*)", "/(api|trpc)(.*)"],
