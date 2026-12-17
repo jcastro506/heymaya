@@ -7,6 +7,7 @@ struct SettingsView: View {
   let settings: CreatorSettings
   @State private var confirmSignOut = false
   @State private var confirmDelete = false
+  @State private var confirmation = ""
   @State private var deleting = false
   @State private var deleteProblem: String?
   @State private var connecting = false
@@ -43,6 +44,7 @@ struct SettingsView: View {
       } footer: {
         Text("She puts the sessions you book on Google Calendar if it's connected, otherwise on your iPhone's calendar. She plans around your week and suggests content for things worth filming, like a trip or a race. Anything personal stays private.")
       }
+      if !Fixtures.enabled { AccountExportSection() }
       Section("Plan") {
         if settings.beta == true { LabeledContent("Creator beta", value: "Complimentary") }
         else { NavigationLink { PlanView() } label: { LabeledContent("Your plan", value: settings.planName) } }
@@ -55,11 +57,11 @@ struct SettingsView: View {
           Button("Sign out", role: .destructive) { confirmSignOut = true }
         }
       } footer: {
-        Text("Signing out only signs this app out. She keeps working and texting you.")
+        Text("Signing out leaves your message preferences in place. You can pause texts in Messages & quiet hours.")
       }
       if !Fixtures.enabled {
         Section {
-          Button(role: .destructive) { confirmDelete = true } label: {
+          Button(role: .destructive) { confirmation = ""; confirmDelete = true } label: {
             HStack {
               Text("Delete account")
               if deleting { Spacer(); ProgressView() }
@@ -67,7 +69,7 @@ struct SettingsView: View {
           }
           .disabled(deleting)
         } footer: {
-          Text(deleteProblem ?? "Cancels your plan and deletes everything she has: your posts as she saw them, every idea, every message, your calendar and your notes. This can't be undone.")
+          Text(deleteProblem ?? "Stops Maya’s texts, cancels any subscription and removes your account, projects, messages and saved files from Maya. Payment records and the messages on your phone may remain.")
         }
       }
     }
@@ -78,16 +80,19 @@ struct SettingsView: View {
     .confirmationDialog("Sign out of Maya on this phone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign out", role: .destructive) { Task { await SessionActions.signOut() } }
     }
-    .confirmationDialog("Delete your Maya account?", isPresented: $confirmDelete, titleVisibility: .visible) {
-      Button("Delete everything", role: .destructive) {
+    .alert("Delete your Maya account?", isPresented: $confirmDelete) {
+      TextField("Type DELETE", text: $confirmation).textInputAutocapitalization(.characters).autocorrectionDisabled()
+      Button("Cancel", role: .cancel) { confirmation = "" }
+      Button("Delete account", role: .destructive) {
         Task {
           deleting = true
           deleteProblem = await SessionActions.deleteAccount()
           deleting = false
         }
       }
+      .disabled(confirmation.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "DELETE")
     } message: {
-      Text("Your plan is cancelled and everything is deleted. She'll send one last text, then she's gone.")
+      Text("This can’t be undone. Save a copy first if you want one. Type DELETE to confirm.")
     }
   }
 
@@ -169,7 +174,6 @@ enum SessionActions {
       await signOut()
       return nil
     } catch {
-      print("[Settings] delete: \(error)")
       return "That didn't go through. Check your connection and try again."
     }
   }

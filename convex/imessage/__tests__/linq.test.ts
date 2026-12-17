@@ -186,6 +186,24 @@ describe("Linq on the rows, with the vendor's HTTP faked at fetch", () => {
     expect((await t.run((ctx) => ctx.db.get(creatorId)))?.channel.optedOutAt).toBeUndefined();
   });
 
+  it("blocks old permission, raw acknowledgments, typing and new uploads while stopped",async()=>{
+    const t=convexTest(schema,modules);
+    const creatorId=await paired(t);
+    const from=PHONE;
+    const phone=internal.core.imessage;
+    await t.action(phone.handleText,{from,text:"STOP",channelMessageId:"stop-first"});
+    const count=sent.length;
+    const resume=await t.mutation(phone.receiveInbound,{creatorId,body:"RESUME",kind:"inbound",channelMessageId:"wait"});
+    await t.action(phone.handleText,{from,text:"STOP",channelMessageId:"stop-second"});
+    expect((await t.mutation(internal.agent.commands.apply,{creatorId,sourceMessageId:resume.messageId!,command:"resume"})).resumed).toBeUndefined();
+    expect((await t.action(phone.sendRaw,{to:from,text:"ok, noted",owner:creatorId})).ok).toBe(false);
+    expect((await t.action(phone.sendRaw,{to:from,text:"other",owner:creatorId,overrideOptout:true})).ok).toBe(false);
+    expect((await t.action(phone.typing,{creatorId})).ok).toBe(false);
+    expect(await t.mutation(internal.core.videoBatch.receive,{from,ts:Date.now(),caption:"",channelMessageId:"movie",mixed:false,
+      videos:[{index:0,url:"https://example.invalid",mimeType:"video/mp4",oversize:false}]})).toMatchObject({recorded:false});
+    expect(sent).toHaveLength(count);
+  });
+
   it("rechecks permission between two parts and never retries a partial stop", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await paired(t);

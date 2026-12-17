@@ -21,12 +21,15 @@ export function statusAfterLegacyPause(plan: Doc<"creators">["plan"], now: numbe
 export const PAUSE = /^\s*(?:please[,\s]+)?(?:stop(?: (?:texting|messaging|contacting) me(?: first)?)?|pause(?: (?:texts|messages))?|unsubscribe|opt[ -]?out|too much|enough|shut up|be quiet|mute|(?:do not|don['’]?t) (?:text|message|contact) me(?: first| anymore)?)(?:[,\s]+please)?\s*[.!]*\s*$/i;
 export const RESUME = /^\s*(?:resume|unpause|unmute|unstop|resume (?:texts|messages)|start (?:texting|messaging) me(?: again)?)\s*[.!]*\s*$/i;
 
-export async function pauseCreator(ctx: MutationCtx, c: Doc<"creators">, keyword = false): Promise<boolean> {
-  if (keyword ? c.channel.optedOutAt !== undefined : c.messagingPausedAt !== undefined) return false;
+export async function pauseCreator(ctx: MutationCtx, c: Doc<"creators">, keyword = false, newEvent = false): Promise<boolean> {
+  const already = keyword ? c.channel.optedOutAt !== undefined : c.messagingPausedAt !== undefined;
+  // A new, distinct STOP invalidates any intervening RESUME still in flight,
+  // without granting another raw confirmation. Duplicate events never reach here.
+  if (already && !newEvent) return false;
   const now = Date.now();
   await ctx.db.patch(c._id, {
     ...(keyword ? { channel: { ...c.channel, optedOutAt: now } } : { messagingPausedAt: now }),
     contactEpoch: (c.contactEpoch ?? 0) + 1, updatedAt: now,
   });
-  return true;
+  return !already;
 }

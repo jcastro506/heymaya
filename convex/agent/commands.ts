@@ -21,7 +21,7 @@ export const apply = internalMutation({
   args: { creatorId: v.id("creators"), sourceMessageId: v.optional(v.id("messages")), command: v.union(v.literal("stop"), v.literal("resume"), v.literal("forget"), v.literal("delete"), v.literal("mission_control")), topic: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ body: string; resumed?: boolean }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!c) return { body: "" };
+    if (!c || c.plan.status==="deleting") return { body: "" };
     const now = Date.now();
     if (a.command === "mission_control") {
       const tab = MISSION_CONTROL_TABS.includes(a.topic as MissionControlTab) ? a.topic as MissionControlTab : "today";
@@ -39,6 +39,10 @@ export const apply = internalMutation({
     if (a.command === "resume") {
       if (c.channel.optedOutAt !== undefined || a.sourceMessageId) {
         const msg = a.sourceMessageId ? await ctx.db.get(a.sourceMessageId) : null;
+        if (msg?.creatorId===c._id && (msg.ts < Math.max(c.channel.optedOutAt??0,c.messagingPausedAt??0) ||
+          (msg.surface==="imessage" && (msg.ts<(c.channel.pairedAt??0) || (msg.contactEpoch??0)!==(c.contactEpoch??0))))) {
+          return {body:""};
+        }
         if (!msg || msg.creatorId !== c._id || msg.direction !== "in" || msg.kind !== "inbound" ||
           msg.withdrawnAt || !RESUME.test(msg.body) ||
           (c.channel.optedOutAt !== undefined && (msg.surface !== "imessage" || (msg.contactEpoch ?? 0) !== (c.contactEpoch ?? 0)))) {

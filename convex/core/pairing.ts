@@ -170,8 +170,15 @@ export async function mintPairing(ctx: MutationCtx, creator: Doc<"creators">): P
  * exactly one creator, same rule as a chat: re-pairing moves it, never shares it.
  */
 export const claimPairingByPhone = internalMutation({
-  args: { token: v.optional(v.string()), phone: v.string(), service: v.optional(v.string()), now: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<{ paired: boolean; reason?: string; creatorId?: Id<"creators"> }> => {
+  args: {
+    token:v.optional(v.string()), phone:v.string(), service:v.optional(v.string()), now:v.optional(v.number()),
+    channelMessageId:v.optional(v.string()), ts:v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ paired: boolean; duplicate?:boolean; reason?: string; creatorId?: Id<"creators"> }> => {
+    // A repeated callback can race the action's initial check. Consume the
+    // event and invitation in one transaction before scheduling a greeting.
+    if (args.channelMessageId && await ctx.db.query("messages").withIndex("by_channel_message",
+      q=>q.eq("channelMessageId",args.channelMessageId)).first()) return {paired:false,duplicate:true,reason:"duplicate"};
     const now = args.now ?? Date.now();
     let creator: Doc<"creators"> | null = null;
     if (args.token) {
@@ -191,7 +198,7 @@ export const claimPairingByPhone = internalMutation({
     const stopped = creator.channel.optedOutAt ?? others.find(o => o.channel.optedOutAt !== undefined)?.channel.optedOutAt;
     for (const other of others) {
       if (other._id === creator._id) continue;
-      console.warn(`[pairing] phone moved from creator ${other._id} to ${creator._id}`);
+      console.warn("[pairing] verified phone reassigned");
       await ctx.db.patch(other._id, { phone: undefined, contactEpoch: (other.contactEpoch ?? 0) + 1, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
     }
     const moved = creator.phone && creator.phone !== args.phone;
@@ -202,6 +209,12 @@ export const claimPairingByPhone = internalMutation({
         kind: "imessage", line: creator.channel.line, optedOutAt: stopped },
       pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now,
     });
+    if (args.channelMessageId) {
+      const result = await ctx.runMutation(internal.core.imessage.receiveInbound, {
+        creatorId:creator._id, body:"Phone paired", kind:"pairing", channelMessageId:args.channelMessageId, ts:args.ts,
+      });
+      if (!result.recorded) throw Error("Pairing receipt could not be recorded");
+    }
     if (stopped !== undefined || creator.messagingPausedAt !== undefined) return { paired: true, creatorId: creator._id };
     const firstRead = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", creator._id).eq("dedupeKey", `first_read:${creator._id}`)).first();
     await ctx.db.patch(creator._id, { conversationalOnboardingAt: creator.conversationalOnboardingAt ?? now });

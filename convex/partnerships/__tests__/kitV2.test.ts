@@ -11,7 +11,6 @@ import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import type { Id } from "../../_generated/dataModel";
 import { bestPosts, brandWorkIn, engagementOf, freshScreenshot, growthOf, publicCaption, publicView, servicesFrom, type KitV2 } from "../kitData";
 import { checkOneLine, looksLikeBot, nextKitQuestion, photoTypeOk, samePost } from "../kitSettings";
 import { audienceFromRead, audienceLine, kitImageIntent } from "../kitImage";
@@ -248,11 +247,12 @@ describe("per-brand links (cross-tenant, fail-closed)", () => {
 });
 
 describe("account deletion takes the kit with it", () => {
-  it("the kit photo is in the files to delete", async () => {
+  it("purging the kit deletes its photo from storage", async () => {
     const w = await world();
     const img = await w.t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" })));
     await w.t.mutation(internal.partnerships.kitSettings.change, { creatorId: w.a, change: { op: "photo_upload", storageId: img } });
-    const snap = await w.t.query(internal.account.deletion.snapshot, { creatorId: w.a as Id<"creators"> });
-    expect(snap?.fileIds).toContain(img);
+    expect(await w.t.run(ctx => ctx.db.system.get(img))).toBeTruthy();
+    await w.t.mutation(internal.account.deletion.purgeRows,{creatorId:w.a});
+    expect(await w.t.run(ctx=>ctx.db.system.get(img))).toBeNull();
   });
 });

@@ -15,7 +15,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { splitParts } from "./envelope";
 import { normalizePhone, type ClawReactionType, type ClawService } from "../integrations/claw/client";
-import { PAUSE, pauseCreator } from "./paused";
+import { PAUSE, RESUME, pauseCreator } from "./paused";
 import { isOptOutKeyword } from "../integrations/linq/client";
 
 /**
@@ -133,9 +133,12 @@ export function parseStartText(text: string): string | null {
 
 export const creatorByPhone = internalQuery({
   args: { phone: v.string() },
-  handler: async (ctx, a): Promise<{ creatorId: Id<"creators">; paired: boolean } | null> => {
+  handler: async (ctx, a): Promise<{ creatorId: Id<"creators">; paired: boolean; blocked:boolean } | null> => {
     const row = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", a.phone)).first()) as Doc<"creators"> | null;
-    return row ? { creatorId: row._id, paired: row.channel.paired && row.channel.kind === "imessage" } : null;
+    return row ? {
+      creatorId: row._id, paired: row.channel.paired && row.channel.kind==="imessage",
+      blocked: row.channel.optedOutAt!==undefined || row.plan.status==="deleting",
+    } : null;
   },
 });
 
@@ -162,6 +165,7 @@ export const receiveInbound = internalMutation({
   args: {
     creatorId: v.id("creators"),
     body: v.string(),
+    phone: v.optional(v.string()),
     kind: v.string(), // inbound | button | reaction | file
     channelMessageId: v.string(),
     /** For a reaction: the vendor id of the message it is about. */
@@ -176,8 +180,19 @@ export const receiveInbound = internalMutation({
     if (dup) return { recorded: false, reason: "duplicate event" };
     const owner = await ctx.db.get(a.creatorId);
     if (!owner || owner.plan.status === "deleting") return { recorded: false, reason: "account unavailable" };
-    const firstOptOut = a.kind === "optout" ? await pauseCreator(ctx, owner, true) : false;
-    if (a.kind === "inbound" && PAUSE.test(a.body)) await pauseCreator(ctx, owner);
+    if (a.phone && (owner.phone!==a.phone || !owner.channel.paired || owner.channel.kind!=="imessage"))
+      return {recorded:false,reason:"phone reassigned"};
+    if (owner.channel.optedOutAt!==undefined && a.kind!=="optout" && a.kind!=="pairing" &&
+        !(a.kind==="inbound" && RESUME.test(a.body))) return {recorded:false,reason:"phone stopped"};
+    // An old RESUME can arrive on a fresh webhook after STOP. Check the
+    // trusted event time as well as the permission epoch used by workers.
+    const lastStop=Math.max(owner.channel.optedOutAt??0,owner.messagingPausedAt??0);
+    if (a.kind==="inbound" && RESUME.test(a.body) && a.ts!==undefined &&
+        (!Number.isFinite(a.ts) || a.ts<lastStop || a.ts<(owner.channel.pairedAt??0))) {
+      return {recorded:false,reason:"outdated resume"};
+    }
+    const firstOptOut = a.kind === "optout" ? await pauseCreator(ctx, owner, true, true) : false;
+    if (a.kind === "inbound" && PAUSE.test(a.body)) await pauseCreator(ctx, owner, false, true);
     const messageId = await ctx.db.insert("messages", {
       creatorId: a.creatorId,
       contactEpoch: owner.contactEpoch,
@@ -208,7 +223,7 @@ export const recordChat = internalMutation({
   args: { phone: v.string(), chatId: v.optional(v.string()), health: v.optional(v.string()), line: v.optional(v.string()), theyWrote: v.optional(v.boolean()) },
   handler: async (ctx, a): Promise<null> => {
     const c = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", a.phone)).first()) as Doc<"creators"> | null;
-    if (!c || c.channel.kind !== "imessage") return null;
+    if (!c || c.plan.status==="deleting" || c.channel.kind !== "imessage") return null;
     const now = Date.now();
     await ctx.db.patch(c._id, {
       channel: {
@@ -302,8 +317,8 @@ export const handleText = internalAction({
     if (isOptOutKeyword(a.text)) {
       const who = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
       if (!who?.paired) return { ok: true, reason: "opt-out from a number we don't talk to" };
-      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
-      if (r.firstOptOut) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
+      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, phone, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
+      if (r.firstOptOut) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, owner:who.creatorId, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
       return { ok: true, reason: r.recorded ? "opted out" : "opted out (duplicate)" };
     }
     await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
@@ -312,13 +327,15 @@ export const handleText = internalAction({
     const token = parseStartText(a.text);
     const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
     if (token || (known && !known.paired)) {
-      const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, { token: token ?? undefined, phone, service: a.service });
+      const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, {
+        token:token??undefined, phone, service:a.service, channelMessageId:a.channelMessageId, ts:a.ts,
+      });
+      if (claimed.duplicate) return {ok:true,reason:"duplicate"};
       if (!claimed.paired) {
         // A failed claim talks back; silence after texting START is the worst outcome.
-        await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.` });
+        await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.`, idempotencyKey: `pair-error:${a.channelMessageId}` });
         return { ok: false, reason: claimed.reason };
       }
-      await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: claimed.creatorId!, body: a.text, kind: "pairing", channelMessageId: a.channelMessageId, ts: a.ts });
       return { ok: true, reason: "paired" };
     }
     if (!known) {
@@ -327,12 +344,13 @@ export const handleText = internalAction({
       return { ok: false, reason: "unknown number" };
     }
 
+    if (known.blocked && !RESUME.test(a.text)) return {ok:true,reason:"phone stopped"};
     const menu = await ctx.runQuery(internal.core.imessage.liveMenu, { creatorId: known.creatorId, now: Date.now() });
     const pick = menuPick(a.text, menu ?? undefined);
     const kind = pick ? "button" : "inbound";
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
+    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
     if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
-    if (pick) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
+    if (pick) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, owner:known.creatorId, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
     // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
     await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
     if (!pick && !PAUSE.test(a.text)) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });
@@ -348,12 +366,12 @@ export const handleReaction = internalAction({
     const phone = normalizePhone(a.from);
     if (!phone) return { ok: false, reason: "not a phone number" };
     const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (!known?.paired) return { ok: false, reason: "unknown or unpaired number" };
+    if (!known?.paired || known.blocked) return { ok: false, reason: "unknown or unpaired number" };
     const emoji = reactionEmoji(a.reactionType as ClawReactionType | "unknown", a.emoji ?? null, a.added);
     if (!emoji) return { ok: true, reason: `noticed a ${a.reactionType}, nothing to do` };
     // Linq delivers at least once: its event id makes a redelivery a duplicate. Claw has none, so the minute stands in.
     const channelMessageId = a.eventId ? `rx:${a.eventId}` : `rx:${a.aboutChannelMessageId}:${a.reactionType}:${a.added ? "on" : "off"}:${Math.floor(Date.now() / 60_000)}`;
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: emoji, kind: "reaction", channelMessageId, aboutChannelMessageId: a.aboutChannelMessageId });
+    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: emoji, kind: "reaction", channelMessageId, aboutChannelMessageId: a.aboutChannelMessageId });
     if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
     await queueTurn(ctx as never, known.creatorId, r.messageId, "reaction");
     return { ok: true };
@@ -367,7 +385,7 @@ export const handleAttachment = internalAction({
     const phone = normalizePhone(a.from);
     if (!phone) return { ok: false, reason: "not a phone number" };
     const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (!known?.paired) return { ok: false, reason: "unknown or unpaired number" };
+    if (!known?.paired || known.blocked) return { ok: false, reason: "unknown or unpaired number" };
     await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
     if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
     // Downloaded in Node: a phone video is often far more than the default runtime can hold.
@@ -378,7 +396,7 @@ export const handleAttachment = internalAction({
     }
     const mime = got.mime;
     const storageId = got.storageId as Id<"_storage">;
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: a.caption ?? "", kind: "file", channelMessageId: a.channelMessageId, fileId: storageId, fileMime: mime, ts: a.ts });
+    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: a.caption ?? "", kind: "file", channelMessageId: a.channelMessageId, fileId: storageId, fileMime: mime, ts: a.ts });
     if (!r.recorded || !r.messageId) {
       // Two redeliveries can finish downloading together. Only the transaction winner owns its blob.
       await ctx.storage.delete(storageId).catch(() => undefined);
@@ -396,8 +414,14 @@ export const handleAttachment = internalAction({
 
 /** A raw text to a phone, outside the message log: pairing receipts, "I don't think we've met", the opt-out goodbye. Never for her own words. */
 export const sendRaw = internalAction({
-  args: { to: v.string(), text: v.string(), overrideOptout: v.optional(v.boolean()), idempotencyKey: v.optional(v.string()) },
-  handler: async (_ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+  args: { to: v.string(), owner:v.optional(v.id("creators")), text: v.string(), overrideOptout: v.optional(v.boolean()), idempotencyKey: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+    // A menu tap, an invalid pairing code or a re-delivery cannot override
+    // a later STOP. Only the one exact opt-out receipt gets an exception.
+    const who=await ctx.runQuery(internal.core.imessage.creatorByPhone,{phone:a.to});
+    if (a.owner && (!who?.paired || who.creatorId!==a.owner)) return {ok:false,reason:"pairing changed"};
+    if (a.overrideOptout ? (!a.owner || !who?.blocked || a.text!==OPT_OUT_REPLY) : who?.blocked)
+      return {ok:false,reason:"contact disabled"};
     if (phoneVendor() === "linq") {
       const { resolveLinqIdentity, sendMessage } = await import("../integrations/linq/client");
       const identity = resolveLinqIdentity()!;
@@ -438,7 +462,7 @@ export const typing = internalAction({
   handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
     if (phoneVendor() !== "linq") return { ok: false, reason: "typing is a Linq feature" };
     const chat = await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: a.creatorId });
-    if (!chat?.chatId) return { ok: false, reason: "no chat yet" };
+    if (!chat?.chatId || chat.optedOut) return { ok: false, reason: "no active chat" };
     const { resolveLinqIdentity, startTyping } = await import("../integrations/linq/client");
     return await startTyping(resolveLinqIdentity()!, chat.chatId);
   },
@@ -448,7 +472,7 @@ export const chatOf = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ chatId: string | null; cardSharedAt: number | null; phone: string | null; optedOut: boolean } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    return c ? { chatId: c.channel.chatId ?? null, optedOut: c.channel.optedOutAt !== undefined || c.messagingPausedAt !== undefined, cardSharedAt: c.channel.cardSharedAt ?? null, phone: c.phone ?? null } : null;
+    return c && c.plan.status!=="deleting" && c.channel.paired ? { chatId: c.channel.chatId ?? null, optedOut: c.channel.optedOutAt !== undefined || c.messagingPausedAt !== undefined, cardSharedAt: c.channel.cardSharedAt ?? null, phone: c.phone ?? null } : null;
   },
 });
 

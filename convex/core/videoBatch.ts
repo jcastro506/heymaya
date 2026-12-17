@@ -3,7 +3,7 @@
  * A single job waits (bounded) for the batch, or yields to the next question in the burst.
  */
 import { v } from "convex/values";
-import { internalAction, type ActionCtx } from "../_generated/server";
+import { internalAction, internalQuery, type ActionCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -50,7 +50,7 @@ export const receive = internalMutation({
     const phone = normalizePhone(a.from);
     if (!phone || !a.videos.length || isOptOutKeyword(a.caption)) return {recorded:false,reason:"not a draft"};
     const c = await ctx.db.query("creators").withIndex("by_phone",q=>q.eq("phone",phone)).first();
-    if (!c || c.channel.kind!=="imessage" || !c.channel.paired || c.plan.status==="deleting")
+    if (!c || c.channel.kind!=="imessage" || !c.channel.paired || c.channel.optedOutAt!==undefined || c.plan.status==="deleting")
       return {recorded:false,reason:"not paired"};
     const key = (index:number) => a.channelMessageId+":att"+index;
     if (await ctx.db.query("messages").withIndex("by_channel_message",q=>q.eq("channelMessageId",key(a.videos[0].index))).first())
@@ -84,9 +84,21 @@ export const receive = internalMutation({
   },
 });
 
+export const canFetch = internalQuery({
+  args:{messageId:v.id("messages")},
+  handler:async(ctx,a)=>{
+    const m=await ctx.db.get(a.messageId);
+    if (!m?.draftIncomingUntil || m.draftIncomingUntil<=Date.now() || m.withdrawnAt || m.memoryExcludedAt || m.fileId) return false;
+    const owner=await ctx.db.get(m.creatorId);
+    return !!owner && owner.plan.status!=="deleting" && owner.channel.paired && owner.channel.kind==="imessage" &&
+      owner.channel.optedOutAt===undefined && (owner.contactEpoch??0)===(m.contactEpoch??0);
+  },
+});
+
 export const fetchOne = internalAction({
   args:{messageId:v.id("messages"),url:v.string(),mime:v.string()},
   handler:async(ctx,a):Promise<void>=>{
+    if (!await ctx.runQuery(internal.core.videoBatch.canFetch,{messageId:a.messageId})) return;
     // On a crashed worker the reserved slot itself also has a deadline.
     const r=await ctx.runAction(internal.core.bigMedia.fetchToStorage,{url:a.url,mimeType:a.mime})
       .catch(()=>({ok:false as const,reason:"download"}));
@@ -104,7 +116,7 @@ export const complete = internalMutation({
     if (m?.fileId && m.fileId===a.fileId) return true;
     const c = m ? await ctx.db.get(m.creatorId) : null;
     if (!m?.draftIncomingUntil || m.draftIncomingUntil<=Date.now() || m.withdrawnAt || m.memoryExcludedAt || !c ||
-        c.plan.status==="deleting" || !c.channel.paired || c.channel.kind!=="imessage" ||
+        c.plan.status==="deleting" || c.channel.optedOutAt!==undefined || !c.channel.paired || c.channel.kind!=="imessage" ||
         (m.contactEpoch??0)!==(c.contactEpoch??0)) {
       if (a.fileId && await ctx.db.system.get(a.fileId)) await ctx.storage.delete(a.fileId);
       return false;

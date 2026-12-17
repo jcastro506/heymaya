@@ -123,7 +123,7 @@ describe("her number: the pure parts", () => {
     const telegram = readFileSync(new URL("../../core/telegram.ts", import.meta.url), "utf8");
     expect(telegram, "deliverMessage delegates, it never has a second path").toMatch(/target\.surface === "imessage"/);
     const deletion = readFileSync(new URL("../../account/deletion.ts", import.meta.url), "utf8");
-    expect(deletion).toMatch(/creator\.channel\.kind === "imessage" && creator\.phone/);
+    expect(deletion, "deleting an account must not bypass STOP through raw contacts").not.toMatch(/\bsendRaw\b|\bsendTelegramMessage\b/);
     const smoke = readFileSync(new URL("../../core/smoke.ts", import.meta.url), "utf8");
     expect(smoke).toMatch(/vendor: "claw"/);
     for (const f of ["../../core/imessage.ts", "../../integrations/claw/client.ts", "../webhook.ts", "../../../services/claw-relay/index.mjs"]) expect(readFileSync(new URL(f, import.meta.url), "utf8")).not.toMatch(/TODO|FIXME/);
