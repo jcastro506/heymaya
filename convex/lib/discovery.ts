@@ -152,7 +152,8 @@ export function delayFor(key: string, span: number): number {
 /** Counts refer to public reads, not credits. A failed or skipped lookup
  * never counts as savings. Use costEvents for actual charges and retries. */
 export function discoveryCounts() {
-  return { requested: 0, skipped: 0, successful: 0, subscriptions: 0, cached: 0, upstream: 0, oldestAgeMs: 0 };
+  return { requested: 0, skipped: 0, successful: 0, subscriptions: 0, cached: 0, upstream: 0, oldestAgeMs: 0,
+    publicationFailures: 0, retryQueued: 0, retryAttempts: 0, retryCompletions: 0 };
 }
 export function countPage(
   counts: ReturnType<typeof discoveryCounts>,

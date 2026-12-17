@@ -8,6 +8,8 @@ import {internalMutation} from "./lib/functions";
 import {v} from "convex/values";
 import {chunks,SAMPLE_BATCH} from "./scout/sampler";
 import {delayFor} from "./lib/discovery";
+import {readKey} from "./reads/key";
+import {KINDS} from "./reads/kinds";
 
 function local(){
   if(process.env.MAYA_QA_ONLY!=="local-fixtures" || process.env.SCRAPE_CREATORS_API_KEY!=="local-only" ||
@@ -15,7 +17,7 @@ function local(){
      process.env.LINQ_API_KEY || process.env.CLAW_API_KEY || process.env.TELEGRAM_BOT_TOKEN)
      throw Error("Only for isolated local tests");
 }
-const cohort=v.union(v.literal("high"),v.literal("low"),v.literal("distinct"));
+const cohort=v.union(v.literal("high"),v.literal("low"),v.literal("distinct"),v.literal("slow"));
 function handles(kind:string,i:number){
   const pre="qa"+kind+"_";
   return [
@@ -217,3 +219,21 @@ export const replayTopics=internalAction({
   },
 });
 
+
+// Reproduce an expired transport result from the large run without
+// waiting for a real network fault. Keep its cooldown and first failure.
+// The repair must run on the real scheduler with the normal delay.
+export const missedRead=internalMutation({
+  args:{},
+  handler:async(ctx)=>{
+    local();
+    const kind="account.posts";
+    const params=KINDS[kind].normalize({platform:"tiktok",handle:handles("slow",0)[0]});
+    const key=readKey(kind,params);
+    const existing=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",kind).eq("key",key)).first();
+    if(existing) throw Error("Use a fresh slow cohort");
+    const expiresAt=Date.now()+120_000;
+    await ctx.db.insert("readCache",{kind,params,key,error:"ScrapeCreators timed out",expiresAt});
+    return {expiresAt};
+  },
+});

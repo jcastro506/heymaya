@@ -1,0 +1,629 @@
+{
+  "high": {
+    "seed": {
+      "added": 2500,
+      "cohort": "high",
+      "creators": 2500,
+      "subscriptions": 10000,
+      "unique": 41
+    },
+    "dispatch": {
+      "sampler": {
+        "accounts": 11,
+        "batches": 1,
+        "failed": 0,
+        "gone": 0,
+        "signals": 0
+      },
+      "started": 1797469905262,
+      "sweep": {
+        "batches": 3,
+        "failed": 0,
+        "keywords": 32,
+        "signals": 0
+      },
+      "windowMinutes": 40
+    },
+    "scheduled": {
+      "elapsed": 2404,
+      "failures": [],
+      "now": 1797472308850,
+      "since": 1797469905262,
+      "statuses": {
+        "scout/sampler.js:run success": 125,
+        "scout/sweep.js:run success": 158
+      },
+      "totals": {
+        "sampler": {
+          "batches": 63,
+          "cached": 102,
+          "errors": 0,
+          "oldestAgeMs": 2262349,
+          "requested": 143,
+          "skipped": 0,
+          "subscriptions": 10000,
+          "successful": 143,
+          "upstream": 41
+        },
+        "sweep": {
+          "batches": 119,
+          "cached": 1232,
+          "errors": 0,
+          "oldestAgeMs": 2367839,
+          "requested": 1264,
+          "skipped": 0,
+          "subscriptions": 10000,
+          "successful": 1264,
+          "upstream": 32
+        }
+      }
+    },
+    "discovery": {
+      "complete": true,
+      "sampler": {
+        "batches": 63,
+        "cached": 102,
+        "grouped": 9857,
+        "oldestAgeMs": 2262349,
+        "readFailures": 0,
+        "requested": 143,
+        "savedAgainstPerSubscriber": 9959,
+        "skipped": 0,
+        "subscriptions": 10000,
+        "successful": 143,
+        "successfulReuse": 0.9959,
+        "upstream": 41
+      },
+      "since": 1797469905262,
+      "sweep": {
+        "batches": 119,
+        "cached": 1232,
+        "grouped": 8736,
+        "oldestAgeMs": 2367839,
+        "readFailures": 0,
+        "requested": 1264,
+        "savedAgainstPerSubscriber": 9968,
+        "skipped": 0,
+        "subscriptions": 10000,
+        "successful": 1264,
+        "successfulReuse": 0.9968,
+        "upstream": 32
+      },
+      "until": 1797472308850
+    },
+    "audit": {
+      "provider": {
+        "byPath": {
+          "/v3/tiktok/profile/videos": 41
+        },
+        "retries": {},
+        "total": 41
+      },
+      "searches": {
+        "byPath": {
+          "/v1/tiktok/search/keyword": 32
+        },
+        "retries": {},
+        "total": 32
+      },
+      "totals": {
+        "ads": 0,
+        "baselineMissing": 0,
+        "breakouts": 30000,
+        "creators": 2500,
+        "duplicates": 0,
+        "missingTopic": 0,
+        "missingWatch": 0,
+        "sampled": 10000,
+        "shapes": 30000,
+        "signals": 60000,
+        "subscriptions": 10000,
+        "unexpected": 0,
+        "unsolicited": 0
+      }
+    },
+    "warm": {
+      "dispatch": {
+        "groups": 143,
+        "queued": 63,
+        "started": 1797472322346,
+        "subscriptions": 10000
+      },
+      "scheduled": {
+        "elapsed": 6,
+        "failures": [],
+        "now": 1797472328672,
+        "since": 1797472322346,
+        "statuses": {
+          "scout/sampler.js:run success": 63
+        },
+        "totals": {}
+      }
+    }
+  },
+  "low": {
+    "seed": {
+      "added": 2500,
+      "cohort": "low",
+      "creators": 2500,
+      "subscriptions": 10000,
+      "unique": 7600
+    },
+    "dispatch": {
+      "groups": 7715,
+      "queued": 397,
+      "started": 1797472341329,
+      "subscriptions": 10000
+    },
+    "scheduled": {
+      "elapsed": 1207,
+      "failures": [],
+      "now": 1797473547878,
+      "since": 1797472341329,
+      "statuses": {
+        "scout/sampler.js:run success": 397
+      },
+      "totals": {
+        "sampler": {
+          "batches": 397,
+          "cached": 115,
+          "errors": 0,
+          "oldestAgeMs": 1122556,
+          "requested": 7715,
+          "skipped": 0,
+          "subscriptions": 10000,
+          "successful": 7715,
+          "upstream": 7600
+        }
+      }
+    },
+    "discovery": {
+      "complete": true,
+      "sampler": {
+        "batches": 397,
+        "cached": 115,
+        "grouped": 2285,
+        "oldestAgeMs": 1122556,
+        "readFailures": 0,
+        "requested": 7715,
+        "savedAgainstPerSubscriber": 2400,
+        "skipped": 0,
+        "subscriptions": 10000,
+        "successful": 7715,
+        "successfulReuse": 0.24,
+        "upstream": 7600
+      },
+      "since": 1797472341329,
+      "sweep": {
+        "batches": 0,
+        "cached": 0,
+        "grouped": 0,
+        "oldestAgeMs": 0,
+        "readFailures": 0,
+        "requested": 0,
+        "savedAgainstPerSubscriber": 0,
+        "skipped": 0,
+        "subscriptions": 0,
+        "successful": 0,
+        "successfulReuse": null,
+        "upstream": 0
+      },
+      "until": 1797473547878
+    },
+    "audit": {
+      "provider": {
+        "byPath": {
+          "/v3/tiktok/profile/videos": 7600
+        },
+        "retries": {},
+        "total": 7600
+      },
+      "searches": {
+        "byPath": {
+          "/v1/tiktok/search/keyword": 32
+        },
+        "retries": {},
+        "total": 32
+      },
+      "totals": {
+        "ads": 0,
+        "baselineMissing": 0,
+        "breakouts": 30000,
+        "creators": 2500,
+        "duplicates": 0,
+        "missingTopic": 0,
+        "missingWatch": 0,
+        "sampled": 10000,
+        "shapes": 0,
+        "signals": 30000,
+        "subscriptions": 10000,
+        "unexpected": 0,
+        "unsolicited": 0
+      }
+    }
+  },
+  "distinct": {
+    "seed": {
+      "added": 2500,
+      "cohort": "distinct",
+      "creators": 2500,
+      "subscriptions": 10000,
+      "unique": 10000
+    },
+    "dispatch": {
+      "groups": 10000,
+      "queued": 502,
+      "started": 1797473567214,
+      "subscriptions": 10000
+    },
+    "discovery": {
+      "complete": true,
+      "sampler": {
+        "batches": 504,
+        "cached": 0,
+        "grouped": 0,
+        "oldestAgeMs": 1536,
+        "readFailures": 2,
+        "requested": 10002,
+        "savedAgainstPerSubscriber": 0,
+        "skipped": 38,
+        "subscriptions": 10000,
+        "successful": 10000,
+        "successfulReuse": 0,
+        "upstream": 10000
+      },
+      "since": 1797473567214,
+      "sweep": {
+        "batches": 0,
+        "cached": 0,
+        "grouped": 0,
+        "oldestAgeMs": 0,
+        "readFailures": 0,
+        "requested": 0,
+        "savedAgainstPerSubscriber": 0,
+        "skipped": 0,
+        "subscriptions": 0,
+        "successful": 0,
+        "successfulReuse": null,
+        "upstream": 0
+      },
+      "until": 1797474909134
+    },
+    "audit": {
+      "provider": {
+        "byPath": {
+          "/v3/tiktok/profile/videos": 10001
+        },
+        "retries": {
+          "2": 1
+        },
+        "total": 10001
+      },
+      "searches": {
+        "byPath": {
+          "/v1/tiktok/search/keyword": 32
+        },
+        "retries": {},
+        "total": 32
+      },
+      "totals": {
+        "ads": 0,
+        "baselineMissing": 0,
+        "breakouts": 30000,
+        "creators": 2500,
+        "duplicates": 0,
+        "missingTopic": 0,
+        "missingWatch": 0,
+        "sampled": 10000,
+        "shapes": 0,
+        "signals": 30000,
+        "subscriptions": 10000,
+        "unexpected": 0,
+        "unsolicited": 0
+      }
+    },
+    "first": {
+      "scheduled": {
+        "elapsed": 1208,
+        "failures": [
+          "Uncaught Error: Function execution timed out (maximum duration: 1s)",
+          "Uncaught ReadFailed: read(account.posts) failed: ScrapeCreators timed out"
+        ],
+        "now": 1797474775571,
+        "since": 1797473567214,
+        "statuses": {
+          "scout/sampler.js:run success": 502
+        },
+        "totals": {
+          "sampler": {
+            "batches": 502,
+            "cached": 0,
+            "errors": 2,
+            "oldestAgeMs": 1536,
+            "requested": 10000,
+            "skipped": 0,
+            "subscriptions": 9998,
+            "successful": 9998,
+            "upstream": 9998
+          }
+        }
+      },
+      "discovery": {
+        "complete": true,
+        "sampler": {
+          "batches": 502,
+          "cached": 0,
+          "grouped": 0,
+          "oldestAgeMs": 1536,
+          "readFailures": 2,
+          "requested": 10000,
+          "savedAgainstPerSubscriber": 0,
+          "skipped": 0,
+          "subscriptions": 9998,
+          "successful": 9998,
+          "successfulReuse": 0,
+          "upstream": 9998
+        },
+        "since": 1797473567214,
+        "sweep": {
+          "batches": 0,
+          "cached": 0,
+          "grouped": 0,
+          "oldestAgeMs": 0,
+          "readFailures": 0,
+          "requested": 0,
+          "savedAgainstPerSubscriber": 0,
+          "skipped": 0,
+          "subscriptions": 0,
+          "successful": 0,
+          "successfulReuse": null,
+          "upstream": 0
+        },
+        "until": 1797474775571
+      },
+      "audit": {
+        "provider": {
+          "byPath": {
+            "/v3/tiktok/profile/videos": 9999
+          },
+          "retries": {},
+          "total": 9999
+        },
+        "searches": {
+          "byPath": {
+            "/v1/tiktok/search/keyword": 32
+          },
+          "retries": {},
+          "total": 32
+        },
+        "totals": {
+          "ads": 0,
+          "baselineMissing": 2,
+          "breakouts": 29996,
+          "creators": 2500,
+          "duplicates": 0,
+          "missingTopic": 0,
+          "missingWatch": 1,
+          "sampled": 9998,
+          "shapes": 0,
+          "signals": 29996,
+          "subscriptions": 10000,
+          "unexpected": 0,
+          "unsolicited": 0
+        }
+      }
+    },
+    "recovery": {
+      "dispatch": {
+        "groups": 10000,
+        "queued": 502,
+        "started": 1797474804494,
+        "subscriptions": 10000
+      },
+      "scheduled": {
+        "elapsed": 105,
+        "failures": [],
+        "now": 1797474909134,
+        "since": 1797474804494,
+        "statuses": {
+          "scout/sampler.js:run success": 502
+        },
+        "totals": {
+          "sampler": {
+            "batches": 2,
+            "cached": 0,
+            "errors": 0,
+            "oldestAgeMs": 14,
+            "requested": 2,
+            "skipped": 38,
+            "subscriptions": 2,
+            "successful": 2,
+            "upstream": 2
+          }
+        }
+      },
+      "discovery": {
+        "complete": true,
+        "sampler": {
+          "batches": 2,
+          "cached": 0,
+          "grouped": 0,
+          "oldestAgeMs": 14,
+          "readFailures": 0,
+          "requested": 2,
+          "savedAgainstPerSubscriber": 0,
+          "skipped": 38,
+          "subscriptions": 2,
+          "successful": 2,
+          "successfulReuse": 0,
+          "upstream": 2
+        },
+        "since": 1797474804494,
+        "sweep": {
+          "batches": 0,
+          "cached": 0,
+          "grouped": 0,
+          "oldestAgeMs": 0,
+          "readFailures": 0,
+          "requested": 0,
+          "savedAgainstPerSubscriber": 0,
+          "skipped": 0,
+          "subscriptions": 0,
+          "successful": 0,
+          "successfulReuse": null,
+          "upstream": 0
+        },
+        "until": 1797474909134
+      }
+    }
+  },
+  "slow": {
+    "seed": {
+      "added": 1,
+      "cohort": "slow",
+      "creators": 1,
+      "subscriptions": 4,
+      "unique": 4
+    },
+    "dispatch": {
+      "groups": 4,
+      "queued": 1,
+      "started": 1797475072836,
+      "subscriptions": 4
+    },
+    "scheduled": {
+      "elapsed": 188,
+      "failures": [
+        "Uncaught ReadFailed: read(account.posts) failed: remembered: ScrapeCreators timed out"
+      ],
+      "now": 1797475260969,
+      "since": 1797475072836,
+      "statuses": {
+        "scout/sampler.js:run success": 2
+      },
+      "totals": {
+        "sampler": {
+          "batches": 2,
+          "cached": 0,
+          "errors": 1,
+          "oldestAgeMs": 28,
+          "publicationFailures": 0,
+          "requested": 5,
+          "retryAttempts": 1,
+          "retryCompletions": 1,
+          "retryQueued": 1,
+          "skipped": 0,
+          "subscriptions": 4,
+          "successful": 4,
+          "upstream": 4
+        }
+      }
+    },
+    "discovery": {
+      "complete": true,
+      "sampler": {
+        "batches": 2,
+        "cached": 0,
+        "grouped": 0,
+        "oldestAgeMs": 28,
+        "publicationFailures": 0,
+        "readFailures": 1,
+        "requested": 5,
+        "retryAttempts": 1,
+        "retryCompletions": 1,
+        "retryQueued": 1,
+        "savedAgainstPerSubscriber": 0,
+        "skipped": 0,
+        "subscriptions": 4,
+        "successful": 4,
+        "successfulReuse": 0,
+        "upstream": 4
+      },
+      "since": 1797475072836,
+      "sweep": {
+        "batches": 0,
+        "cached": 0,
+        "grouped": 0,
+        "oldestAgeMs": 0,
+        "publicationFailures": 0,
+        "readFailures": 0,
+        "requested": 0,
+        "retryAttempts": 0,
+        "retryCompletions": 0,
+        "retryQueued": 0,
+        "savedAgainstPerSubscriber": 0,
+        "skipped": 0,
+        "subscriptions": 0,
+        "successful": 0,
+        "successfulReuse": null,
+        "upstream": 0
+      },
+      "until": 1797475260969
+    },
+    "audit": {
+      "provider": {
+        "byPath": {
+          "/v3/tiktok/profile/videos": 4
+        },
+        "retries": {},
+        "total": 4
+      },
+      "searches": {
+        "byPath": {
+          "/v1/tiktok/search/keyword": 32
+        },
+        "retries": {},
+        "total": 32
+      },
+      "totals": {
+        "ads": 0,
+        "baselineMissing": 0,
+        "breakouts": 12,
+        "creators": 1,
+        "duplicates": 0,
+        "missingTopic": 0,
+        "missingWatch": 0,
+        "sampled": 4,
+        "shapes": 0,
+        "signals": 12,
+        "subscriptions": 4,
+        "unexpected": 0,
+        "unsolicited": 0
+      }
+    },
+    "injection": {
+      "missedRead": {
+        "expiresAt": 1797475189454
+      },
+      "beforeRepair": {
+        "elapsed": 31,
+        "failures": [
+          "Uncaught ReadFailed: read(account.posts) failed: remembered: ScrapeCreators timed out"
+        ],
+        "now": 1797475103803,
+        "since": 1797475072836,
+        "statuses": {
+          "scout/sampler.js:run pending": 1,
+          "scout/sampler.js:run success": 1
+        },
+        "totals": {
+          "sampler": {
+            "batches": 1,
+            "cached": 0,
+            "errors": 1,
+            "oldestAgeMs": 28,
+            "publicationFailures": 0,
+            "requested": 4,
+            "retryAttempts": 0,
+            "retryCompletions": 0,
+            "retryQueued": 1,
+            "skipped": 0,
+            "subscriptions": 3,
+            "successful": 3,
+            "upstream": 3
+          }
+        }
+      }
+    }
+  }
+}

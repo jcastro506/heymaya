@@ -375,6 +375,19 @@ export const publishAccounts = internalMutation({
 });
 
 export const SAMPLE_BATCH = 20;
+const MAX_REPAIR_GROUPS = 2;
+const ACTION_WINDOW_MS = 180_000;
+
+// A full outage is handled by the regular cadence. A single timeout in a
+// healthy batch deserves a second chance after the read lease/error expires.
+// Never turn quota, authentication, permanent or malformed reads into retries.
+export function retryableWatchIssue(reason: string): boolean {
+  if (/HTTP 4\d\d|credits|rate limit|invalid|malformed|missing|fixture|drill|not found|unreadable|too large/i.test(reason)) return false;
+  return /HTTP 5\d\d|timed?[- ]?out|in-flight wait exceeded|vendor unavailable|temporary failure|overloaded/i.test(reason);
+}
+export function watchRepairDelay(seed: string): number {
+  return 150_000 + delayFor(seed, 90_000);
+}
 
 /** Pure: a list in chunks of `size`. */
 export function chunks<T>(xs: T[], size: number): T[][] {
@@ -384,7 +397,7 @@ export function chunks<T>(xs: T[], size: number): T[][] {
 }
 
 export const run = internalAction({
-  args: { slot: v.optional(v.string()), creatorId: ownerV, batch: v.optional(v.array(accountV)), cursor: v.optional(v.string()) },
+  args: { slot: v.optional(v.string()), creatorId: ownerV, batch: v.optional(v.array(accountV)), cursor: v.optional(v.string()), repair: v.optional(v.boolean()) },
   handler: async (
     ctx,
     args,
@@ -423,7 +436,16 @@ export const run = internalAction({
       gone = 0,
       retiredSources = 0;
     let firstError = "";
-    for (const acct of accounts) {
+    const retry: WatchGroup[] = [];
+    for (const [index,acct] of accounts.entries()) {
+      // Preserve the rest of a slow batch. A few network deadlines should
+      // not cost the last watchers in line their entire pass.
+      if (index > 0 && !creatorId && Date.now() - now >= ACTION_WINDOW_MS) {
+        await ctx.scheduler.runAfter(1_000, internal.scout.sampler.run, {
+          slot, batch:accounts.slice(index), repair:args.repair,
+        });
+        break;
+      }
       if (acct.platform !== "tiktok") continue;
       const handle = normalizeHandle(acct.handle);
       const { rows, quiet } = await ctx.runQuery(internal.scout.sampler.dueWatchers, {
@@ -434,6 +456,7 @@ export const run = internalAction({
       counts.skipped += acct.rows.length - rows.length;
       if (!rows.length) continue;
       counts.requested++;
+      if (args.repair) counts.retryAttempts++;
       let sourceFailed = true;
       try {
         const r = await ctx.runAction(internal.reads.read.read, {
@@ -468,9 +491,14 @@ export const run = internalAction({
             candidates,
           });
         }
+        if (args.repair) counts.retryCompletions++;
       } catch (error) {
         failed++;
+        if (!sourceFailed) counts.publicationFailures++;
         const detail = error instanceof Error ? error.message : String(error);
+        if (!args.repair && !creatorId && retry.length < MAX_REPAIR_GROUPS && retryableWatchIssue(detail)) {
+          retry.push({ ...acct, handle, rows });
+        }
         firstError ||= sourceFailed ? clip(detail, 160) : "account publication failed";
         console.error("[sampler]", sourceFailed ? "read failed" : "publication failed", clip(detail, 160));
         if (sourceFailed && /HTTP 404 not found/.test(detail)) {
@@ -489,6 +517,15 @@ export const run = internalAction({
       }
     }
     const health = readHealth(counts.requested, failed, retiredSources);
+    if (health?.ok && retry.length && counts.requested > 2 * failed) {
+      // The repair uses the same membership and due checks as every other
+      // pass. Never force a provider fetch. A fresher snapshot wins.
+      const seed = retry[0].handle + ":" + retry[0].rows[0].id;
+      await ctx.scheduler.runAfter(watchRepairDelay(seed), internal.scout.sampler.run, {
+        slot, batch: retry, repair: true,
+      });
+      counts.retryQueued = retry.length;
+    }
     if (health) {
       // A pass scoped to one creator is not the fleet's eyes: its row never makes every creator apologise.
       const fault = args.creatorId ? await faultFor(ctx, args.creatorId, "scrapecreators", { count: false }) : null;

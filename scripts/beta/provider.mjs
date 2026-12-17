@@ -4,7 +4,21 @@
  */
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+// Optional restartable request tally. Store only endpoint + a digest and
+// the synthetic cohort, never headers, query strings or request bodies.
+const run = process.argv[2];
+if (run && !/^[a-z0-9-]{3,50}$/.test(run)) throw Error("Expected a short test run name");
+const ledger = run ? join(tmpdir(), "maya-fixture-" + run + ".ndjson") : null;
 const log = new Map();
+function count(key) {
+  log.set(key, (log.get(key) ?? 0) + 1);
+}
+if (ledger && existsSync(ledger)) {
+  for (const line of readFileSync(ledger, "utf8").split("\n")) if (line) count(JSON.parse(line));
+}
 const id = (key) => String(BigInt("0x" + createHash("sha256").update(key).digest("hex").slice(0, 15)) + 7000000000000000000n);
 function sample(handle, prefix, i, hours, views, caption, clip) {
   const postId = id(prefix + ":" + i);
@@ -49,15 +63,19 @@ const server = createServer((req, res) => {
   }
   if (req.headers["x-api-key"] !== "local-only") return respond({ error: "local test requests only" }, 403);
   const key = url.pathname + url.search;
-  log.set(key, (log.get(key) ?? 0) + 1);
   const account = url.pathname === "/v3/tiktok/profile/videos";
   const search = url.pathname === "/v1/tiktok/search/keyword";
   const term = url.searchParams.get(account ? "handle" : "query") ?? "";
+  if (!account && !search) return respond({ error: "unknown provider path" }, 400);
+  const batch = account ? (term.match(/^qa(?:high|low|distinct|gone|empty|slow|retry|busy|credit)/)?.[0] ?? "other") : "topic";
+  const logKey = url.pathname + "?" + batch + ":" + id(key);
+  count(logKey);
+  if (ledger) appendFileSync(ledger, JSON.stringify(logKey) + "\n", { mode: 0o600 });
   const clip = id(term);
   if (term.includes("qagone")) return respond({ error: "not_found" }, 404);
   if (term.includes("qacredit")) return respond({ error: "out of credits" }, 402);
   if (term.includes("qabusy")) return respond({ error: "too many requests" }, 429);
-  if (term.includes("qaretry") && log.get(key) === 1) return respond({ error: "temporarily unavailable" }, 503);
+  if (term.includes("qaretry") && log.get(logKey) === 1) return respond({ error: "temporarily unavailable" }, 503);
   if (term.includes("qaempty")) return respond({ aweme_list: [], credits_charged: 1 });
   if (account) {
     const quiet = term.includes("idle");

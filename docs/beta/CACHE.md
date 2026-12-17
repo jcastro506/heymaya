@@ -59,6 +59,8 @@ If the provider returns a final rate limit, reuse valid data and hold cold reque
 - Rate of cache hits, number of successful calls and subscription coverage answer different questions. Count saved results too. In the first rehearsal the test server returned wrapped posts in a different envelope. Sixteen searches succeeded at the HTTP layer and zero usable results landed. The parser now handles flat and wrapped entries across envelopes. A nonempty page with no usable IDs cannot remain a hit. An actually empty page is allowed and expires early.
 - Run `npm run test:ci` for contention, deletion, queued unsubscribe, market changes, overlarge pages, cooldowns, malformed responses, shifts in time and duplicate processing. Browser, messaging and real vendor tests are separate.
 
+See the [multi-cohort rehearsal](SCALE.md) for the counts from actual scheduled work, outcomes and limits of this test.
+
 ### Running a disposable backend
 
 Start `node scripts/beta/provider.mjs` and `node scripts/beta/local-backend.mjs start` in separate terminals. The latter creates a temporary copy, using [anonymous local development](https://docs.convex.dev/cli/deploy-key-types), with its own home, empty auth providers and no cron schedule. It prints the directory. Do not reuse a deployment or copy any project secrets. Set `DIR` to this temporary directory and run from the project root.
