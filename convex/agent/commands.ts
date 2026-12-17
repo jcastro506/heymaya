@@ -1,7 +1,7 @@
 /**
  * Commands (plan §15.3): stop, resume, forget that, talk to a person, delete. Matched
  * by code in `inbound.ts`, executed here, never by a model. Every one is enforced by
- * a row (plan status, a tombstone, a forwarded message), and answered in one line.
+ * the caller’s own records or answered directly. Contacting support stays up to them.
  */
 
 import { v } from "convex/values";
@@ -10,19 +10,40 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { deliverNow } from "../core/scheduler";
-import { resolveTelegramBotIdentity, sendTelegramMessage } from "../integrations/telegram/client";
-import { forgetEvidence, recordVisible } from "./personalHistory";
+import { supportEmail } from "../../lib/appLink";
+import { classifyInbound } from "./inbound";
+import { forgetEvidence, normalizeMemory, recordVisible } from "./personalHistory";
 import { Draft, Opportunity } from "../partnerships/contracts";
 import { MISSION_CONTROL_TABS, type MissionControlTab } from "./missionControl";
-import { clip } from "../lib/clip";
 import { pauseCreator, RESUME } from "../core/paused";
 
 export const apply = internalMutation({
-  args: { creatorId: v.id("creators"), sourceMessageId: v.optional(v.id("messages")), command: v.union(v.literal("stop"), v.literal("resume"), v.literal("forget"), v.literal("delete"), v.literal("mission_control")), topic: v.optional(v.string()) },
+  args: {
+    creatorId: v.id("creators"), sourceMessageId: v.optional(v.id("messages")),
+    command: v.union(
+      v.literal("stop"), v.literal("resume"), v.literal("forget"), v.literal("person"),
+      v.literal("identity"), v.literal("dismiss"), v.literal("delete"), v.literal("mission_control"),
+    ),
+    topic: v.optional(v.string()),
+  },
   handler: async (ctx, a): Promise<{ body: string; resumed?: boolean }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c || c.plan.status==="deleting") return { body: "" };
     const now = Date.now();
+    if (a.command === "dismiss") return { body: "Okay, I’ll leave it there." };
+    if (a.command === "identity") return { body: "I’m Maya, an AI assistant for TikTok creators." };
+    if (a.command === "person") {
+      const source = a.sourceMessageId ? await ctx.db.get(a.sourceMessageId) : null;
+      if (!source || source.creatorId !== c._id || source.direction !== "in" ||
+          source.withdrawnAt !== undefined || source.memoryExcludedAt !== undefined ||
+          (source.surface === "imessage" && (source.contactEpoch ?? 0) !== (c.contactEpoch ?? 0))) return { body: "" };
+      const route = classifyInbound({ text: source.body, kind: source.kind ?? "inbound", handles: {} });
+      if (route.route !== "command" || route.command !== "person") return { body: "" };
+      const address = supportEmail();
+      return { body: address
+        ? `You can email Maya support at ${address}. I haven’t shared this chat with support.`
+        : "I can’t transfer this chat. For help, reply privately to the person who invited you." };
+    }
     if (a.command === "mission_control") {
       const tab = MISSION_CONTROL_TABS.includes(a.topic as MissionControlTab) ? a.topic as MissionControlTab : "today";
       // The web dashboard is retired (2026-10-13): everything lives in their app now.
@@ -55,17 +76,40 @@ export const apply = internalMutation({
       return { body: "I’ll follow your saved texting preferences again.", resumed: true };
     }
     if (a.command === "forget") {
-      if(a.sourceMessageId) {
-        const m=await ctx.db.get(a.sourceMessageId);
-        if(!m || m.creatorId!==c._id || m.direction!=="in" || m.memoryExcludedAt) return {body:""};
-        await ctx.db.patch(m._id,{memoryExcludedAt:now});
+      const choose = { body: "Which memory do you mean? You can pick the exact one under You in the app." };
+      let previousInput: Id<"messages"> | undefined;
+      let domainRequest = !a.sourceMessageId;
+      if (a.sourceMessageId) {
+        const m = await ctx.db.get(a.sourceMessageId);
+        if (!m || m.creatorId !== c._id || m.direction !== "in" || m.memoryExcludedAt !== undefined ||
+            m.withdrawnAt !== undefined || (m.kind ?? "inbound") !== "inbound" ||
+            (m.surface === "imessage" && (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0))) return { body: "" };
+        const route = classifyInbound({ text: m.body, kind: "inbound", handles: {} });
+        if (route.route !== "command" || route.command !== "forget" || route.topic !== a.topic) return { body: "" };
+        await ctx.db.patch(m._id, { memoryExcludedAt: now });
+        // "Forget about brands" might just end the discussion. Clearing every
+        // preference and pending approval needs an explicit memory request.
+        domainRequest = /^\s*forget\s+(?:everything\s+|what\s+i\s+(?:said|told|mentioned)\s+(?:to\s+)?you\s+)about\b/i.test(m.body);
+        if (!a.topic) {
+          // "Forget that" can refer to their last message. Never silently remove
+          // an unrelated memory from an earlier conversation instead.
+          const latest = await ctx.db.query("messages").withIndex("by_creator", q => q.eq("creatorId", c._id))
+            .order("desc").take(20);
+          const index = latest.findIndex(row => row._id === m._id);
+          const previous = index < 0 ? null : latest.slice(index + 1).find(row => row.direction === "in");
+          if (!previous || previous.surface !== m.surface || previous.memoryExcludedAt !== undefined ||
+              previous.withdrawnAt !== undefined || (previous.kind ?? "inbound") !== "inbound" ||
+              (previous.contactEpoch ?? 0) !== (m.contactEpoch ?? 0) || m.ts < previous.ts || m.ts - previous.ts > 10 * 60_000) return choose;
+          previousInput = previous._id;
+        }
       }
       const live = (c.notes ?? []).filter((n) => !n.tombstonedAt).sort((x, y) => y.at - x.at);
-      // A named thing ("about my sister") forgets the newest note that carries those words; an empty match is said plainly, nothing else is touched.
+      // A topic has to identify one note. A short substring is not enough.
       if (a.topic) {
         // This is an explicit whole-domain request, not a fuzzy match for one ordinary note.
         // Partnership records can exist before the background note extractor has run.
         if (/^(?:(?:all )?my )?(?:partnerships?|brands?|brand deals?|sponsorships?)(?: and (?:partnerships?|brands?|brand deals?|sponsorships?))?$/i.test(a.topic.trim())) {
+          if (!domainRequest) return { body: "To clear partnership preferences and cancel pending approvals, say “forget everything about partnerships”." };
           const relationships = await ctx.db.query("partnershipOpportunities").withIndex("by_creator", q => q.eq("creatorId", c._id)).collect();
           const sourceMessageIds = new Set<Id<"messages">>();
           const drafts = await ctx.db.query("partnershipDrafts").withIndex("by_creator", q => q.eq("creatorId", c._id)).collect();
@@ -88,10 +132,11 @@ export const apply = internalMutation({
           await forgetEvidence(ctx, c, { id: "partnership-scope", text: "partnership", kind: "fact", at: now }, { sourceMessageIds, needles, allPartnerships: true });
           return { body: "i've cleared your partnership preferences and personal pitch details, paused partnerships, and canceled pending approvals. i'll keep the basic contact history so we don't accidentally pitch someone twice." };
         }
-        const words = a.topic.toLowerCase().split(/[^a-z0-9']+/).filter((w) => w.length >= 3 && !["the", "that", "this", "about", "what", "told", "said", "you", "and", "for", "with", "thing"].includes(w));
-        const hit = live.find((n) => words.some((w) => n.text.toLowerCase().includes(w)));
-        if (!hit) return { body: "I couldn’t match that to a note. You can pick the exact memory under You in the app." };
-        await forgetEvidence(ctx, c, hit);
+        const phrase = normalizeMemory(a.topic).replace(/^(?:my|the|a|an) /, "").replace(/ please$/, "");
+        if (phrase.length < 3 || /^(?:my|that|this|please|you|the|what|anything|everything)$/.test(phrase)) return choose;
+        const hits = live.filter(n => (" " + normalizeMemory(n.text) + " ").includes(" " + phrase + " "));
+        if (hits.length !== 1) return choose;
+        await forgetEvidence(ctx, c, hits[0]);
         return { body: "I’ve removed that from memory." };
       }
       let last = live[0];
@@ -101,6 +146,7 @@ export const apply = internalMutation({
           last = { id: String(record._id), text: record.text, kind: "fact", at: record.at, sourceMessageId: record.sourceMessageIds[0] };
         }
       }
+      if (previousInput && last?.sourceMessageId !== previousInput) return choose;
       if (!last) return { body: "nothing recent to forget. tell me what you mean and i'll drop it." };
       await forgetEvidence(ctx, c, last);
       return { body: "I’ve removed the last thing I saved about you." };
@@ -110,23 +156,22 @@ export const apply = internalMutation({
   },
 });
 
-/** "Talk to a person": the thread goes to the operator chat, and she says so. */
+/** Legacy route name. Give them the public contact option in this conversation.
+ * Do not gather, forward or queue any transcript, handle, identifier or email. */
 export const person = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages") },
   handler: async (ctx, a): Promise<{ forwarded: boolean }> => {
-    const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId, messageId: a.messageId });
-    if (!g) return { forwarded: false };
-    const operator = process.env.TELEGRAM_OPERATOR_CHAT_ID;
-    const identity = resolveTelegramBotIdentity();
-    let forwarded = false;
-    if (operator && identity) {
-      const thread = g.recent.slice(-8).map((m) => `${m.direction === "in" ? "them" : "maya"}: ${clip(m.body, 300)}`).join("\n");
-      const r = await sendTelegramMessage(identity, { chatId: operator, text: `👤 ${g.creator.handles.tiktok ? "@" + g.creator.handles.tiktok : g.creator.email} asked for a person (creator ${g.creator._id}).\n\n${thread}` }).catch(() => null);
-      forwarded = Boolean(r && r.ok);
+    const { body } = await ctx.runMutation(internal.agent.commands.apply, {
+      creatorId: a.creatorId, command: "person", sourceMessageId: a.messageId,
+    });
+    if (body) {
+      await ctx.runMutation(internal.core.messages.send, {
+        creatorId: a.creatorId, surface: "imessage", body, dedupeKey: `person:${a.messageId}`,
+        proactive: false, kind: "reply", answering: a.messageId,
+      });
+      await deliverNow(ctx as never);
     }
-    await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: forwarded ? "a person will reply here. i've sent them the thread." : "i've flagged this for a person; they'll reply here.", dedupeKey: `person:${a.messageId}`, proactive: false, kind: "reply" });
-    await deliverNow(ctx as never);
-    return { forwarded };
+    return { forwarded: false };
   },
 });
 

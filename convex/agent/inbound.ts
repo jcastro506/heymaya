@@ -9,7 +9,7 @@ import { PAUSE, RESUME } from "../core/paused";
 
 import { missionControlTabFromText } from "./missionControl";
 
-export type CommandName = "stop" | "resume" | "forget" | "person" | "delete" | "mission_control";
+export type CommandName = "stop" | "resume" | "forget" | "person" | "identity" | "dismiss" | "delete" | "mission_control";
 
 export type Route =
   | { route: "command"; command: CommandName; topic?: string }
@@ -22,8 +22,14 @@ export interface ParsedLink { platform: "tiktok" | "instagram"; url: string; han
 const COMMANDS: Array<{ command: CommandName; re: RegExp }> = [
   { command: "stop", re: PAUSE },
   { command: "resume", re: RESUME },
-  { command: "forget", re: /^\s*(forget (that|it|this)|never mind that|scratch that)\s*[.!]*\s*$/i },
-  { command: "person", re: /\b(talk to a (real )?(person|human)|real person|human please|is this a bot)\b/i },
+  { command: "forget", re: /^\s*forget that\s*[.!]*\s*$/i },
+  // A conversational reset does not authorize changing saved notes, rules or ideas.
+  { command: "dismiss", re: /^\s*(?:forget (?:it|this)|never ?mind(?: that)?|scratch that)\s*[.!]*\s*$/i },
+  // Only a whole, direct request. Questions about whether a caption sounds like
+  // a real person (or a pasted comment from a bot) should get creative help.
+  { command: "identity", re: /^\s*(?:maya[,\s]+)?(?:is this|are you|are u|am i (?:talking to|texting(?: to)?))\s+(?:really |actually )?(?:an? )?(?:(?:real|actual) )?(?:bot|robot|ai|person|human|human being|ai assistant|automated|real)(?: or (?:an? )?(?:(?:real|actual) )?(?:bot|ai|human|person))?\s*[?!.]*\s*$/i },
+  { command: "person", re: /^\s*(?:(?:can i|could i|i want to|i need to|how (?:can|do) i|please)\s+)?(?:talk to|speak to|reach|contact|email|chat with|get in touch with)\s+(?:a (?:real )?(?:person|human)|(?:maya )?support|someone (?:at maya|in support))(?:[,\s]+please)?\s*[?!.]*\s*$/i },
+  { command: "person", re: /^\s*(?:human|real person|(?:maya )?support)[,\s]+please\s*[?!.]*\s*$/i },
   // Live 2026-10-21: "i want to delete my account" missed the exact phrase and the classifier read it as distress (a 988 reply).
   { command: "delete", re: /^\s*(i\s+(want to|wanna|would like to|'?d like to|need to)\s+|i'?d like to\s+|can you\s+|how do i\s+|please\s+)?(delete|close|cancel)\s+(my\s+)?(maya\s+)?(account|everything)\s*(please)?\s*[.!?]*\s*$/i },
 ];
