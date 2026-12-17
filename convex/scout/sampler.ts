@@ -1,3 +1,5 @@
+import { isAdCaption } from "../lib/disclosures";
+export { isAdCaption } from "../lib/disclosures";
 import { clip } from "../lib/clip";
 /**
  * The tracked-account sampler (plan §13.2). Every few hours, for every distinct
@@ -47,12 +49,6 @@ export function readHealth(attempts: number, failed: number, gone = 0): { ok: bo
   return { ok: real * 2 < attempts, detail: `${real} of ${attempts} reads failed${gone ? ` (${gone} retired)` : ""}` };
 }
 
-/** Pure: a caption that discloses a paid post (#ad, #sponsored, "paid partnership"…). */
-export function isAdCaption(caption: string | null | undefined): boolean {
-  return /(^|\s)#(ad|ads|sponsored|partner|paidpartnership|brandpartner|gifted|collab)\b|paid partnership|\bsponsored by\b/i.test(
-    caption ?? "",
-  );
-}
 /** Pure: the @handles a caption tags, minus the author, lowercased, at most 5. */
 export function mentionsIn(caption: string | null | undefined, author: string): string[] {
   const out = new Set<string>();

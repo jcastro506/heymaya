@@ -92,6 +92,6 @@ describe("the web tools, through her belt", () => {
   it("platform_fact answers with the source and 'as of'", async () => {
     const { a, ctx } = await setup();
     const out = await runTool(ctx, a, { name: "platform_fact", args: { topic: "how many followers to get paid", platform: "tiktok", why: "w" } }, DEFAULT_BUDGET(), []);
-    expect(out).toMatch(/10,000 followers.*as of 2026-09-24.*https:\/\/www\.tiktok\.com/);
+    expect(out).toMatch(/March 2024 launch.*10,000 followers.*may have changed.*as of 2026-12-16.*https:\/\/newsroom\.tiktok\.com/);
   });
 });

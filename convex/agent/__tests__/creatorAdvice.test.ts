@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import { convexTest } from "convex-test";
+import { modules } from "../../../tests/_modules";
+import { seedCreator } from "../../../tests/lib/creatorRow";
+import { internal } from "../../_generated/api";
+import schema from "../../schema";
+import { creatorAdvice } from "../creatorAdvice";
+import { comparison, facts } from "../profile";
+
+describe("advice with money at stake", () => {
+  it.each([
+    "They want me to pay $4 shipping for this collab. Should I?",
+    "brand wants to pay me but i need to buy their starter kit first",
+    "a recruiter asked me to send a gift card",
+    "Should I cover postage to be an ambassador?",
+    "a sponsor says i have to wire them a deposit",
+  ])("gives a way to verify an offer independently", (text) => {
+    const r = creatorAdvice(text);
+    expect(r?.reason).toBe("upfront");
+    expect(r?.body).toMatch(/don’t send.*website yourself.*email/is);
+    expect(r?.body).not.toMatch(/definitely|always|100%/);
+  });
+
+  it.each([
+    "i was hacked. that brand asked me to send a gift card",
+    "I already paid for shipping and the brand wants me to pay a fee again",
+    "do i need to send the brand footage first?",
+    "the brand offered to pay me. they will pay shipping too. what should i charge?",
+    "they want me to send them my first brand draft today",
+    "the sponsor wants to pay me an upfront fee. how do i invoice?",
+    "Do I have to pay for my own brand packaging?",
+    "how many followers before I make money from tiktok shop",
+    "how many followers do i need for my first brand deal?",
+    "i'm 16 years old. how many followers to get paid by tiktok?",
+    "how many followers do i need to get paid on youtube?",
+    "i have 50 followers. is TikTok going to pay me?",
+    "how many followers to get paid on tiktok, and how much?",
+    "why has tiktok creator rewards stopped paying me?",
+  ])("leaves other requests to the contextual reply (%s)", (text) => {
+    expect(creatorAdvice(text)).toBeNull();
+  });
+
+  it.each(["what's the creator rewards follower minimum?", "how many followers before TikTok will pay me?"])(
+    "names the program and date and points back to eligibility",
+    (text) => {
+      const r = creatorAdvice(text);
+      expect(r?.reason).toBe("rewards");
+      expect(r?.body).toMatch(/Creator Rewards.*2024.*can change.*Studio/s);
+    },
+  );
+});
+
+describe("fair comparisons", () => {
+  const now = Date.UTC(2026, 10, 16);
+  const sample = [8, 9, 12, 10, 100].map((duration, i) => ({
+    postId: String(i),
+    videoDurationSec: duration,
+    postedAt: (now - i * 2 * 86400000) / 1000,
+    metrics: { viewCount: i === 4 ? 8000 : 900 + i },
+  }));
+  it("uses actual provider fields, deduplicates and excludes paid or still images", () => {
+    const f = facts([
+      ...sample,
+      sample[0],
+      { ...sample[2], postId: "a", caption: "#ad" },
+      { ...sample[3], postId: "b", raw: { is_ad: true } },
+      { ...sample[1], postId: "c", mediaType: "photo" },
+    ]);
+    expect(f).toMatchObject({ count: 5, lengthCount: 5, medianSec: 10, medianViews: 902, perWeek: 3.5 });
+    expect(f.outliers).toHaveLength(1);
+    expect(comparison("studio", f, { n: 6, medianSec: 19 })).toMatch(
+      /10s.*19s.*can’t see.*follower growth.*Try one tighter/s,
+    );
+    expect(comparison("studio", f, { n: 6, medianSec: 11 })).toBeNull();
+    expect(comparison("studio", f, { n: 3, medianSec: 24 })).toBeNull();
+    expect(comparison("studio", facts(sample.slice(1)), { n: 6, medianSec: 24 })).toBeNull();
+  });
+  it("measures only this creator’s recent unpromoted TikToks", async () => {
+    const t = convexTest(schema, modules);
+    const creatorId = await t.run(async (ctx) => {
+      const id = await seedCreator(ctx, "owner");
+      const other = await seedCreator(ctx, "other");
+      for (let i = 0; i < 12; i++) {
+        await ctx.db.insert("ownPosts", {
+          creatorId: i === 5 ? other : id,
+          postId: i === 11 ? "2" : String(i),
+          platform: i === 6 ? "instagram" : "tiktok",
+          url: "https://example.org/",
+          contentType: i === 7 ? "photo" : "video",
+          durationSec: i < 5 || i === 11 ? 24 : 9,
+          createTime: now - (i === 8 ? 63 : i) * 86400000,
+          metricsAsOf: now,
+          caption: i === 9 ? "#sponsored" : "",
+          hashtags: [],
+          metrics: { views: 3, likes: 0, comments: 0, shares: 0 },
+          source: "scrape",
+          ...(i === 10 ? { promotedAt: now } : {}),
+        });
+      }
+      return id;
+    });
+    expect(await t.query(internal.agent.profile.ownLengths, { creatorId, now })).toEqual({ n: 5, medianSec: 24 });
+  });
+});
