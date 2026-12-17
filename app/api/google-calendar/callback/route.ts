@@ -1,45 +1,34 @@
-import { NextRequest, NextResponse } from "next/server";
+import { type NextRequest } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@/convex/_generated/api";
+import { cookieName, outcome } from "../redirect";
 
-/**
- * Calendar connect, step two. Google returns `code` and our `state`. The state
- * token is the authentication here (single use, 15 minutes, bound to one creator),
- * so this route needs no Clerk session: the exchange happens server-side in a
- * Convex action that claims the token, trades the code, encrypts the bundle and
- * schedules the first sync. A denied consent lands back on Settings with a reason.
- */
+/** Browser completion requires both Clerk and an HTTP-only verifier cookie.
+ * App completion only stages the short-lived code. The still-signed-in phone
+ * supplies its private verifier directly to Convex after the sheet hands back. */
 export async function GET(req: NextRequest) {
-  const url = new URL(req.url);
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  const denied = url.searchParams.get("error");
-  if (denied) {
-    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-    let returnTo: string | null = null;
-    if (convexUrl && state) {
-      const client = new ConvexHttpClient(convexUrl);
-      returnTo = (await client.action(api.calendar.oauth.decline, { state }).catch(() => ({ returnTo: null }))).returnTo;
+  const q = req.nextUrl.searchParams;
+  const state = q.get("state");
+  const code = q.get("code");
+  const origin = process.env.NEXT_PUBLIC_CONVEX_URL;
+  if (!origin || !state || !/^[a-zA-Z0-9_-]{43}$/.test(state) || q.getAll("state").length !== 1) return outcome(req, false);
+  try {
+    const client = new ConvexHttpClient(origin);
+    const verifier = req.cookies.get(cookieName)?.value;
+    if (verifier) {
+      const { userId, getToken } = await auth();
+      const token = userId ? await getToken({ template: "convex" }) : null;
+      if (!token) return outcome(req, false);
+      client.setAuth(token);
     }
-    return fail(req, denied === "access_denied" ? "denied" : `google_${denied}`, returnTo);
+    if (q.has("error") || !code || code.length > 4096 || q.getAll("code").length !== 1) {
+      const result = await client.action(api.calendar.oauth.decline, { state, verifier });
+      return outcome(req, false, result.returnTo);
+    }
+    const result = await client.action(api.calendar.oauth.exchange, { code, state, verifier });
+    return outcome(req, result.ok, result.returnTo);
+  } catch {
+    return outcome(req, false);
   }
-  if (!code || !state) return fail(req, "missing_code");
-
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-  if (!convexUrl) return fail(req, "not_configured");
-  const redirectUri = process.env.GOOGLE_CALENDAR_REDIRECT_URI ?? new URL("/api/google-calendar/callback", req.url).toString();
-
-  const client = new ConvexHttpClient(convexUrl);
-  const result = await client.action(api.calendar.oauth.exchange, { code, state, redirectUri }).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message.slice(0, 120) : "exchange_threw" }));
-  if (!result.ok) return fail(req, result.reason);
-
-  const dest = new URL(result.returnTo ?? "/app/settings", req.url);
-  dest.searchParams.set("calendar", "connected");
-  return NextResponse.redirect(dest);
-}
-
-function fail(req: NextRequest, reason: string, returnTo?: string | null): NextResponse {
-  const dest = new URL(returnTo ?? "/app/settings", req.url);
-  dest.searchParams.set("calendar_error", reason);
-  return NextResponse.redirect(dest);
 }

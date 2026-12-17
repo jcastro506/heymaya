@@ -598,7 +598,7 @@ enum CalendarWords {
   static let phone = "iPhone calendar"
   static let phoneHelp = "Share busy times from one calendar. Your other event titles stay on your phone."
   static let google = "Google Calendar"
-  static let googleHelp = "Read times and short event titles to spot filming ideas. Add sessions you book."
+  static let googleHelp = "Share times and short titles from your primary Google Calendar for filming ideas. Add sessions you book."
   static let pick = "Put sessions on"
 }
 
@@ -625,8 +625,9 @@ private struct CalendarStep: View {
       }
       Problem(text: problem)
     } footer: {
-      PrimaryButton(title: "Continue", disabled: !(phone || google)) { model.calendarSeen = true }
+      PrimaryButton(title: "Continue", disabled: busy != nil || !(phone || google)) { model.calendarSeen = true }
       Button("Not now") { model.calendarSeen = true }
+        .disabled(busy != nil)
         .font(MayaFont.callout).foregroundStyle(Palette.muted)
     }
     .sheet(isPresented: $choosingCalendar) { CalendarChooser(preview: model.preview) { phone = true } }

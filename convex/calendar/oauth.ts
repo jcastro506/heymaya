@@ -1,298 +1,494 @@
 /**
- * Google Calendar connect, tokens and disconnect (plan §12.5, §16.5 step 4).
- *
- * The token bundle is one AES-GCM blob in `connections.tokenRef`; the plaintext never
- * touches a row. State tokens are single-use and 15 minutes. Disconnect revokes at
- * Google, drops the bundle, and deletes every stored event, so a creator who
- * disconnects leaves nothing behind but the connection's `disconnected` status.
+ * A public Google callback can stage an encrypted code. Only the initiating app
+ * or browser, with its original PKCE verifier and the same authenticated creator,
+ * can exchange it. Disconnect invalidates pending requests before any network work.
  */
-
 import { v } from "convex/values";
-import { action, internalQuery, query, type ActionCtx } from "../_generated/server";
+import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { decrypt, encrypt } from "../lib/encryption";
 import { creatorForIdentity } from "../core/identity";
 import { buildAuthUrl, deleteEvent, exchangeCode, listCalendars, refreshAccessToken, revokeToken, GoogleCalendarApiError } from "../integrations/google/calendar";
+import { clearGoogleImports, connectionFor, currentGrant, eligible, generation, invalidateCalendarRequests, sufficientScope, usable } from "./googleAccess";
 
-const STATE_TTL_MS = 15 * 60 * 1000;
+const STATE_TTL_MS = 15 * 60_000;
+const CODE_TTL_MS = 2 * 60_000;
+const URL_SAFE = /^[a-zA-Z0-9_-]{43}$/;
+const UNAVAILABLE = "Google Calendar isn't available right now. Try again later.";
+const STALE = "Open Maya and start connecting again.";
+const WRONG_ACCOUNT = "Choose your previous Google account or disconnect it first in Settings.";
 
 interface TokenBundle { access: string; refresh?: string; expiresAt: number; scope?: string }
+type Mode = "app" | "web";
+type Start = { token: string; verifier: string; requestId: Id<"oauthStates">; url: string };
+type Claim = { requestId: Id<"oauthStates">; creatorId: Id<"creators">; mode: Mode; returnTo: string; redirectUri: string };
+type Completion = { ok: true; returnTo: string } | { ok: false; reason: string; returnTo?: string };
 
-function mintToken(): string {
-  const buf = new Uint8Array(32);
-  crypto.getRandomValues(buf);
-  let bin = "";
-  for (const b of buf) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+function base64url(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function digest(value: string) {
+  return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
+}
+
+function random() {
+  return base64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export function calendarRedirectUri(env: Record<string, string | undefined> = process.env): string {
+  return env.GOOGLE_CALENDAR_REDIRECT_URI || (env.APP_URL || "https://hey-maya.ai").replace(/\/+$/, "") + "/api/google-calendar/callback";
+}
+
+export const APP_RETURN = "/o/billing?state=calendar_pending&auto=1";
+export const WEB_RETURN = "/o/billing?state=calendar";
+
+function configured() {
+  const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret, ENCRYPTION_KEY: key } = process.env;
+  if (!clientId || !clientSecret || !key) return null;
+  try {
+    const uri = new URL(calendarRedirectUri());
+    const local = process.env.ENVIRONMENT_NAME === "local" && ["localhost", "127.0.0.1"].includes(uri.hostname);
+    if ((uri.protocol !== "https:" && !(local && uri.protocol === "http:"))
+        || uri.username || uri.password || uri.search || uri.hash || uri.pathname !== "/api/google-calendar/callback") return null;
+    return { clientId, clientSecret, redirectUri: uri.href };
+  } catch { return null; }
+}
+
+async function issue(ctx: MutationCtx, creatorId: Id<"creators">, mode: Mode): Promise<Start | null> {
+  const config = configured();
+  const now = Date.now();
+  if (!config || ((await connectionFor(ctx, creatorId))?.calendarCleanupUntil ?? 0) > now) return null;
+  const token = random(), verifier = random(), challenge = await digest(verifier);
+  const { redirectUri, clientId } = config;
+  // Only the most recent consent screen for this creator can ever complete.
+  await invalidateCalendarRequests(ctx, creatorId);
+  const requestId = await ctx.db.insert("oauthStates", {
+    creatorId, provider: "google", token: await digest(token), calendar: { mode, challenge },
+    returnTo: mode === "app" ? APP_RETURN : WEB_RETURN, redirectUri,
+    expiresAt: now + STATE_TTL_MS, createdAt: now,
+  });
+  return { token, verifier, requestId, url: buildAuthUrl({ clientId, redirectUri, state: token, challenge }) };
 }
 
 export const issueState = mutation({
-  args: { returnTo: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ token: string }> => {
-    const c = await creatorForIdentity(ctx);
-    if (!c) throw new Error("no creator for this session");
-    const now = Date.now();
-    const token = mintToken();
-    // Only our own paths may be a return target; never an outside URL from a query string.
-    const returnTo = a.returnTo && /^\/[a-z0-9/?=&_-]*$/i.test(a.returnTo) ? a.returnTo : undefined;
-    await ctx.db.insert("oauthStates", { creatorId: c._id, provider: "google", token, returnTo, expiresAt: now + STATE_TTL_MS, createdAt: now });
-    return { token };
-  },
-});
-
-/** Where Google sends them back: the website's public callback (Google Cloud's allow-list must hold it exactly). */
-export function calendarRedirectUri(env: Record<string, string | undefined> = process.env): string {
-  return env.GOOGLE_CALENDAR_REDIRECT_URI || `${(env.APP_URL || "https://hey-maya.ai").replace(/\/+$/, "")}/api/google-calendar/callback`;
-}
-
-/** The app's round trip ends on this page, which hands back to the app (`maya://`) and closes the sign-in sheet. */
-export const APP_RETURN = "/o/billing?state=calendar&auto=1";
-
-/**
- * The app's "Connect Google Calendar" (2026-11-02): for people who live in Google Calendar, not the iPhone's. A
- * one-use, 15-minute state bound to the signed-in creator, and Google's consent page for it; the app opens it in
- * the system sign-in sheet. No website sign-in: the state is the credential, spent at the callback.
- */
-export const connectApp = mutation({
   args: {},
-  handler: async (ctx): Promise<{ ok: boolean; url?: string; reason?: string }> => {
+  handler: async (ctx): Promise<Start> => {
     const c = await creatorForIdentity(ctx);
-    if (!c) return { ok: false, reason: "Sign in first." };
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    if (!clientId) return { ok: false, reason: "Connecting Google Calendar isn't available right now." };
-    const now = Date.now();
-    const token = mintToken();
-    const redirectUri = calendarRedirectUri();
-    await ctx.db.insert("oauthStates", { creatorId: c._id, provider: "google", token, returnTo: APP_RETURN, redirectUri, expiresAt: now + STATE_TTL_MS, createdAt: now });
-    return { ok: true, url: buildAuthUrl({ clientId, redirectUri, state: token }) };
+    if (!eligible(c)) throw new Error("Sign in first.");
+    const result = await issue(ctx, c._id, "web");
+    if (!result) throw new Error(UNAVAILABLE);
+    return result;
   },
 });
 
-export const authUrl = query({
-  args: { redirectUri: v.string(), state: v.string() },
-  handler: async (_ctx, a): Promise<string> => {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    if (!clientId) throw new Error("GOOGLE_CLIENT_ID not set");
-    return buildAuthUrl({ clientId, redirectUri: a.redirectUri, state: a.state });
+export const connectApp = mutation({
+  args: { account: v.optional(v.string()) },
+  handler: async (ctx, { account }): Promise<{ ok: boolean; url?: string; verifier?: string; requestId?: string; reason?: string }> => {
+    const c = await creatorForIdentity(ctx);
+    if (!eligible(c) || c.clerkUserId !== account) return { ok: false, reason: STALE };
+    const request = await issue(ctx, c._id, "app");
+    if (!request) return { ok: false, reason: UNAVAILABLE };
+    return { ok: true, url: request.url, verifier: request.verifier, requestId: request.requestId };
   },
 });
 
+export const expirePending = internalMutation({
+  args: { id: v.id("oauthStates") },
+  handler: async (ctx, { id }): Promise<void> => {
+    const row = await ctx.db.get(id);
+    if (row?.provider === "google" && row.expiresAt <= Date.now()) await ctx.db.delete(id);
+  },
+});
+
+/** The first callback consumes state even on refusal. A web callback needs the
+ * same Clerk login and browser cookie. An app callback gets no provider access. */
 export const claimState = internalMutation({
-  args: { token: v.string() },
-  handler: async (ctx, a): Promise<{ creatorId: Id<"creators">; returnTo: string | null; redirectUri: string | null } | null> => {
-    const row = (await ctx.db.query("oauthStates").withIndex("by_token", (q) => q.eq("token", a.token)).first()) as Doc<"oauthStates"> | null;
+  args: { token: v.string(), code: v.optional(v.string()), verifier: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<Claim | null> => {
+    if (!URL_SAFE.test(a.token)) return null;
+    const hash = await digest(a.token);
+    const row = await ctx.db.query("oauthStates").withIndex("by_token", (q) => q.eq("token", hash)).unique();
     const now = Date.now();
-    if (!row || row.provider !== "google" || row.expiresAt <= now || row.claimedAt) return null;
-    await ctx.db.patch(row._id, { claimedAt: now });
-    return { creatorId: row.creatorId, returnTo: row.returnTo ?? null, redirectUri: row.redirectUri ?? null };
+    if (!row || row.provider !== "google" || !row.calendar || row.claimedAt !== undefined
+        || row.expiresAt <= now || !row.redirectUri || !eligible(await ctx.db.get(row.creatorId))) return null;
+    const mode = row.calendar.mode;
+    if (mode === "web" && ((await creatorForIdentity(ctx))?._id !== row.creatorId
+        || !a.verifier || !URL_SAFE.test(a.verifier) || await digest(a.verifier) !== row.calendar.challenge)) return null;
+    if (a.code && a.code.length <= 4096) {
+      const expiresAt = Math.min(row.expiresAt, now + CODE_TTL_MS);
+      await ctx.db.patch(row._id, { claimedAt: now, expiresAt, calendar: { ...row.calendar, pendingCode: await encrypt(a.code) } });
+      await ctx.scheduler.runAt(expiresAt, internal.calendar.oauth.expirePending, { id: row._id });
+    } else {
+      await ctx.db.delete(row._id);
+    }
+    return { requestId: row._id, creatorId: row.creatorId, mode, redirectUri: row.redirectUri, returnTo: mode === "app" ? APP_RETURN : WEB_RETURN };
   },
 });
 
-/** A denied Google consent still consumes the state and returns the intended screen. */
 export const decline = action({
-  args: { state: v.string() },
+  args: { state: v.string(), verifier: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ returnTo: string | null }> => {
-    const claim = await ctx.runMutation(internal.calendar.oauth.claimState, { token: a.state });
+    const claim = await ctx.runMutation(internal.calendar.oauth.claimState, { token: a.state, verifier: a.verifier });
     return { returnTo: claim?.returnTo ?? null };
   },
 });
 
-/** Public by design: the single-use state token is the authentication. */
-export const exchange = action({
-  args: { code: v.string(), state: v.string(), redirectUri: v.string() },
-  handler: async (ctx, a): Promise<{ ok: true; returnTo: string | null } | { ok: false; reason: string }> => {
-    const claim = await ctx.runMutation(internal.calendar.oauth.claimState, { token: a.state });
-    if (!claim) return { ok: false, reason: "bad_state" };
-    const { creatorId, returnTo } = claim;
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    if (!clientId || !clientSecret) return { ok: false, reason: "not_configured" };
-    let tokens;
-    try {
-      // The redirect Google was given when the state was minted wins over the website's guess at its own address.
-      tokens = await exchangeCode({ code: a.code, redirectUri: claim.redirectUri ?? a.redirectUri, clientId, clientSecret });
-    } catch (e) {
-      return { ok: false, reason: e instanceof GoogleCalendarApiError ? `google_${e.status}` : "exchange_threw" };
-    }
-    const bundle: TokenBundle = { access: tokens.access_token, refresh: tokens.refresh_token, expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000, scope: tokens.scope };
-    let calendars: Array<{ id: string; name: string; selected: boolean }> = [];
-    try {
-      const list = await listCalendars(tokens.access_token);
-      // Default selection: the primary calendar only. Shared and work calendars are opt-in (§6 Sprint 3 edge cases).
-      calendars = list.map((c) => ({ id: c.id, name: c.summary ?? c.id, selected: Boolean(c.primary) }));
-      if (!calendars.some((c) => c.selected) && calendars[0]) calendars[0].selected = true;
-    } catch {
-      calendars = [{ id: "primary", name: "Primary", selected: true }];
-    }
-    await ctx.runMutation(internal.calendar.oauth.storeConnection, { creatorId, tokenRef: await encrypt(JSON.stringify(bundle)), calendars, keepRefresh: !tokens.refresh_token });
-    await ctx.scheduler.runAfter(0, internal.calendar.sync.syncOne, { creatorId });
-    // Sessions booked before Google was connected (on the iPhone's calendar until now) move over to Google.
-    await ctx.scheduler.runAfter(0, internal.calendar.blocks.backfillGoogle, { creatorId });
-    return { ok: true, returnTo };
+const finishArgs = { requestId: v.id("oauthStates"), verifier: v.string(), account: v.optional(v.string()) };
+type Finish = { requestId: Id<"oauthStates">; verifier: string; account?: string };
+
+export const authorizeExchange = internalMutation({
+  args: { ...finishArgs, mode: v.union(v.literal("app"), v.literal("web")) },
+  handler: async (ctx, a): Promise<{ codeRef: string; creatorId: Id<"creators">; redirectUri: string } | null> => {
+    const c = await creatorForIdentity(ctx);
+    const row = await ctx.db.get(a.requestId);
+    if (!eligible(c) || !row || row.creatorId !== c._id || row.provider !== "google" || row.calendar?.mode !== a.mode
+        || !row.calendar.pendingCode || !row.redirectUri || row.expiresAt <= Date.now() || row.calendar.exchanging
+        || (a.mode === "app" && c.clerkUserId !== a.account)
+        || !URL_SAFE.test(a.verifier) || await digest(a.verifier) !== row.calendar.challenge) return null;
+    await ctx.db.patch(row._id, { calendar: { mode: a.mode, challenge: row.calendar.challenge, exchanging: true } });
+    return { codeRef: row.calendar.pendingCode, creatorId: c._id, redirectUri: row.redirectUri };
   },
 });
 
+export const cancelApp = mutation({
+  args: { requestId: v.id("oauthStates"), account: v.string() },
+  handler: async (ctx, a): Promise<void> => {
+    const c = await creatorForIdentity(ctx);
+    const row = await ctx.db.get(a.requestId);
+    if (c && c.clerkUserId === a.account && row?.creatorId === c._id && row.provider === "google" && row.calendar?.mode === "app") {
+      await ctx.db.delete(row._id);
+    }
+  },
+});
+
+/** No refresh token is ever copied from another grant. Partial scopes and an
+ * unidentified calendar are rejected while the previous connection stays intact. */
+async function complete(ctx: ActionCtx, input: Finish, mode: Mode): Promise<Completion> {
+  const config = configured();
+  const failure = (reason: string): Completion => ({ ok: false, reason, returnTo: mode === "app" ? APP_RETURN : WEB_RETURN });
+  if (!config) return failure(UNAVAILABLE);
+  const claim = await ctx.runMutation(internal.calendar.oauth.authorizeExchange, { ...input, mode });
+  if (!claim || claim.redirectUri !== config.redirectUri) return failure(STALE);
+  let rejected: string | undefined;
+  try {
+    const tokens = await exchangeCode({
+      code: await decrypt(claim.codeRef), verifier: input.verifier, redirectUri: claim.redirectUri,
+      clientId: config.clientId, clientSecret: config.clientSecret,
+    });
+    rejected = tokens.refresh_token ?? tokens.access_token;
+    if (!sufficientScope(tokens.scope) || !tokens.refresh_token) return failure("Grant both Calendar permissions and try again.");
+    const list = await listCalendars(tokens.access_token);
+    const primary = list.find((entry) => entry.primary === true && entry.id && entry.id !== "primary");
+    if (!primary) return failure("Google couldn't confirm your primary calendar.");
+    const calendars = list.filter((entry) => entry.id).map((entry) => ({
+      id: entry.id, name: entry.summary || entry.id, selected: entry.id === primary.id,
+    }));
+    const bundle: TokenBundle = {
+      access: tokens.access_token, refresh: tokens.refresh_token,
+      expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000, scope: tokens.scope,
+    };
+    const outcome = await ctx.runMutation(internal.calendar.oauth.storeConnection, {
+      creatorId: claim.creatorId, requestId: input.requestId, tokenRef: await encrypt(JSON.stringify(bundle)),
+      calendars, primary: primary.id,
+    });
+    if (outcome !== "saved") return failure(outcome === "different" ? WRONG_ACCOUNT : STALE);
+    rejected = undefined;
+    return { ok: true, returnTo: mode === "app" ? APP_RETURN : WEB_RETURN };
+  } catch {
+    return failure("Google Calendar didn't connect. Please try again.");
+  } finally {
+    if (rejected) {
+      // A project-wide revocation can damage a grant retained by this creator.
+      const safe = await ctx.runMutation(internal.calendar.oauth.discardExchange, {
+        creatorId: claim.creatorId, requestId: input.requestId,
+      });
+      if (safe) await revokeToken(rejected);
+    }
+  }
+}
+
+export const discardExchange = internalMutation({
+  args: { creatorId: v.id("creators"), requestId: v.id("oauthStates") },
+  handler: async (ctx, a): Promise<boolean> => {
+    const attempt = await ctx.db.get(a.requestId);
+    if (attempt?.creatorId === a.creatorId && attempt.provider === "google") await ctx.db.delete(attempt._id);
+    const pending = await ctx.db.query("oauthStates").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).collect();
+    if (pending.some((r) => r.provider === "google" && r.expiresAt > Date.now())) return false;
+    const current = await connectionFor(ctx, a.creatorId);
+    return !current || current.status === "disconnected";
+  },
+});
+
+export const exchange = action({
+  args: { state: v.string(), code: v.string(), verifier: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<Completion> => {
+    if (!a.code || a.code.length > 4096) return { ok: false, reason: STALE };
+    const claim = await ctx.runMutation(internal.calendar.oauth.claimState, {
+      token: a.state, code: a.code, verifier: a.verifier,
+    });
+    if (!claim) return { ok: false, reason: STALE };
+    if (claim.mode === "app") return { ok: true, returnTo: APP_RETURN };
+    return await complete(ctx, { requestId: claim.requestId, verifier: a.verifier ?? "" }, "web");
+  },
+});
+
+export const finishApp = action({
+  args: finishArgs,
+  handler: async (ctx, a): Promise<Completion> => await complete(ctx, a, "app"),
+});
+
 export const storeConnection = internalMutation({
-  args: { creatorId: v.id("creators"), tokenRef: v.string(), calendars: v.array(v.object({ id: v.string(), name: v.string(), selected: v.boolean() })), keepRefresh: v.boolean() },
-  handler: async (ctx, a): Promise<Id<"connections">> => {
-    const existing = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "google_calendar")).first()) as Doc<"connections"> | null;
+  args: {
+    creatorId: v.id("creators"), requestId: v.id("oauthStates"), tokenRef: v.string(), primary: v.string(),
+    calendars: v.array(v.object({ id: v.string(), name: v.string(), selected: v.boolean() })),
+  },
+  handler: async (ctx, a): Promise<"saved" | "different" | "stale"> => {
     const now = Date.now();
-    let tokenRef = a.tokenRef;
-    // Google omits the refresh token on a re-consent it considers already granted; keep the one we have.
-    if (a.keepRefresh && existing?.tokenRef) {
-      try {
-        const old = JSON.parse(await decrypt(existing.tokenRef)) as TokenBundle;
-        const fresh = JSON.parse(await decrypt(a.tokenRef)) as TokenBundle;
-        if (old.refresh && !fresh.refresh) tokenRef = await encrypt(JSON.stringify({ ...fresh, refresh: old.refresh }));
-      } catch {
-        /* fall through with the new bundle */
+    const request = await ctx.db.get(a.requestId);
+    const creator = await creatorForIdentity(ctx);
+    if (!eligible(creator) || creator._id !== a.creatorId || !request || request.provider !== "google"
+        || request.creatorId !== creator._id || request.expiresAt <= now || !request.calendar?.exchanging) return "stale";
+    const existing = await connectionFor(ctx, a.creatorId);
+    if ((existing?.calendarCleanupUntil ?? 0) > now) return "stale";
+    let calendars = a.calendars;
+    if (existing && existing.status !== "disconnected") {
+      // Older grants did not store primary explicitly. Only a positive identity
+      // match can preserve event IDs. Otherwise require an explicit disconnect.
+      const oldPrimary = existing.calendarPrimary ?? (existing.calendars?.length === 1 ? existing.calendars[0].id : undefined);
+      if (!oldPrimary || oldPrimary !== a.primary) return "different";
+      const selected = existing.calendarIds;
+      if (selected?.length && selected.some((id) => calendars.some((item) => item.id === id))) {
+        calendars = calendars.map((item) => ({ ...item, selected: selected.includes(item.id) }));
       }
     }
-    const patch = { provider: "google_calendar" as const, status: "connected" as const, tokenRef, calendars: a.calendars, calendarIds: a.calendars.filter((c) => c.selected).map((c) => c.id), detail: undefined, updatedAt: now };
-    if (existing) {
-      await ctx.db.patch(existing._id, patch);
-      return existing._id;
-    }
-    return await ctx.db.insert("connections", { creatorId: a.creatorId, ...patch });
+    const calendarIds = calendars.filter((item) => item.selected).map((item) => item.id);
+    if (calendarIds.length === 0) return "stale";
+    await clearGoogleImports(ctx, a.creatorId, new Set(calendarIds));
+    const calendarGeneration = crypto.randomUUID();
+    const patch = {
+      provider: "google_calendar" as const, status: "connected" as const, tokenRef: a.tokenRef,
+      calendars, calendarIds, calendarGeneration, calendarPrimary: a.primary, calendarCleanupUntil: undefined,
+      lastSyncedAt: undefined, detail: undefined, updatedAt: now,
+    };
+    if (existing) await ctx.db.patch(existing._id, patch);
+    else await ctx.db.insert("connections", { creatorId: a.creatorId, ...patch });
+    await ctx.db.delete(request._id);
+    await ctx.scheduler.runAfter(0, internal.calendar.sync.syncOne, { creatorId: a.creatorId, grant: calendarGeneration });
+    await ctx.scheduler.runAfter(0, internal.calendar.blocks.backfillGoogle, { creatorId: a.creatorId, grant: calendarGeneration });
+    return "saved";
   },
 });
 
 export const connection = internalQuery({
   args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<Doc<"connections"> | null> =>
-    (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "google_calendar")).first()) as Doc<"connections"> | null,
+  handler: async (ctx, a): Promise<Doc<"connections"> | null> => connectionFor(ctx, a.creatorId),
 });
 
+export const current = internalQuery({
+  args: { creatorId: v.id("creators"), grant: v.string() },
+  handler: async (ctx, a): Promise<boolean> => currentGrant(ctx, a.creatorId, a.grant),
+});
+
+/** Compare the generation on every write. A late refresh or sync can never
+ * re-enable a disconnected grant or replace a newer token. */
 export const patchConnection = internalMutation({
-  args: { id: v.id("connections"), tokenRef: v.optional(v.string()), status: v.optional(v.union(v.literal("connected"), v.literal("attention"), v.literal("needs_reconnect"), v.literal("disconnected"))), detail: v.optional(v.string()), lastSyncedAt: v.optional(v.number()) },
-  handler: async (ctx, a): Promise<null> => {
-    const { id, ...rest } = a;
-    await ctx.db.patch(id, { ...rest, updatedAt: Date.now() });
-    return null;
+  args: {
+    id: v.id("connections"), grant: v.string(), expectedToken: v.optional(v.string()),
+    tokenRef: v.optional(v.string()), lastSyncedAt: v.optional(v.number()),
+    status: v.optional(v.union(v.literal("connected"), v.literal("attention"), v.literal("needs_reconnect"))),
+  },
+  handler: async (ctx, a): Promise<boolean> => {
+    const conn = await ctx.db.get(a.id);
+    if (!usable(conn) || generation(conn) !== a.grant || !eligible(await ctx.db.get(conn.creatorId))
+        || (a.expectedToken !== undefined && conn.tokenRef !== a.expectedToken)) return false;
+    const patch: Partial<Doc<"connections">> = { updatedAt: Date.now() };
+    if (a.status) {
+      patch.status = a.status;
+      patch.detail = a.status === "attention" ? "Google Calendar is temporarily unavailable. Maya will retry."
+        : a.status === "needs_reconnect" ? "Reconnect Google Calendar or disconnect it in Settings." : undefined;
+    }
+    if (a.status === "needs_reconnect") {
+      patch.tokenRef = undefined;
+      patch.calendarGeneration = crypto.randomUUID();
+      await clearGoogleImports(ctx, conn.creatorId);
+    } else if (a.tokenRef) patch.tokenRef = a.tokenRef;
+    if (a.lastSyncedAt !== undefined) patch.lastSyncedAt = a.lastSyncedAt;
+    await ctx.db.patch(conn._id, patch);
+    return true;
   },
 });
 
-/** A usable access token, refreshed if within a minute of expiry. Marks the connection when the grant is dead. */
-export async function ensureAccessToken(ctx: ActionCtx, conn: Doc<"connections">): Promise<string> {
-  if (conn.status !== "connected" || !conn.tokenRef) throw new Error(`calendar connection is ${conn.status}`);
-  const bundle = JSON.parse(await decrypt(conn.tokenRef)) as TokenBundle;
-  if (bundle.expiresAt - Date.now() > 60_000) return bundle.access;
-  if (!bundle.refresh) {
-    await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, status: "needs_reconnect", detail: "Google didn't give a refresh token; reconnect once." });
-    throw new Error("no refresh token");
+export async function reportGoogleFailure(ctx: ActionCtx, conn: Doc<"connections">, e: unknown) {
+  const expired = e instanceof GoogleCalendarApiError && e.accessDenied;
+  await ctx.runMutation(internal.calendar.oauth.patchConnection, {
+    id: conn._id, grant: generation(conn), expectedToken: conn.tokenRef, status: expired ? "needs_reconnect" : "attention",
+  });
+}
+
+export type CalendarAccess = { token: string; used: Doc<"connections"> };
+
+export async function ensureAccessToken(ctx: ActionCtx, conn: Doc<"connections">): Promise<CalendarAccess> {
+  const current = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: conn.creatorId });
+  if (!usable(current) || generation(current) !== generation(conn)) throw new Error(STALE);
+  let bundle: TokenBundle;
+  try {
+    bundle = JSON.parse(await decrypt(current.tokenRef)) as TokenBundle;
+    if (!bundle.access || !Number.isFinite(bundle.expiresAt)) throw new Error();
+  } catch {
+    await reportGoogleFailure(ctx, current, new GoogleCalendarApiError(401, STALE));
+    throw new Error(STALE);
   }
-  const clientId = process.env.GOOGLE_CLIENT_ID ?? "";
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET ?? "";
+  const grant = generation(current);
+  if (!(await ctx.runQuery(internal.calendar.oauth.current, { creatorId: conn.creatorId, grant }))) throw new Error(STALE);
+  if (bundle.expiresAt - Date.now() > 60_000) return { token: bundle.access, used: current };
+  if (!bundle.refresh) {
+    await reportGoogleFailure(ctx, current, new GoogleCalendarApiError(401, STALE));
+    throw new Error(STALE);
+  }
+  const clientId = process.env.GOOGLE_CLIENT_ID, clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret) throw new Error(UNAVAILABLE);
   try {
     const t = await refreshAccessToken({ refreshToken: bundle.refresh, clientId, clientSecret });
-    const next: TokenBundle = { access: t.access_token, refresh: t.refresh_token ?? bundle.refresh, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? bundle.scope };
-    await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, tokenRef: await encrypt(JSON.stringify(next)) });
-    return next.access;
+    if (t.scope && !sufficientScope(t.scope)) throw new GoogleCalendarApiError(403, STALE);
+    const next: TokenBundle = {
+      access: t.access_token, refresh: t.refresh_token ?? bundle.refresh,
+      expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000, scope: t.scope ?? bundle.scope,
+    };
+    const tokenRef = await encrypt(JSON.stringify(next));
+    const saved = await ctx.runMutation(internal.calendar.oauth.patchConnection, {
+      id: current._id, grant, expectedToken: current.tokenRef, tokenRef,
+    });
+    if (!saved) throw new Error(STALE);
+    return { token: next.access, used: { ...current, tokenRef } };
   } catch (e) {
-    if (e instanceof GoogleCalendarApiError && e.status === 400) {
-      await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, status: "needs_reconnect", detail: "Google says the connection was revoked; reconnect from Settings." });
-    }
-    throw e;
+    await reportGoogleFailure(ctx, current, e);
+    throw new Error(UNAVAILABLE);
   }
 }
 
-/** Settings: connected state and the calendar picker. */
+async function connectionStatus(ctx: QueryCtx, account?: string) {
+  const c = await creatorForIdentity(ctx);
+  if (!eligible(c) || (account !== undefined && c.clerkUserId !== account)) return null;
+  const conn = await connectionFor(ctx, c._id);
+  if (!conn) return { status: "disconnected" as const, calendars: [], lastSyncedAt: null, detail: null, grant: null };
+  return { status: conn.status, calendars: conn.calendars ?? [], lastSyncedAt: conn.lastSyncedAt ?? null,
+    detail: conn.detail ?? null, grant: generation(conn) };
+}
+
 export const status = query({
   args: {},
-  handler: async (ctx): Promise<{ status: Doc<"connections">["status"]; calendars: Array<{ id: string; name: string; selected: boolean }>; lastSyncedAt: number | null; detail: string | null } | null> => {
-    const c = await creatorForIdentity(ctx);
-    if (!c) return null;
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", c._id).eq("provider", "google_calendar")).first()) as Doc<"connections"> | null;
-    if (!conn) return { status: "disconnected", calendars: [], lastSyncedAt: null, detail: null };
-    return { status: conn.status, calendars: conn.calendars ?? [], lastSyncedAt: conn.lastSyncedAt ?? null, detail: conn.detail ?? null };
-  },
+  handler: async (ctx) => connectionStatus(ctx),
+});
+
+export const statusApp = query({
+  args: { account: v.string() },
+  handler: async (ctx, a) => connectionStatus(ctx, a.account),
 });
 
 export const selectCalendars = mutation({
-  args: { ids: v.array(v.string()) },
+  args: { ids: v.array(v.string()), grant: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await creatorForIdentity(ctx);
-    if (!c) return { ok: false };
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", c._id).eq("provider", "google_calendar")).first()) as Doc<"connections"> | null;
-    if (!conn) return { ok: false };
+    if (!eligible(c)) return { ok: false };
+    const conn = await connectionFor(ctx, c._id);
+    if (!usable(conn) || (a.grant !== undefined && a.grant !== generation(conn))) return { ok: false };
     const calendars = (conn.calendars ?? []).map((k) => ({ ...k, selected: a.ids.includes(k.id) }));
-    await ctx.db.patch(conn._id, { calendars, calendarIds: calendars.filter((k) => k.selected).map((k) => k.id), updatedAt: Date.now() });
-    // Events from a deselected calendar leave immediately; the next sync refills the selected ones.
-    const rows = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"calendarEvents">[];
-    for (const r of rows) if (!a.ids.includes(r.calendarId)) await ctx.db.delete(r._id);
-    return { ok: true };
-  },
-});
-
-/** Deletion step 4 (§16.5): revoke at Google, drop the bundle, drop every stored event. */
-export const disconnect = action({
-  args: {},
-  handler: async (ctx): Promise<{ ok: boolean }> => {
-    const me = await ctx.runQuery(internal.calendar.oauth.meForAction, {});
-    if (!me) return { ok: false };
-    await disconnectFor(ctx, me);
+    const calendarIds = calendars.filter((k) => k.selected).map((k) => k.id);
+    if (a.ids.some((id) => !calendarIds.includes(id))) return { ok: false };
+    await ctx.db.patch(conn._id, { calendars, calendarIds, calendarGeneration: crypto.randomUUID(), updatedAt: Date.now() });
+    await clearGoogleImports(ctx, c._id, new Set(calendarIds));
     return { ok: true };
   },
 });
 
 export const meForAction = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<Id<"creators"> | null> => (await creatorForIdentity(ctx))?._id ?? null,
-});
-
-export async function disconnectFor(ctx: ActionCtx, creatorId: Id<"creators">): Promise<void> {
-  const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId });
-  if (!conn) return;
-  // Her upcoming sessions come off Google first (2026-11-02): from here the iPhone's calendar holds them, and
-  // leaving the Google copies would put every one on their calendar twice. Best effort: a dead grant can't.
-  const ahead = await ctx.runQuery(internal.calendar.oauth.onGoogleAhead, { creatorId, now: Date.now() });
-  if (ahead.length && conn.status === "connected") {
-    try {
-      const token = await ensureAccessToken(ctx, conn);
-      for (const b of ahead) await deleteEvent(token, { calendarId: b.calendarId ?? conn.calendarIds?.[0] ?? "primary", eventId: b.externalEventId }).catch(() => undefined);
-    } catch {
-      /* the grant is gone; their Google copies stay, ours are cleared below */
-    }
-  }
-  await ctx.runMutation(internal.calendar.oauth.clearExternal, { ids: ahead.map((b) => b.id) });
-  if (conn.tokenRef) {
-    try {
-      const bundle = JSON.parse(await decrypt(conn.tokenRef)) as TokenBundle;
-      await revokeToken(bundle.refresh ?? bundle.access);
-    } catch {
-      /* the bundle is dropped regardless */
-    }
-  }
-  await ctx.runMutation(internal.calendar.oauth.forget, { creatorId });
-}
-
-/** Her sessions ahead that sit on Google. */
-export const onGoogleAhead = internalQuery({
-  args: { creatorId: v.id("creators"), now: v.number() },
-  handler: async (ctx, a): Promise<Array<{ id: Id<"calendarBlocks">; externalEventId: string; calendarId: string | null }>> => {
-    const rows = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now)).take(300)) as Doc<"calendarBlocks">[];
-    return rows.filter((b) => b.externalEventId && b.status !== "deleted").map((b) => ({ id: b._id, externalEventId: b.externalEventId!, calendarId: b.calendarId ?? null }));
+  args: { account: v.optional(v.string()) },
+  handler: async (ctx, { account }): Promise<Id<"creators"> | null> => {
+    const c = await creatorForIdentity(ctx);
+    return c && (account === undefined || c.clerkUserId === account) ? c._id : null;
   },
 });
 
-/** Off Google: the rows no longer point at an event there, so the iPhone's calendar takes them. */
-export const clearExternal = internalMutation({
-  args: { ids: v.array(v.id("calendarBlocks")) },
-  handler: async (ctx, a): Promise<null> => {
-    for (const id of a.ids) await ctx.db.patch(id, { externalEventId: undefined, calendarId: undefined });
-    return null;
+export const disconnect = action({
+  args: { account: v.optional(v.string()), grant: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean }> => {
+    const me = await ctx.runQuery(internal.calendar.oauth.meForAction, { account: a.account });
+    if (!me) return { ok: false };
+    return { ok: await disconnectFor(ctx, me, a.grant) };
   },
 });
 
+type Retired = { tokenRef?: string; generation?: string; events: Array<{ calendarId: string; eventId: string }> };
+
+/** Clear local access, in-flight consent, event identities and imports atomically.
+ * Remote cleanup receives only the detached grant and the events that went with it. */
 export const forget = internalMutation({
-  args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<null> => {
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "google_calendar")).first()) as Doc<"connections"> | null;
-    if (conn) await ctx.db.patch(conn._id, { status: "disconnected", tokenRef: undefined, calendars: [], calendarIds: [], detail: undefined, updatedAt: Date.now() });
-    const rows = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId)).collect()) as Doc<"calendarEvents">[];
-    for (const r of rows) await ctx.db.delete(r._id);
-    return null;
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<Retired | null> => {
+    const conn = await connectionFor(ctx, a.creatorId);
+    if (a.grant !== undefined && (!conn || generation(conn) !== a.grant)) return null;
+    await invalidateCalendarRequests(ctx, a.creatorId);
+    await clearGoogleImports(ctx, a.creatorId);
+    if (!conn || conn.status === "disconnected") return { events: [] };
+    const now = Date.now();
+    const events: Retired["events"] = [];
+    const blocks = await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", now)).collect();
+    for (const b of blocks) {
+      if (!b.externalEventId) continue;
+      if (b.consentAt && b.status !== "deleted") {
+        events.push({ calendarId: b.calendarId ?? conn.calendarIds?.[0] ?? "primary", eventId: b.externalEventId });
+      }
+      await ctx.db.patch(b._id, { externalEventId: undefined, calendarId: undefined, rev: (b.rev ?? 0) + 1 });
+    }
+    const retired = crypto.randomUUID();
+    await ctx.db.patch(conn._id, {
+      status: "disconnected", tokenRef: undefined, calendars: [], calendarIds: [], detail: undefined,
+      calendarPrimary: undefined, calendarGeneration: retired, calendarCleanupUntil: conn.tokenRef ? now + 90_000 : undefined,
+      watchChannels: undefined, syncToken: undefined, lastSyncedAt: undefined, updatedAt: now,
+    });
+    return { tokenRef: conn.tokenRef, generation: retired, events };
   },
 });
+
+export const endCleanup = internalMutation({
+  args: { creatorId: v.id("creators"), retired: v.string() },
+  handler: async (ctx, a): Promise<void> => {
+    const conn = await connectionFor(ctx, a.creatorId);
+    if (conn?.status === "disconnected" && generation(conn) === a.retired) {
+      await ctx.db.patch(conn._id, { calendarCleanupUntil: undefined });
+    }
+  },
+});
+
+export async function disconnectFor(ctx: ActionCtx, creatorId: Id<"creators">, grant?: string): Promise<boolean> {
+  const retired = await ctx.runMutation(internal.calendar.oauth.forget, { creatorId, grant });
+  if (!retired) return false;
+  if (!retired.tokenRef || !retired.generation) return true;
+  const deadline = Date.now() + 45_000;
+  try {
+    const bundle = JSON.parse(await decrypt(retired.tokenRef)) as TokenBundle;
+    let access = bundle.access;
+    let revoke = bundle.refresh ?? access;
+    try {
+      const clientId = process.env.GOOGLE_CLIENT_ID, clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+      if (retired.events.length && bundle.expiresAt <= Date.now() + 60_000 && clientId && clientSecret && bundle.refresh) {
+        const result = await refreshAccessToken({ refreshToken: bundle.refresh, clientId, clientSecret });
+        access = result.access_token;
+        revoke = result.refresh_token ?? revoke;
+      }
+      for (let i = 0; i < retired.events.length && Date.now() < deadline; i += 6) {
+        await Promise.allSettled(retired.events.slice(i, i + 6).map((event) => deleteEvent(access, event)));
+      }
+    } finally {
+      await revokeToken(revoke);
+    }
+  } catch {
+    // A revoked or unreadable grant may leave Google copies. Local access stays closed.
+  } finally {
+    await ctx.runMutation(internal.calendar.oauth.endCleanup, { creatorId, retired: retired.generation });
+  }
+  return true;
+}

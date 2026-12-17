@@ -13,8 +13,9 @@ import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { ensureAccessToken } from "./oauth";
-import { createEvent, deleteEvent, patchEvent } from "../integrations/google/calendar";
+import { ensureAccessToken, reportGoogleFailure, type CalendarAccess } from "./oauth";
+import { connectionFor, currentGrant, generation, usable } from "./googleAccess";
+import { createEvent, deleteEvent, patchEvent, GoogleCalendarApiError } from "../integrations/google/calendar";
 import { formatLocal } from "./time";
 import { clip, clipWords } from "../lib/clip";
 import { liveBlocks, retireMootFor } from "./liveness";
@@ -60,7 +61,7 @@ export const eventContext = internalQuery({
 export const liveForIdea = internalQuery({
   args: { creatorId: v.id("creators"), ideaId: v.id("ideas") },
   handler: async (ctx, a): Promise<Doc<"calendarBlocks">[]> => {
-    const rows = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", Date.now() - 30 * 86_400_000)).collect()) as Doc<"calendarBlocks">[];
+    const rows = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", Date.now())).collect()) as Doc<"calendarBlocks">[];
     return rows.filter((b) => b.ideaId === a.ideaId && b.consentAt && b.externalEventId && b.status !== "deleted");
   },
 });
@@ -75,17 +76,22 @@ export const refreshForIdea = internalAction({
     const blocks = await ctx.runQuery(internal.calendar.blocks.liveForIdea, { creatorId: a.creatorId, ideaId: a.ideaId });
     if (!blocks.length) return { refreshed: 0, reason: "no booked event for this idea" };
     const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: a.creatorId });
-    if (!conn || conn.status !== "connected") return { refreshed: 0, reason: "calendar not connected" };
+    if (!usable(conn)) return { refreshed: 0, reason: "calendar not connected" };
     let refreshed = 0;
     for (const b of blocks) {
       const c = await ctx.runQuery(internal.calendar.blocks.eventContext, { blockId: b._id });
       if (!c) continue;
+      let access: CalendarAccess | undefined;
       try {
-        const token = await ensureAccessToken(ctx, conn);
+        access = await ensureAccessToken(ctx, conn);
+        const token = access.token;
+        if (!(await ctx.runQuery(internal.calendar.blocks.writeAllowed, {
+          blockId: b._id, grant: generation(conn), rev: b.rev ?? 0, event: b.externalEventId,
+        }))) continue;
         await patchEvent(token, { calendarId: b.calendarId ?? conn.calendarIds?.[0] ?? "primary", eventId: b.externalEventId!, timeZone: c.timezone, summary: eventSummary(b.kind, b.title), description: eventDescription({ kind: b.kind, idea: ideaForEvent(c.idea), title: b.title }) });
         refreshed += 1;
       } catch (e) {
-        console.error(`[calendar] refresh of ${b._id} failed: ${e instanceof Error ? clip(e.message, 120) : String(e)}`);
+        if (access && e instanceof GoogleCalendarApiError) await reportGoogleFailure(ctx, access.used, e);
       }
     }
     return { refreshed };
@@ -107,12 +113,12 @@ export const unwritten = internalQuery({
  * missing there. The iPhone copies come off on the app's next sync (calendar/device: Google owns the writes).
  */
 export const backfillGoogle = internalAction({
-  args: { creatorId: v.id("creators") },
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ written: number; failed: number }> => {
     const ids = await ctx.runQuery(internal.calendar.blocks.unwritten, { creatorId: a.creatorId, now: Date.now() });
     let written = 0, failed = 0;
     for (const blockId of ids) {
-      const r = await ctx.runAction(internal.calendar.blocks.confirm, { blockId });
+      const r = await ctx.runAction(internal.calendar.blocks.confirm, { blockId, grant: a.grant });
       if (r.ok) written++; else failed++;
     }
     return { written, failed };
@@ -130,27 +136,52 @@ export const consent = internalMutation({
   },
 });
 
-/** The guard. An external id can only be recorded on a block that carries consent. */
+/** Last local check before sending a write to Google. The block, consent,
+ * remote event and active Google grant must all still match the decision. */
+export const writeAllowed = internalQuery({
+  args: { blockId: v.id("calendarBlocks"), grant: v.string(), rev: v.number(), event: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<boolean> => {
+    const b = await ctx.db.get(a.blockId);
+    if (!b?.consentAt || b.status === "deleted" || staleRev(b.rev, a.rev) || b.externalEventId !== a.event) return false;
+    const conn = await connectionFor(ctx, b.creatorId);
+    if (!usable(conn) || conn.calendarIds?.length === 0) return false;
+    // Completed blocks can retain historical event IDs. Never use those IDs
+    // against another account or a calendar the creator has since deselected.
+    if (a.event && b.calendarId && !(conn.calendarIds ?? ["primary"]).includes(b.calendarId)) return false;
+    if (a.event && (!b.calendarId || b.calendarId === "primary") && b.start < Date.now()) return false;
+    return await currentGrant(ctx, b.creatorId, a.grant);
+  },
+});
+
 export const recordExternal = internalMutation({
-  args: { blockId: v.id("calendarBlocks"), externalEventId: v.string(), calendarId: v.string() },
-  handler: async (ctx, a): Promise<null> => {
-    const b = (await ctx.db.get(a.blockId)) as Doc<"calendarBlocks"> | null;
-    if (!b) throw new Error("block not found");
-    if (!b.consentAt) throw new Error("calendar write without consent"); // §6 Sprint 3 named test
-    await ctx.db.patch(a.blockId, { externalEventId: a.externalEventId, calendarId: a.calendarId, status: "confirmed" });
-    return null;
+  args: {
+    blockId: v.id("calendarBlocks"), externalEventId: v.string(), calendarId: v.string(),
+    grant: v.optional(v.string()), expectedRev: v.optional(v.number()),
+  },
+  handler: async (ctx, a): Promise<boolean> => {
+    const b = await ctx.db.get(a.blockId);
+    if (!b) return false;
+    if (!b.consentAt) throw new Error("calendar write without consent");
+    if (b.status === "deleted" || staleRev(b.rev, a.expectedRev) ||
+        (a.grant !== undefined && !(await currentGrant(ctx, b.creatorId, a.grant)))) return false;
+    if (b.externalEventId) return b.externalEventId === a.externalEventId;
+    await ctx.db.patch(a.blockId, { externalEventId: a.externalEventId, calendarId: a.calendarId, status: "confirmed", rev: (b.rev ?? 0) + 1 });
+    return true;
   },
 });
 
 export const setStatus = internalMutation({
-  args: { blockId: v.id("calendarBlocks"), status: v.union(v.literal("proposed"), v.literal("confirmed"), v.literal("moved"), v.literal("deleted")), start: v.optional(v.number()), end: v.optional(v.number()) },
-  handler: async (ctx, a): Promise<null> => {
-    const { blockId, ...rest } = a;
-    const b = (await ctx.db.get(blockId)) as Doc<"calendarBlocks"> | null;
+  args: {
+    blockId: v.id("calendarBlocks"), status: v.union(v.literal("proposed"), v.literal("confirmed"), v.literal("moved"), v.literal("deleted")),
+    start: v.optional(v.number()), end: v.optional(v.number()), grant: v.optional(v.string()), expectedRev: v.optional(v.number()),
+  },
+  handler: async (ctx, a): Promise<boolean> => {
+    const { blockId, grant, expectedRev, ...rest } = a;
+    const b = await ctx.db.get(blockId);
+    if (!b || staleRev(b.rev, expectedRev) || (grant !== undefined && !(await currentGrant(ctx, b.creatorId, grant)))) return false;
     await ctx.db.patch(blockId, { ...rest, rev: (b?.rev ?? 0) + 1 });
-    // A dropped film takes its edit and post with it when nothing else films that idea (liveness.ts).
-    if (b && a.status === "deleted" && b.kind === "film" && b.ideaId) await retireMootFor(ctx, b.creatorId, b.ideaId);
-    return null;
+    if (a.status === "deleted" && b.kind === "film" && b.ideaId) await retireMootFor(ctx, b.creatorId, b.ideaId);
+    return true;
   },
 });
 
@@ -163,27 +194,42 @@ export const CHANGED = "that block just changed (they may have moved it in the a
 
 /** The creator said yes: consent row first, then the Google write, then the id on the row. */
 export const confirm = internalAction({
-  args: { blockId: v.id("calendarBlocks") },
+  args: { blockId: v.id("calendarBlocks"), grant: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ok: true; htmlLink: string; when: string } | { ok: false; reason: string; when: string }> => {
     const b = await ctx.runQuery(internal.calendar.blocks.byId, { blockId: a.blockId });
-    if (!b) return { ok: false, reason: "block not found", when: "" };
+    if (!b || b.status === "deleted") return { ok: false, reason: "block not found", when: "" };
+    if (a.grant !== undefined && !(await ctx.runQuery(internal.calendar.oauth.current, { creatorId: b.creatorId, grant: a.grant }))) {
+      return { ok: false, reason: "calendar changed", when: "" };
+    }
     const creator = await ctx.runQuery(internal.calendar.sync.creatorTz, { creatorId: b.creatorId });
     const tz = creator?.timezone ?? "UTC";
     const when = formatLocal(b.start, tz);
     if (b.status === "confirmed" && b.externalEventId) return { ok: true, htmlLink: "", when };
     await ctx.runMutation(internal.calendar.blocks.consent, { blockId: a.blockId });
     const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: b.creatorId });
-    if (!conn || conn.status !== "connected") return { ok: false, reason: "calendar not connected", when };
+    if (!usable(conn) || (a.grant !== undefined && generation(conn) !== a.grant)) return { ok: false, reason: "calendar not connected", when };
     const calendarId = conn.calendarIds?.[0] ?? "primary";
+    let access: CalendarAccess | undefined;
     try {
-      const token = await ensureAccessToken(ctx, conn);
+      access = await ensureAccessToken(ctx, conn);
+      const token = access.token;
       // What they see when they click into it: the idea, the shot list, the post that started it (2026-09-09).
       const c = await ctx.runQuery(internal.calendar.blocks.eventContext, { blockId: a.blockId });
+      if (!(await ctx.runQuery(internal.calendar.blocks.writeAllowed, { blockId: b._id, grant: generation(conn), rev: b.rev ?? 0 }))) {
+        return { ok: false, reason: CHANGED, when };
+      }
       const ev = await createEvent(token, { calendarId, summary: eventSummary(b.kind, b.title), description: eventDescription({ kind: b.kind, idea: ideaForEvent(c?.idea), title: b.title }), start: new Date(b.start).toISOString(), end: new Date(b.end).toISOString(), timeZone: tz });
-      await ctx.runMutation(internal.calendar.blocks.recordExternal, { blockId: a.blockId, externalEventId: ev.id, calendarId });
+      const stored = await ctx.runMutation(internal.calendar.blocks.recordExternal, {
+        blockId: a.blockId, externalEventId: ev.id, calendarId, grant: generation(conn), expectedRev: b.rev ?? 0,
+      });
+      if (!stored) {
+        await deleteEvent(token, { calendarId, eventId: ev.id }).catch(() => undefined);
+        return { ok: false, reason: CHANGED, when };
+      }
       return { ok: true, htmlLink: ev.htmlLink, when };
     } catch (e) {
-      return { ok: false, reason: e instanceof Error ? clip(e.message, 100) : "write failed", when };
+      if (access && e instanceof GoogleCalendarApiError) await reportGoogleFailure(ctx, access.used, e);
+      return { ok: false, reason: "calendar write failed", when };
     }
   },
 });
@@ -203,18 +249,28 @@ export const move = internalAction({
     const b = await ctx.runQuery(internal.calendar.blocks.byId, { blockId: a.blockId });
     if (!b) return { ok: false, reason: "block not found" };
     if (staleRev(b.rev, a.expectedRev)) return { ok: false, reason: CHANGED };
+    let grant: string | undefined;
     if (b.externalEventId && b.consentAt) {
       const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: b.creatorId });
-      if (!conn || conn.status !== "connected") return { ok: false, reason: "calendar not connected" };
+      if (!usable(conn)) return { ok: false, reason: "calendar not connected" };
+      grant = generation(conn);
       const creator = await ctx.runQuery(internal.calendar.sync.creatorTz, { creatorId: b.creatorId });
+      let access: CalendarAccess | undefined;
       try {
-        const token = await ensureAccessToken(ctx, conn);
+        access = await ensureAccessToken(ctx, conn);
+        const token = access.token;
+        if (!(await ctx.runQuery(internal.calendar.blocks.writeAllowed, {
+          blockId: b._id, grant, rev: b.rev ?? 0, event: b.externalEventId,
+        }))) return { ok: false, reason: CHANGED };
         await patchEvent(token, { calendarId: b.calendarId ?? conn.calendarIds?.[0] ?? "primary", eventId: b.externalEventId, start: new Date(a.start).toISOString(), end: new Date(a.end).toISOString(), timeZone: creator?.timezone ?? "UTC" });
       } catch (e) {
-        return { ok: false, reason: e instanceof Error ? clip(e.message, 100) : "move failed" };
+        if (access && e instanceof GoogleCalendarApiError) await reportGoogleFailure(ctx, access.used, e);
+        return { ok: false, reason: "calendar move failed" };
       }
     }
-    await ctx.runMutation(internal.calendar.blocks.setStatus, { blockId: a.blockId, status: "moved", start: a.start, end: a.end });
+    if (!(await ctx.runMutation(internal.calendar.blocks.setStatus, {
+      blockId: a.blockId, status: "moved", start: a.start, end: a.end, grant, expectedRev: b.rev ?? 0,
+    }))) return { ok: false, reason: CHANGED };
     // A film put back later takes its edit and post along (product sim, 2026-09-28: "put it back" left the
     // post at its old time, so the post was moot and the "i'll nudge you when it's time to post" never came).
     if (b.kind === "film" && a.start > b.start) {
@@ -275,18 +331,28 @@ export const remove = internalAction({
     const b = await ctx.runQuery(internal.calendar.blocks.byId, { blockId: a.blockId });
     if (!b) return { ok: false, reason: "block not found" };
     if (staleRev(b.rev, a.expectedRev)) return { ok: false, reason: CHANGED };
+    let grant: string | undefined;
     if (b.externalEventId) {
       const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: b.creatorId });
-      if (conn && conn.status === "connected") {
+      if (usable(conn)) {
+        grant = generation(conn);
+        let access: CalendarAccess | undefined;
         try {
-          const token = await ensureAccessToken(ctx, conn);
+          access = await ensureAccessToken(ctx, conn);
+          const token = access.token;
+          if (!(await ctx.runQuery(internal.calendar.blocks.writeAllowed, {
+            blockId: b._id, grant, rev: b.rev ?? 0, event: b.externalEventId,
+          }))) return { ok: false, reason: CHANGED };
           await deleteEvent(token, { calendarId: b.calendarId ?? conn.calendarIds?.[0] ?? "primary", eventId: b.externalEventId });
         } catch (e) {
-          return { ok: false, reason: e instanceof Error ? clip(e.message, 100) : "delete failed" };
+          if (access && e instanceof GoogleCalendarApiError) await reportGoogleFailure(ctx, access.used, e);
+          return { ok: false, reason: "calendar delete failed" };
         }
       }
     }
-    await ctx.runMutation(internal.calendar.blocks.setStatus, { blockId: a.blockId, status: "deleted" });
+    if (!(await ctx.runMutation(internal.calendar.blocks.setStatus, {
+      blockId: a.blockId, status: "deleted", grant, expectedRev: b.rev ?? 0,
+    }))) return { ok: false, reason: CHANGED };
     return { ok: true };
   },
 });

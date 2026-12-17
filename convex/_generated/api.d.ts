@@ -65,6 +65,7 @@ import type * as calendar_creatorBriefs from "../calendar/creatorBriefs.js";
 import type * as calendar_device from "../calendar/device.js";
 import type * as calendar_eventBody from "../calendar/eventBody.js";
 import type * as calendar_firstIdeas from "../calendar/firstIdeas.js";
+import type * as calendar_googleAccess from "../calendar/googleAccess.js";
 import type * as calendar_habits from "../calendar/habits.js";
 import type * as calendar_ics from "../calendar/ics.js";
 import type * as calendar_liveness from "../calendar/liveness.js";
@@ -368,6 +369,7 @@ declare const fullApi: ApiFromModules<{
   "calendar/device": typeof calendar_device;
   "calendar/eventBody": typeof calendar_eventBody;
   "calendar/firstIdeas": typeof calendar_firstIdeas;
+  "calendar/googleAccess": typeof calendar_googleAccess;
   "calendar/habits": typeof calendar_habits;
   "calendar/ics": typeof calendar_ics;
   "calendar/liveness": typeof calendar_liveness;

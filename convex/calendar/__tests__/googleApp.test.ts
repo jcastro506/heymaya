@@ -4,7 +4,7 @@
  * booked moves over, and the same event on both calendars is one idea.
  */
 import { convexTest } from "convex-test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
@@ -15,9 +15,12 @@ import { eventKey } from "../sync";
 import type { Doc, Id } from "../../_generated/dataModel";
 
 const H = 3_600_000;
-let saved: string | undefined;
-beforeEach(() => { saved = process.env.GOOGLE_CLIENT_ID; process.env.GOOGLE_CLIENT_ID = "client-test"; });
-afterEach(() => { if (saved === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = saved; });
+beforeEach(() => {
+  vi.stubEnv("GOOGLE_CLIENT_ID", "client-test");
+  vi.stubEnv("GOOGLE_CLIENT_SECRET", "test-only");
+  vi.stubEnv("ENCRYPTION_KEY", btoa("x".repeat(32)));
+});
+afterEach(() => vi.unstubAllEnvs());
 
 async function world(t: ReturnType<typeof convexTest>, suffix: string) {
   const c = await t.run((ctx) => seedCreator(ctx, suffix, { timezone: "UTC", deviceCalendar: { status: "granted", at: Date.now() } }));
@@ -31,13 +34,16 @@ describe("connecting from the app", () => {
   it("a consent page for this creator only, bound to a one-use state that remembers the redirect and comes back to the app", async () => {
     const t = convexTest(schema, modules);
     const { c, as } = await world(t, "g1");
-    const r = await as.mutation(api.calendar.oauth.connectApp, {});
+    const r = await as.mutation(api.calendar.oauth.connectApp, { account: "u_g1" });
     expect(r.ok).toBe(true);
     const url = new URL(r.url!);
     expect(url.hostname).toBe("accounts.google.com");
     expect(url.searchParams.get("redirect_uri")).toBe(calendarRedirectUri());
     const state = url.searchParams.get("state")!;
-    const row = (await t.run((ctx) => ctx.db.query("oauthStates").withIndex("by_token", (q) => q.eq("token", state)).unique())) as Doc<"oauthStates">;
+    const row = (await t.run((ctx) => ctx.db.query("oauthStates").withIndex("by_creator", (q) => q.eq("creatorId", c)).unique())) as Doc<"oauthStates">;
+    expect(row.token === state).toBe(false);
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge") === row.calendar?.challenge).toBe(true);
     expect(row).toMatchObject({ creatorId: c, provider: "google", returnTo: APP_RETURN, redirectUri: calendarRedirectUri() });
     const claim = await t.mutation(internal.calendar.oauth.claimState, { token: state });
     expect(claim).toMatchObject({ creatorId: c, redirectUri: calendarRedirectUri() });
@@ -49,7 +55,7 @@ describe("connecting from the app", () => {
     expect(await t.mutation(api.calendar.oauth.connectApp, {})).toMatchObject({ ok: false });
     const { as } = await world(t, "g2");
     delete process.env.GOOGLE_CLIENT_ID;
-    const r = await as.mutation(api.calendar.oauth.connectApp, {});
+    const r = await as.mutation(api.calendar.oauth.connectApp, { account: "u_g2" });
     expect(r.ok).toBe(false);
     expect(r.url).toBeUndefined();
     expect(r.reason).not.toMatch(/GOOGLE|CLIENT|env/);

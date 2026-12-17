@@ -868,7 +868,14 @@ export default defineSchema({
     creatorId: v.id("creators"),
     provider: v.union(v.literal("google"), v.literal("gmail")),
     token: v.string(),
-    returnTo: v.optional(v.string()), // where to land after the round trip (onboarding step 5, or Settings)
+    // Calendar requests retain only a PKCE challenge and a short-lived encrypted authorization code.
+    calendar: v.optional(v.object({
+      mode: v.union(v.literal("app"), v.literal("web")),
+      challenge: v.string(),
+      pendingCode: v.optional(v.string()),
+      exchanging: v.optional(v.boolean()),
+    })),
+    returnTo: v.optional(v.string()), // fixed app or web completion screen
     redirectUri: v.optional(v.string()), // the redirect Google was given (the app's connect): the exchange must name the same one
     expiresAt: v.number(),
     claimedAt: v.optional(v.number()),
@@ -881,6 +888,9 @@ export default defineSchema({
     provider: v.union(v.literal("google_calendar"), v.literal("zernio")),
     status: v.union(v.literal("connected"), v.literal("attention"), v.literal("needs_reconnect"), v.literal("disconnected")),
     // google calendar
+    calendarGeneration: v.optional(v.string()),
+    calendarPrimary: v.optional(v.string()),
+    calendarCleanupUntil: v.optional(v.number()),
     calendarIds: v.optional(v.array(v.string())),
     watchChannels: v.optional(v.array(v.object({ channelId: v.string(), resourceId: v.string(), expiresAt: v.number() }))),
     syncToken: v.optional(v.string()),

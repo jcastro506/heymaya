@@ -6,8 +6,16 @@
  * calendar list, the `maya` extended property and token revoke added.
  */
 
-// A sim points this at our own fake (eval/fakeGoogle); a real deployment never sets it.
-const CALENDAR_BASE = (process.env.GOOGLE_CALENDAR_BASE_URL ?? "https://www.googleapis.com/calendar/v3").replace(/\/$/, "");
+// Local rehearsal credentials can only reach this deployment's fake. A stale override
+// can never redirect a real creator's bearer away from Google.
+export function calendarBase(token: string): string {
+  if (token !== "fake-access") return "https://www.googleapis.com/calendar/v3";
+  const site = process.env.CONVEX_SITE_URL;
+  const override = process.env.GOOGLE_CALENDAR_BASE_URL?.replace(/\/$/, "");
+  if (process.env.ENVIRONMENT_NAME !== "local" || process.env.EVAL_FAKES !== "1" || !site
+      || override !== new URL("/fake/gcal", site).toString()) throw new Error("Calendar fixture unavailable");
+  return override;
+}
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 export const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -19,7 +27,7 @@ export const GOOGLE_SCOPES = ["https://www.googleapis.com/auth/calendar.readonly
 export const MAYA_EVENT_PROPERTY = { maya: "block" } as const;
 
 export class GoogleCalendarApiError extends Error {
-  constructor(public readonly status: number, message: string, public readonly body?: string) {
+  constructor(public readonly status: number, message: string, public readonly accessDenied = status === 401 || status === 403) {
     super(message);
     this.name = "GoogleCalendarApiError";
   }
@@ -27,14 +35,21 @@ export class GoogleCalendarApiError extends Error {
 
 async function readJsonOrThrow<T>(response: Response, op: string): Promise<T> {
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new GoogleCalendarApiError(response.status, `Google Calendar ${op} failed: ${response.status}`, text.slice(0, 400));
+    // 403 can be quota or temporary project configuration. Keep the grant unless
+    // Google identifies a permission failure. Never retain provider payloads.
+    const body = await response.json().catch(() => null) as {
+      error?: string | { errors?: Array<{ reason?: string }> };
+    } | null;
+    const reasons = typeof body?.error === "object" ? body.error?.errors : undefined;
+    const denied = body?.error === "invalid_grant" || (response.status === 401 && body?.error !== "invalid_client")
+      || !!reasons?.some((row) => row.reason === "insufficientPermissions" || row.reason === "authError");
+    throw new GoogleCalendarApiError(response.status, `Google Calendar ${op} failed: ${response.status}`, denied);
   }
   return (await response.json()) as T;
 }
 
 async function calendarFetch(accessToken: string, path: string, init?: RequestInit): Promise<Response> {
-  return await fetch(`${CALENDAR_BASE}${path}`, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init?.headers ?? {}) } });
+  return await fetch(`${calendarBase(accessToken)}${path}`, { ...init, redirect: "error", signal: AbortSignal.timeout(12_000), headers: { Authorization: `Bearer ${accessToken}`, ...(init?.headers ?? {}) } });
 }
 
 export interface GoogleEventTime { dateTime?: string; date?: string; timeZone?: string }
@@ -99,16 +114,16 @@ export async function patchEvent(accessToken: string, args: { calendarId: string
 export async function deleteEvent(accessToken: string, args: { calendarId: string; eventId: string }): Promise<void> {
   const res = await calendarFetch(accessToken, `/calendars/${encodeURIComponent(args.calendarId)}/events/${encodeURIComponent(args.eventId)}`, { method: "DELETE" });
   if (res.ok || res.status === 404 || res.status === 410) return;
-  throw new GoogleCalendarApiError(res.status, `Google Calendar events.delete failed: ${res.status}`, (await res.text().catch(() => "")).slice(0, 400));
+  await readJsonOrThrow(res, "events.delete");
 }
 
 export interface GoogleTokenBundle { access_token: string; refresh_token?: string; expires_in?: number; scope?: string; token_type?: string }
 
-export async function exchangeCode(args: { code: string; redirectUri: string; clientId: string; clientSecret: string }): Promise<GoogleTokenBundle> {
+export async function exchangeCode(args: { code: string; redirectUri: string; clientId: string; clientSecret: string; verifier?: string }): Promise<GoogleTokenBundle> {
   const res = await fetch(GOOGLE_TOKEN_URL, {
-    method: "POST",
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ code: args.code, client_id: args.clientId, client_secret: args.clientSecret, redirect_uri: args.redirectUri, grant_type: "authorization_code" }),
+    body: new URLSearchParams({ code: args.code, client_id: args.clientId, client_secret: args.clientSecret, redirect_uri: args.redirectUri, grant_type: "authorization_code", ...(args.verifier ? { code_verifier: args.verifier } : {}) }),
   });
   const body = await readJsonOrThrow<GoogleTokenBundle>(res, "token exchange");
   if (!body.access_token) throw new GoogleCalendarApiError(500, "token exchange returned no access_token");
@@ -117,8 +132,9 @@ export async function exchangeCode(args: { code: string; redirectUri: string; cl
 
 /** Throws a 400 `invalid_grant` when the refresh token was revoked: the caller marks the connection `needs_reconnect`. */
 export async function refreshAccessToken(args: { refreshToken: string; clientId: string; clientSecret: string }): Promise<GoogleTokenBundle> {
+  if (args.refreshToken === "fake-refresh") throw new Error("Calendar fixture expired");
   const res = await fetch(GOOGLE_TOKEN_URL, {
-    method: "POST",
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ refresh_token: args.refreshToken, client_id: args.clientId, client_secret: args.clientSecret, grant_type: "refresh_token" }),
   });
@@ -129,17 +145,24 @@ export async function refreshAccessToken(args: { refreshToken: string; clientId:
 
 /** Best effort: Google answers 200 on success and 400 when the token is already dead. Both mean gone. */
 export async function revokeToken(token: string): Promise<void> {
-  await fetch(`${GOOGLE_REVOKE_URL}?token=${encodeURIComponent(token)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" } }).catch(() => undefined);
+  if (!token || token === "fake-refresh" || token === "fake-access") return;
+  await fetch(GOOGLE_REVOKE_URL, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }),
+  }).catch(() => undefined);
 }
 
-export function buildAuthUrl(args: { clientId: string; redirectUri: string; state: string }): string {
+export function buildAuthUrl(args: { clientId: string; redirectUri: string; state: string; challenge: string }): string {
   const params = new URLSearchParams({
     client_id: args.clientId,
     redirect_uri: args.redirectUri,
     response_type: "code",
     access_type: "offline",
     prompt: "consent", // always re-prompt so a re-connect also yields a refresh token
-    include_granted_scopes: "true",
+    include_granted_scopes: "false",
+    code_challenge: args.challenge,
+    code_challenge_method: "S256",
     scope: GOOGLE_SCOPES.join(" "),
     state: args.state,
   });

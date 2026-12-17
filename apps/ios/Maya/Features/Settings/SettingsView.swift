@@ -111,6 +111,8 @@ private struct CalendarRow: View {
   @State private var choosing = false
   @State private var stopPhone = false
   @State private var google: GoogleCalendar.Status?
+  @State private var checkingGoogle = true
+  @State private var disconnectTarget: GoogleCalendar.Status?
   @State private var busy = false
   @State private var problem: String?
   @State private var confirmDisconnect = false
@@ -119,14 +121,37 @@ private struct CalendarRow: View {
 
   var body: some View {
     Group {
-      if google?.connected == true {
-        LabeledContent("Google Calendar", value: "Connected")
-        Button("Disconnect Google Calendar", role: .destructive) { confirmDisconnect = true }.disabled(busy)
-      } else {
-        Button(google?.needsReconnect == true ? "Reconnect Google Calendar" : "Connect Google Calendar") {
-          Task { busy = true; problem = await GoogleCalendar.connect(); google = await GoogleCalendar.status(); busy = false }
+      if let connection = google {
+        if connection.connected {
+          LabeledContent("Google Calendar", value: "Connected")
+        } else {
+          if connection.waiting {
+            Text("Google Calendar couldn’t sync. Maya will retry.")
+          } else if connection.needsReconnect {
+            Text("Google Calendar needs access again. Reconnect or disconnect it to use your iPhone calendar.")
+          }
+          Button(connection.linked ? "Reconnect Google Calendar" : "Connect Google Calendar") {
+            Task {
+              busy = true
+              problem = await GoogleCalendar.connect()
+              await refreshGoogle()
+              busy = false
+            }
+          }
+          .disabled(busy || checkingGoogle)
         }
-        .disabled(busy)
+        if connection.linked {
+          Button("Disconnect Google Calendar", role: .destructive) {
+            disconnectTarget = connection
+            confirmDisconnect = true
+          }
+          .disabled(busy || checkingGoogle)
+        }
+      } else if checkingGoogle {
+        ProgressView("Checking Google Calendar…")
+      } else {
+        Text("Couldn't check Google Calendar.")
+        Button("Try again") { Task { await refreshGoogle() } }.disabled(busy)
       }
       if granted {
         let selected = CalendarSync.writable().first { $0.id == CalendarSync.chosenId }
@@ -143,9 +168,13 @@ private struct CalendarRow: View {
       }
       if let problem { Text(problem).font(MayaFont.caption).foregroundStyle(Palette.err) }
     }
-    .task { google = await GoogleCalendar.status() }
+    .task { await refreshGoogle() }
     .onChange(of: phase) { _, phase in
-      if phase == .active { granted = CalendarSync.granted; revoking = CalendarSync.pendingDisconnect }
+      if phase == .active {
+        granted = CalendarSync.granted
+        revoking = CalendarSync.pendingDisconnect
+        if !busy, !confirmDisconnect { Task { await refreshGoogle() } }
+      }
     }
     .sheet(isPresented: $choosing) { CalendarChooser { granted = true; revoking = false; problem = nil } }
     .confirmationDialog("Disconnect iPhone calendar?", isPresented: $stopPhone, titleVisibility: .visible) {
@@ -162,11 +191,25 @@ private struct CalendarRow: View {
     }
     .confirmationDialog("Disconnect Google Calendar?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
       Button("Disconnect", role: .destructive) {
-        Task { busy = true; await GoogleCalendar.disconnect(); google = await GoogleCalendar.status(); await CalendarSync.sync(); busy = false }
+        guard let target = disconnectTarget else { return }
+        Task {
+          busy = true
+          let session = MayaAuthProvider.confirmedSession
+          problem = await GoogleCalendar.disconnect(target)
+          await refreshGoogle()
+          busy = false
+          if problem == nil, let session, session == MayaAuthProvider.confirmedSession { await CalendarSync.sync() }
+        }
       }
     } message: {
-      Text("Your upcoming sessions come off Google and go on your iPhone's calendar instead, if it's on.")
+      Text("Maya will stop syncing and try to remove upcoming sessions from Google. If Google access has expired, copies may remain there. Your iPhone calendar takes over if it's on.")
     }
+  }
+
+  private func refreshGoogle() async {
+    checkingGoogle = true
+    google = await GoogleCalendar.status()
+    checkingGoogle = false
   }
 }
 
