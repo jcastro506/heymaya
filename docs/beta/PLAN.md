@@ -183,3 +183,30 @@ Added December 16 after Josh requested a cache design for thousands of creators.
 - Set explicit freshness by data type and job. Preserve the fetch timestamp through downstream calculations. Bound retry and storage. Run simultaneous requests, failed refresh, abandoned worker, late result, signed media refresh, duplicate history, deletion and recovery cases against the real cache code.
 - Group creators only on a specific public research need. Check current watchlist membership, market and topic before applying a result. Use bounded pages for a long tail of unique accounts and for thousands of followers of one account. Avoid paying again or writing another observation to distribute one result. Keep creator-specific scoring, exclusions, evidence and text separate.
 - Measure at least 10,000 simulated subscriptions and thousands of creators with high, low and zero overlap. Report raw requests, distinct reads, legitimate refreshes, failed attempts, actual mock vendor calls, estimated credits and costs, age and isolation. Verify a small shared read and video in an isolated service exercise where possible. A simulated saving is a sensitivity estimate until measured against a real cohort.
+
+## Operating decisions for every sprint · December 16, evening
+
+Additions requested before recruiting. These apply to existing features as well as new work. [Product operations](OPERATIONS.md) holds the decision table, including the observed website targets, the information needed to act on a lead, and the usage and cost evidence to collect.
+
+### 7b · Model selection, suppliers and contribution margin
+
+- Give each feature a named route, the contents it needs, owner of the data, provider, cost unit, escalation condition, timeout, fallback and control to disable it. A cheap deterministic decision comes first for consent, delivery, counters and budgets. Put difficult judgment through comparable blind tests on the same fixtures. Log the model actually used, including fallbacks and billed failures. Include minutes watched, private uploads, public lookups, messages, hosting, fees and recurring commitments.
+- Fix gaps before measurement. An unpriced call is unknown. Distinguish estimates from settled amounts, personal from shared work, paid from complimentary accounts and a cache hit from a retry. Check against vendor statements or usage APIs where available. Alert on unpriced events, sustained errors, queue age and projected overruns without including content. Protect requested replies, STOP, deletion and export during cost controls.
+- Deliver a repeatable forecast under one all-feature membership with sensitivity to adoption, acquisition, service overlap and long-tail cost. Show the monthly experiment budget and break-even points, separate from paid pricing. Test the forecast and reconcile sample workloads to the ledger.
+
+### 7c · Useful product measurement with privacy
+
+- Derive milestones from existing records first. Capture only missing events using a fixed list of event types and bounded values. Record retention, opt-out and deletion semantics. No arbitrary event properties. Never export a conversation, URL, body, keyword, raw timestamp trail, attachment or identifier to a tracking tool. Keep consent for optional usage separate from data required to work, bill or defend service.
+- Build aggregate reports with explicit cohorts, missing data, minimum group size, repeat-safe denominators and revision labels. Verify absence of personal data, tenant isolation, deletion, opt-out, retry and production exclusion of tests. Include discovery, editing, publishing, repeat use, voluntary feedback on usefulness and pride, recoveries and optional opportunities. Avoid optimizing for number of messages.
+- Complete signed transport and independent cohort rehearsals outlined above, using the reports to find failures. Distinguish metrics computed from fixtures from live evidence.
+
+### 7d · Opportunity readiness and Gmail
+
+- Evaluate actual fit and stated interest at every size. A new creator can be a fit for paid production work even without a following. An audience buy needs evidence of the requested audience. Distinguish an observed sponsor from an open brief. Do not manufacture openings, eligibility, rates, nearby events or addresses.
+- Offer opt-in discovery in the app and chat, carry through frequency and quiet controls and show why, what is verified, what is missing, source freshness and the safest next action. Never require Gmail to see a fit. Support a pasted offer, draft review, Gmail handoff and manual outcome. Treat unknown delivery as unknown. Preserve the pilot’s human-send rule. Verify disconnect, stale jobs, duplicate activity, errors, account switches and revocation.
+- Review the existing optional Gmail integration against actual scopes. Offer narrow data access only for a specific requested feature. No background inbox scan or automatic pitches. Keep legacy mail capabilities isolated. Use fictional mailboxes for tests, never a creator’s personal inbox.
+
+### 8–9 · Website, app and release environments
+
+- Explain Maya through a single credible example from idea to filming, edit and follow-up. Clearly distinguish the iPhone workspace and phone messages. Explain optional data, invitation status, price, who can participate and the additional permissions for calendar or brand work. Verify mobile and desktop, no forced redirects or empty conversion links.
+- Verify remote branch heads against Vercel deployment IDs, aliases, app configuration, actual backend endpoints, data isolation and rollback. Use the dedicated development branch, test a clean checkout and review the diff against staging. Keep production separate and account for unrelated differences between staging and main. A website deployment cannot stand in for a backend release, signing test or phone round trip.
