@@ -38,7 +38,7 @@ export const linqWebhookHttp = httpAction(async (ctx, request) => {
         await ctx.scheduler.runAfter(0, internal.core.imessage.handleAttachment, { from: e.from, url: m.url, mimeType: m.mimeType, caption: i === 0 ? e.text || undefined : undefined, channelMessageId: `${e.messageId}:att${i}`, ts: e.sentAt, ...chat });
       }
       if (e.text.trim() && !e.media.length) {
-        await ctx.scheduler.runAfter(0, internal.core.imessage.handleText, { from: e.from, text: e.text, channelMessageId: e.messageId, service: e.service ?? undefined, ts: e.sentAt, ...chat });
+        await ctx.runMutation(internal.core.imessage.acceptText, { from: e.from, text: e.text, channelMessageId: e.messageId, service: e.service ?? undefined, ts: e.sentAt, ...chat });
       }
       return ok();
     }

@@ -1,4 +1,5 @@
 import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
+import { asksForSilence } from "./burst";
 /**
  * The phone-number channel (plan §23, Sprint 6): iMessage, RCS and SMS through Claw
  * Messenger. Everything on this side of the vendor client: who a phone belongs to, the
@@ -348,56 +349,95 @@ async function queueTurn(ctx: { runMutation: (ref: never, a: never) => Promise<u
  * live menu, otherwise text. Every path either records a row and queues her turn or names
  * why not; nothing goes quietly nowhere.
  */
-export const handleText = internalAction({
-  args: { from: v.string(), text: v.string(), channelMessageId: v.string(), service: v.optional(v.string()), ts: v.optional(v.number()), chatId: v.optional(v.string()), health: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
-    const phone = normalizePhone(a.from);
-    if (!phone) return { ok: false, reason: "not a phone number" };
-    if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
-    // X1: an exact opt-out keyword (Linq's list) stops everything to them at once, and she says so once.
-    // Store STOP and invalidate the queue in the same transaction as webhook deduplication.
-    if (isOptOutKeyword(a.text)) {
-      const who = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-      if (!who?.paired) return { ok: true, reason: "opt-out from a number we don't talk to" };
-      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, phone, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
-      if (r.firstOptOut) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, owner:who.creatorId, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
-      return { ok: true, reason: r.recorded ? "opted out" : "opted out (duplicate)" };
-    }
-    await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
+const incomingText = { from: v.string(), text: v.string(), channelMessageId: v.string(), service: v.optional(v.string()), ts: v.optional(v.number()), chatId: v.optional(v.string()), health: v.optional(v.string()) };
+type Notice = { to: string; text: string; owner?: Id<"creators">; idempotencyKey: string; overrideOptout?: boolean };
+type TextResult = { ok: boolean; reason?: string; notice?: Notice };
 
-    // Pairing: their first text. By token when the START came through, by the number they gave us otherwise.
-    const token = parseStartText(a.text);
-    const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (token || (known && !known.paired)) {
-      const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, {
-        token:token??undefined, phone, service:a.service, channelMessageId:a.channelMessageId, ts:a.ts,
-      });
-      if (claimed.duplicate) return {ok:true,reason:"duplicate"};
-      if (!claimed.paired) {
-        // A failed claim talks back; silence after texting START is the worst outcome.
-        await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.`, idempotencyKey: `pair-error:${a.channelMessageId}` });
-        return { ok: false, reason: claimed.reason };
+/** Persist the inbound and enqueue work in one transaction before acknowledging
+ * the signed webhook. A writer finishing concurrently now sees the user's
+ * correction even if the queue hasn't run yet. No provider call in this path. */
+export const acceptText = internalMutation({
+  args: { ...incomingText, inlineNotice: v.optional(v.boolean()) },
+  handler: async (ctx, a): Promise<TextResult> => {
+    let notice: Notice | undefined;
+    const notify = async (message: Notice) => {
+      if (a.inlineNotice) notice = message;
+      else await ctx.scheduler.runAfter(0, internal.core.imessage.sendRaw, message);
+    };
+    const recordAndQueue = async (): Promise<TextResult> => {
+      const phone = normalizePhone(a.from);
+      if (!phone) return { ok: false, reason: "not a phone number" };
+      if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
+      // X1: an exact opt-out keyword (Linq's list) stops everything to them at once, and she says so once.
+      // Store STOP and invalidate the queue in the same transaction as webhook deduplication.
+      if (isOptOutKeyword(a.text)) {
+        const who = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
+        if (!who?.paired) return { ok: true, reason: "opt-out from a number we don't talk to" };
+        const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, phone, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
+        if (r.firstOptOut) await notify({ to: phone, owner:who.creatorId, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
+        return { ok: true, reason: r.recorded ? "opted out" : "opted out (duplicate)" };
       }
-      return { ok: true, reason: "paired" };
-    }
-    if (!known) {
-      // No link: a link in the first text on a line raises its flagging risk (Linq best practices).
-      await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: "I don't think we've met. sign up in the Maya app and I'll meet you back here.", idempotencyKey: `stranger:${a.channelMessageId}` });
-      return { ok: false, reason: "unknown number" };
-    }
+      await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
 
-    if (known.blocked && !RESUME.test(a.text)) return {ok:true,reason:"phone stopped"};
-    const menu = await ctx.runQuery(internal.core.imessage.liveMenu, { creatorId: known.creatorId, now: Date.now() });
-    const pick = menuPick(a.text, menu ?? undefined);
-    const kind = pick ? "button" : "inbound";
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
-    if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
-    if (pick) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, owner:known.creatorId, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
-    // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
-    await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
-    if (!pick && !PAUSE.test(a.text)) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });
-    await queueTurn(ctx as never, known.creatorId, r.messageId, kind);
-    return { ok: true };
+      // Pairing: their first text. By token when the START came through, by the number they gave us otherwise.
+      const token = parseStartText(a.text);
+      const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
+      const silent = !token && asksForSilence(a.text);
+      if (silent && !known?.paired) return { ok: true, reason: "no reply requested" };
+      if (token || (known && !known.paired)) {
+        const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, {
+          token:token??undefined, phone, service:a.service, channelMessageId:a.channelMessageId, ts:a.ts,
+        });
+        if (claimed.duplicate) return {ok:true,reason:"duplicate"};
+        if (!claimed.paired) {
+          // A failed claim talks back; silence after texting START is the worst outcome.
+          await notify({ to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.`, idempotencyKey: `pair-error:${a.channelMessageId}` });
+          return { ok: false, reason: claimed.reason };
+        }
+        return { ok: true, reason: "paired" };
+      }
+      if (!known) {
+        // No link: a link in the first text on a line raises its flagging risk (Linq best practices).
+        await notify({ to: phone, text: "I don't think we've met. sign up in the Maya app and I'll meet you back here.", idempotencyKey: `stranger:${a.channelMessageId}` });
+        return { ok: false, reason: "unknown number" };
+      }
+
+      if (known.blocked && !RESUME.test(a.text)) return {ok:true,reason:"phone stopped"};
+      const menu = await ctx.runQuery(internal.core.imessage.liveMenu, { creatorId: known.creatorId, now: Date.now() });
+      const pick = menuPick(a.text, menu ?? undefined);
+      const kind = pick ? "button" : silent ? "no_reply" : "inbound";
+      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
+      if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
+      if (silent) {
+        // This closes one exchange. Do not start typing, invoke a model or answer
+        // with a confirmation. Late replays cannot reopen or silence a newer turn.
+        const now = Date.now();
+        const latest = await ctx.db.query("messages")
+          .withIndex("by_creator_and_ts", q => q.eq("creatorId", known.creatorId))
+          .order("desc").first();
+        if (latest?._id === r.messageId && now - latest.ts < 3 * 60_000)
+          await ctx.db.patch(known.creatorId, { hushedAt: now, hushMessageId: undefined });
+        return { ok: true, reason: "no reply requested" };
+      }
+      if (pick) await notify({ to: phone, owner:known.creatorId, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
+      // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
+      await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
+      if (!pick && !PAUSE.test(a.text)) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });
+      await queueTurn(ctx as never, known.creatorId, r.messageId, kind);
+      return { ok: true };
+    };
+    const result = await recordAndQueue();
+    return notice ? { ...result, notice } : result;
+  },
+});
+
+/** Existing direct callers await the raw receipt. Webhooks schedule it after commit. */
+export const handleText = internalAction({
+  args: incomingText,
+  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+    const { notice, ...result } = await ctx.runMutation(internal.core.imessage.acceptText, { ...a, inlineNotice: true });
+    if (notice) await ctx.runAction(internal.core.imessage.sendRaw, notice);
+    return result;
   },
 });
 
@@ -539,7 +579,7 @@ export const deliver = internalAction({
     let lastId: string | null = null;
     let service: ClawService | null = null;
     for (let i = 0; i < parts.length; i++) {
-      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0 });
+      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0, sentTextCount: i });
       if (hold) return { delivered: true, reason: hold };
       const r = await sendClawMessage(identity, { to: a.phone, text: parts[i] });
       if (!r.ok) {
@@ -597,7 +637,7 @@ async function deliverLinq(
   let chatId: string | null = null;
   let owner: Id<"creators"> | null = null;
   for (let i = 0; i < sends.length; i++) {
-    const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0 });
+    const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0, sentTextCount: i });
     if (hold) return { delivered: true, reason: hold };
     const r = await sendMessage(identity, { to: a.phone, parts: sends[i].parts, idempotencyKey: sends[i].key });
     if (!r.ok) {
@@ -617,7 +657,17 @@ async function deliverLinq(
       // Typed, not dumped (2026-10-02): the dots, then a pause that fits the next bubble's length.
       const next = sends[i + 1].parts.find((p) => p.type === "text");
       const gap = partGapMs(next && next.type === "text" ? next.value : "") * PART_GAP_SCALE();
-      if (owner && chatId && gap > 0) await startTyping(identity, chatId).catch(() => undefined);
+      if (owner && chatId && gap > 0) {
+        // A direct interruption may have landed during the provider request itself.
+        // Do not restart the dots on a reply already interrupted by the creator.
+        if (i < parts.length - 1) {
+          const stopped = await ctx.runMutation(internal.core.messages.beforePart, {
+            messageId: a.messageId, phone: a.phone, partial: true, sentTextCount: i + 1,
+          });
+          if (stopped) return { delivered: true, reason: stopped };
+        }
+        await startTyping(identity, chatId).catch(() => undefined);
+      }
       await new Promise((res) => setTimeout(res, gap));
       // "hold on" between two of her texts: the rest of this row stays unsent (core/burst).
       if (await ctx.runQuery(internal.core.burst.isWithdrawn, { messageId: a.messageId })) break;

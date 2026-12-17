@@ -36,7 +36,7 @@ export const imessageWebhookHttp = httpAction(async (ctx, request) => {
       await ctx.scheduler.runAfter(0, internal.core.imessage.handleAttachment, { from: event.from, url: att.url, mimeType: att.mimeType, caption: i === 0 ? event.text || undefined : undefined, channelMessageId: `${event.messageId}:att${i}`, ts: event.sentAt });
     }
     if (event.text.trim() && !event.attachments.length) {
-      await ctx.scheduler.runAfter(0, internal.core.imessage.handleText, { from: event.from, text: event.text, channelMessageId: event.messageId, service: event.service ?? undefined, ts: event.sentAt });
+      await ctx.runMutation(internal.core.imessage.acceptText, { from: event.from, text: event.text, channelMessageId: event.messageId, service: event.service ?? undefined, ts: event.sentAt });
     }
     return ok();
   }

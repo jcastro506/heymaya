@@ -28,7 +28,7 @@ import { markOffered } from "./unseen";
 import { internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
-import { unwrapModelEnvelope } from "./envelope";
+import { splitParts, unwrapModelEnvelope } from "./envelope";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 // ⚠️ Static. Convex MUTATIONS cannot do dynamic imports — only actions can, and
@@ -42,7 +42,7 @@ import { THRESHOLDS } from "../config/thresholds";
 import { clip } from "../lib/clip";
 import { phoneRailHold } from "./phoneRail";
 import { inQuietHours } from "../scout/gate";
-import { hushed, replySuperseded } from "./burst";
+import { hushed, interruptedReply, replySuperseded } from "./burst";
 
 /** A proactive text may go in quiet hours only into a conversation this live (they wrote this recently). */
 export const QUIET_LIVE_MS = 30 * 60_000;
@@ -190,6 +190,7 @@ async function writeOutbound(
     request?: Doc<"messages">["request"];
     awaitingAnswer?: boolean;
     turnId?: string;
+    answering?: Id<"messages">;
     ts: number;
     kind?: string;
     produced?: { skillVersion: string; model: string; thresholdsVersion: string };
@@ -248,6 +249,7 @@ async function writeOutbound(
     contactEpoch: creator?.contactEpoch,
     awaitingAnswer: row.awaitingAnswer,
     turnId: row.turnId,
+    answering: row.answering,
     ts: row.ts,
   });
 
@@ -404,6 +406,7 @@ export const send = internalMutation({
       request: args.request,
       awaitingAnswer: args.awaitingAnswer,
       turnId: args.turnId,
+      answering: args.answering,
       ts: args.ts ?? Date.now(),
       // Found by the simulated-day test: these five were accepted and dropped, so every
       // scout message was stored with no kind, no buttons and no links.
@@ -475,7 +478,7 @@ async function startRule(ctx: QueryCtx, c: Doc<"creators">, a: Contact, now: num
  * missed check-ins in a batch after a pause. An acknowledged external request cannot be recalled.
  */
 export const beforePart = internalMutation({
-  args: { messageId: v.id("messages"), phone: v.optional(v.string()), chatId: v.optional(v.string()), partial: v.boolean() },
+  args: { messageId: v.id("messages"), phone: v.optional(v.string()), chatId: v.optional(v.string()), partial: v.boolean(), sentTextCount: v.optional(v.number()) },
   handler: async (ctx, a): Promise<string | null> => {
     const m = await ctx.db.get(a.messageId);
     if (!m || m.direction !== "out" || m.deliveredAt !== undefined || m.withdrawnAt !== undefined || m.failedReceiptAt !== undefined) return "already handled";
@@ -486,10 +489,19 @@ export const beforePart = internalMutation({
       : (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ? "contact permission changed"
       : a.phone && (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage") ? "phone pairing changed"
       : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"
+      : await interruptedReply(ctx, m) ? "a newer message interrupted this reply"
       : m.proactive ? await startRule(ctx, c, m, now, m) : null;
     if (reason) {
-      await ctx.db.patch(m._id, { heldReason: reason, awaitingAnswer: false, deliveryError: undefined,
-        ...(a.partial ? { deliveredAt: now } : { withdrawnAt: now }) });
+      // Preserve the evidence of a previous ambiguous transport failure. When the
+      // first bubble did land, keep only its real text in history and future prompts.
+      const delivered = a.partial && m.answering && m.kind === "reply" && (a.sentTextCount ?? 0) > 0
+        ? splitParts(m.body).slice(0, a.sentTextCount).join("\n")
+        : null;
+      await ctx.db.patch(m._id, {
+        heldReason: reason, awaitingAnswer: false,
+        ...(a.partial ? { deliveredAt: now, deliveryError: undefined } : { withdrawnAt: now }),
+        ...(delivered && delivered !== m.body ? { body: delivered, buttons: undefined } : {}),
+      });
     }
     return reason;
   },

@@ -25,6 +25,22 @@ import { callModel } from "./llm";
 import { REGISTRY } from "../agent/registry";
 import { classifyInbound } from "../agent/inbound";
 
+/**
+ * An explicit request for silence ends this exchange. It is distinct from STOP or
+ * "hold on", both of which have their own handling. Require a direct request or
+ * a familiar sign-off so quoted captions, safety disclosures and real tasks keep
+ * their normal routes. "Don't reply to comments" isn't a request for silence here.
+ */
+export function asksForSilence(text: string): boolean {
+  if (text.length > 180) return false;
+  const line = text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim()
+    .replace(/[.!\s🙏💛❤️🫶]+$/u, "");
+  const request = /(?:^|[ ,.:;!—-]+)(?:(?:please|pls|plz) )?(?:(?:do not|don't|dont) (?:reply|respond|answer|text(?: me)? back|message(?: me)? back)|no (?:reply|response|answer)(?: (?:needed|required|necessary))?|(?:no need|you (?:don't|dont|do not) (?:need|have)) to (?:reply|respond|answer|text(?: me)? back))(?: (?:to )?this(?: one| message| text)?)?(?:[ ,]+(?:please|pls|plz|thanks|thank you))?$/u.exec(line);
+  if (!request) return false;
+  const before = line.slice(0, request.index).replace(/[.!,;:—-]+/g, " ").replace(/\s+/g, " ").trim();
+  return !before || /^(?:(?:ok(?:ay)?|thanks(?: maya)?|thank you|got it|bye|all good|that's all|good ?night|night|gn|sorted|logging off|(?:i'm |im )?(?:going|heading|off) to (?:bed|sleep))\s*){1,4}$/u.test(before);
+}
+
 /** Inbound kinds that make up a burst. Taps, reactions and pairing are signals, never part of one. */
 export const BURST_KINDS: ReadonlySet<string> = new Set(["inbound", "file", "share"]);
 
@@ -45,6 +61,7 @@ export const HUSH_REPLY = "Got it, I'll wait for you.";
 
 type Row = Pick<Doc<"messages">, "_id" | "direction" | "kind" | "ts"> & { withdrawnAt?: number; memoryExcludedAt?: number; contactEpoch?: number };
 
+const silentEnd = (m: Row) => m.direction === "in" && m.kind === "no_reply" && m.withdrawnAt === undefined;
 const inBurst = (m: Row) => m.direction === "in" && m.withdrawnAt === undefined && m.memoryExcludedAt === undefined && BURST_KINDS.has(m.kind ?? "inbound");
 
 /** Pure: their messages since her last outbound, up to and including the target (oldest first). */
@@ -54,7 +71,7 @@ export function burstOf<T extends Row>(rowsAsc: T[], targetId: Id<"messages">): 
   let start = end;
   while (start > 0) {
     const prev = rowsAsc[start - 1];
-    if (prev.direction === "out" && !prev.withdrawnAt) break;
+    if ((prev.direction === "out" && !prev.withdrawnAt) || silentEnd(prev)) break;
     start--;
   }
   return rowsAsc.slice(start, end + 1).filter(m => inBurst(m) && (m.contactEpoch??0)===(rowsAsc[end].contactEpoch??0));
@@ -67,6 +84,8 @@ export type TurnDecision = { act: "run" } | { act: "wait"; ms: number } | { act:
  * A command ("stop", "delete my account") always runs on its own.
  */
 export function turnDecision(i: { target: Row; newer: Row[]; burstStartTs: number; now: number; command: boolean }): TurnDecision {
+  if (silentEnd(i.target) || (!i.command && inBurst(i.target) && i.newer.some(silentEnd)))
+    return { act: "skip", reason: "they asked for no reply" };
   if (!inBurst(i.target)) return { act: "run" };
   const fresh = i.now - i.burstStartTs < MAX_HOLD_MS;
   if (!i.command && fresh && i.newer.some(inBurst)) return { act: "skip", reason: "a newer message answers the burst" };
@@ -79,7 +98,8 @@ export function turnDecision(i: { target: Row; newer: Row[]; burstStartTs: numbe
 
 /** Pure: a reply to `answering` is stale if they've written again since, inside a fresh burst. */
 export function superseded(i: { answering: Row; newer: Row[]; burstStartTs: number; now: number }): boolean {
-  return i.now - i.burstStartTs < MAX_HOLD_MS && i.newer.some(inBurst);
+  return silentEnd(i.answering) || i.newer.some(silentEnd)
+    || (i.now - i.burstStartTs < MAX_HOLD_MS && i.newer.some(inBurst));
 }
 
 async function around(ctx: QueryCtx | MutationCtx, messageId: Id<"messages">): Promise<{ target: Doc<"messages">; burst: Doc<"messages">[]; newer: Doc<"messages">[] } | null> {
@@ -113,6 +133,20 @@ export async function replySuperseded(ctx: MutationCtx, answering: Id<"messages"
   if (!r || r.target.direction !== "in") return false;
   if (r.target.memoryExcludedAt!==undefined || r.target.withdrawnAt!==undefined) return true;
   return superseded({ answering: r.target, newer: r.newer, burstStartTs: r.burst[0]?.ts ?? r.target.ts, now });
+}
+
+/** A queued reply can outlive its input. A new text between bubbles should stop
+ * the tail, without interfering with an independent file, menu or command task. */
+export async function interruptedReply(ctx: MutationCtx, row: Doc<"messages">): Promise<boolean> {
+  if (!row.answering || row.kind !== "reply" || row.proactive || row.surface !== "imessage") return false;
+  const r = await around(ctx, row.answering);
+  if (!r || r.target.creatorId !== row.creatorId || r.target.direction !== "in"
+    || r.target.memoryExcludedAt !== undefined || r.target.withdrawnAt !== undefined) return true;
+  if (r.target.kind !== "inbound") return false;
+  if (classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command") return false;
+  // Storage order handles equal vendor timestamps. A long burst already present
+  // at admission still follows MAX_HOLD_MS. Only new arrivals interrupt delivery.
+  return r.newer.some(m => (inBurst(m) || silentEnd(m)) && m._creationTime > row._creationTime);
 }
 
 /** The whole burst a turn answers: oldest first, with what each one was. */

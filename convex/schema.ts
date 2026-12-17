@@ -971,6 +971,8 @@ export default defineSchema({
     request: v.optional(requestedContact),
     contactEpoch: v.optional(v.number()),
     heldReason: v.optional(v.string()),
+    /** Re-check the exact prompt before delivering a queued conversational reply or another bubble. */
+    answering: v.optional(v.id("messages")),
     turnId: v.optional(v.string()),
     awaitingAnswer: v.optional(v.boolean()), // the one open question
     deliveredAt: v.optional(v.number()),
