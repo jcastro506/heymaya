@@ -28,7 +28,7 @@ import { clip } from "../lib/clip";
 import { encrypt } from "../lib/encryption";
 import { TABLES_BY_CREATOR, PURGE_INDEX } from "../account/deletion";
 import { liveBlocks } from "../calendar/liveness";
-import { DEVICE_CALENDAR_ID, devicePlanFor } from "../calendar/device";
+import { cleanBusy, devicePlanFor } from "../calendar/device";
 
 const H = 3_600_000;
 const D = 24 * H;
@@ -206,7 +206,7 @@ export const snapshot = internalQuery({
       replies: msgs.filter((m) => m.direction === "out").map((m) => ({ kind: m.kind ?? null, body: m.body })),
       blocks,
       plan: (c.growthPlan as { postsPerWeek?: number; status?: string; goal?: string } | undefined) ?? null,
-      lifeEvents: ((await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", now - D)).take(60)) as Doc<"calendarEvents">[]).filter((e) => e.status === "active").map((e) => ({ title: e.title || "(private)", when: fmt(e.start), class: e.class, source: e.calendarId === DEVICE_CALENDAR_ID ? "iphone" : "google" })),
+      lifeEvents: ((await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", now - D)).take(60)) as Doc<"calendarEvents">[]).filter((e) => e.status === "active").map((e) => ({ title: e.title || "(private)", when: fmt(e.start), class: e.class, source: e.calendarId === "device" ? "iphone" : "google" })),
     };
   },
 });
@@ -338,8 +338,10 @@ export const phoneSynced = internalMutation({
 export const phoneEvents = internalMutation({
   args: { creatorId: v.id("creators"), events: v.array(v.object({ id: v.string(), title: v.string(), s: v.number(), e: v.number(), allDay: v.boolean(), recurring: v.boolean() })) },
   handler: async (ctx, a): Promise<null> => {
-    const rows = a.events.map((x) => ({ calendarId: DEVICE_CALENDAR_ID, externalId: `device:${x.id}`, title: x.title, start: x.s, end: x.e, allDay: x.allDay, recurring: x.recurring, cancelled: false }));
-    await ctx.scheduler.runAfter(0, internal.calendar.device.ingest, { creatorId: a.creatorId, rows });
+    const c = await ctx.db.get(a.creatorId);
+    if (c?.deviceCalendar?.status !== "granted") return null;
+    const busy = cleanBusy(a.events.filter(x => !x.allDay).map(({ s, e }) => ({ s, e })), Date.now());
+    await ctx.db.patch(a.creatorId, { deviceCalendar: { ...c.deviceCalendar, busy, busyAt: Date.now() } });
     return null;
   },
 });

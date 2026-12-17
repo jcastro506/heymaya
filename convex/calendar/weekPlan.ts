@@ -90,7 +90,7 @@ export const inputsFor = internalQuery({
         ...events.filter((e) => e.status === "active" && !e.allDay).map((e) => ({ start: e.start, end: e.end })),
         ...blocks.filter((b) => b.status !== "deleted").map((b) => ({ start: b.start, end: b.end })),
         // Busy times from their iPhone's calendar, start and end only (calendar/device).
-        ...deviceBusyOf(creator),
+        ...deviceBusyOf(creator, a.now),
       ],
       model,
       ideas: [...hearted, ...ideas].filter(i => !i.project || i.project.stage === "planned").map((i) => ({

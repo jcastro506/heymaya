@@ -143,3 +143,88 @@ final class CalendarSyncTests: XCTestCase {
     XCTAssertEqual(Route.parse(URL(string: "maya://app/calendar")!), .calendar)
   }
 }
+
+@MainActor
+final class CalendarPrivacyTests: XCTestCase {
+  func testConsentBelongsToOneAccountAndOneExplicitGrant() {
+    var first = CalendarSync.Consent(account: "creator-one", calendar: "iPhone")
+    XCTAssertTrue(first.permits("creator-one", access: .fullAccess))
+    XCTAssertFalse(first.permits("creator-two", access: .fullAccess))
+    XCTAssertFalse(first.permits(nil, access: .fullAccess))
+    XCTAssertFalse(first.permits("creator-one", access: .denied))
+    XCTAssertFalse(first.permits("creator-one", access: .writeOnly))
+    XCTAssertFalse(first.permits("creator-one", access: .restricted))
+    XCTAssertFalse(first.permits("creator-one", access: .notDetermined))
+    XCTAssertNotEqual(first.owner, "creator-one")
+    XCTAssertNotEqual(first.grant, CalendarSync.Consent(account: "creator-one", calendar: "iPhone").grant)
+    first.revoking = true
+    XCTAssertFalse(first.permits("creator-one", access: .fullAccess))
+  }
+
+  func testOnlySelectedBusyWindowsLeaveThePhone() throws {
+    let store = EKEventStore()
+    try XCTSkipUnless(EKEventStore.authorizationStatus(for: .event) == .fullAccess)
+    let source = try XCTUnwrap(store.defaultCalendarForNewEvents?.source)
+    func make(_ title: String) throws -> EKCalendar {
+      let c = EKCalendar(for: .event, eventStore: store)
+      c.title = title
+      c.source = source
+      try store.saveCalendar(c, commit: true)
+      return c
+    }
+    let selected = try make("QA selected")
+    defer { try? store.removeCalendar(selected, commit: true) }
+    let other = try make("QA not selected")
+    defer { try? store.removeCalendar(other, commit: true) }
+    XCTAssertNil(CalendarSync.target(in: store, id: "missing"))
+    let now = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded())
+    func add(_ c: EKCalendar, _ seconds: Double, _ length: Double = 3_600, marker: Bool = false) throws {
+      let event = EKEvent(eventStore: store)
+      event.title = "A very private event"
+      event.location = "Home"
+      event.notes = "Do not send"
+      event.calendar = c
+      event.startDate = now.addingTimeInterval(seconds)
+      event.endDate = event.startDate.addingTimeInterval(length)
+      if marker { event.url = URL(string: "maya://session/fixture") }
+      try store.save(event, span: .thisEvent, commit: true)
+    }
+    try add(selected, 3_600)
+    try add(selected, 5_400)
+    try add(selected, 18_000, marker: true)
+    try add(other, 28_800)
+    try add(selected, 22 * 86_400)
+    let windows = CalendarSync.busy(in: store, calendar: selected, now: now)
+    XCTAssertEqual(windows, [.init(s: (now.timeIntervalSince1970 + 3_600) * 1000, e: (now.timeIntervalSince1970 + 9_000) * 1000)])
+    let objects = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(windows)) as? [[String: Any]])
+    XCTAssertEqual(objects.map { $0.keys.sorted() }, [["e", "s"]])
+  }
+
+  func testPrivateEventIsNeverEditedOrRemovedEvenWithItsExactID() throws {
+    let store = EKEventStore()
+    try XCTSkipUnless(EKEventStore.authorizationStatus(for: .event) == .fullAccess)
+    let calendar = try XCTUnwrap(store.defaultCalendarForNewEvents)
+    let start = Date.now.addingTimeInterval(86_400)
+    let event = EKEvent(eventStore: store)
+    event.title = "Private"
+    event.startDate = start
+    event.endDate = start.addingTimeInterval(3_600)
+    event.calendar = calendar
+    try store.save(event, span: .thisEvent, commit: true)
+    let id = try XCTUnwrap(event.eventIdentifier)
+    defer { if let e = store.event(withIdentifier: id) { try? store.remove(e, span: .thisEvent, commit: true) } }
+    let key = UUID().uuidString
+    let write = CalendarSync.Plan.Write(id: key, title: "Film", notes: "", start: start.timeIntervalSince1970 * 1000, end: event.endDate.timeIntervalSince1970 * 1000, eventId: id)
+    let remove = CalendarSync.Plan.Remove(id: key, eventId: id)
+    let denied = CalendarSync.apply(.init(status: "denied", write: [write], remove: [remove]), in: store)
+    XCTAssertTrue(denied.written.isEmpty && denied.removed.isEmpty)
+    let mine = CalendarSync.apply(.init(status: "granted", write: [write], remove: []), in: store)
+    let markerID = try XCTUnwrap(mine.written.first?.eventId)
+    XCTAssertNotEqual(id, markerID)
+    XCTAssertEqual(store.event(withIdentifier: id)?.title, "Private")
+    let result = CalendarSync.apply(.init(status: "granted", write: [], remove: [remove]), in: store)
+    XCTAssertEqual(result.removed, [key])
+    XCTAssertNil(store.event(withIdentifier: markerID))
+    XCTAssertEqual(store.event(withIdentifier: id)?.title, "Private")
+  }
+}

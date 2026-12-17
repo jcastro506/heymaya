@@ -65,8 +65,8 @@ targets:
         MayaConvexURL: $(MAYA_CONVEX_URL)
         MayaClerkPublishableKey: $(MAYA_CLERK_PUBLISHABLE_KEY)
         LSApplicationQueriesSchemes: [sms, tiktok]
-        NSCalendarsFullAccessUsageDescription: Maya puts your filming and posting times on your calendar, around the plans you already have, so you don't have to. She never shares your plans with anyone.
-        NSCalendarsUsageDescription: Maya puts the filming sessions you book on your calendar and plans them around your week.
+        NSCalendarsFullAccessUsageDescription: Choose one calendar to share busy times for 21 days and add or update booked sessions. Your other event titles stay on your iPhone.
+        NSCalendarsUsageDescription: Maya uses busy times from one calendar and adds or updates sessions you book.
         NSLocationWhenInUseUsageDescription: Maya looks for markets, races and festivals near you and turns the good ones into ideas. She only ever sees your city.
         CFBundleURLTypes:
           - CFBundleURLName: ai.heymaya.maya

@@ -13,6 +13,7 @@
  */
 
 import { v } from "convex/values";
+import { deviceBusyOf } from "./device";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -148,7 +149,7 @@ export const filmFor = internalQuery({
  */
 export const proposeMove = internalQuery({
   args: { blockId: v.id("calendarBlocks"), now: v.number() },
-  handler: async (ctx, a): Promise<{ today: { start: number; end: number } | null; tomorrow: { start: number; end: number }; tz: string } | null> => {
+  handler: async (ctx, a): Promise<{ today: { start: number; end: number } | null; tomorrow: { start: number; end: number } | null; tz: string } | null> => {
     const b = (await ctx.db.get(a.blockId)) as Doc<"calendarBlocks"> | null;
     if (!b) return null;
     const creator = (await ctx.db.get(b.creatorId)) as Doc<"creators"> | null;
@@ -158,15 +159,20 @@ export const proposeMove = internalQuery({
     const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", b.creatorId).gte("start", a.now - 86_400_000).lte("start", a.now + 2 * 86_400_000)).take(100)) as Doc<"calendarEvents">[];
     const blocks = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", b.creatorId).gte("start", a.now - 86_400_000)).take(100)) as Doc<"calendarBlocks">[];
     const busy = [
+      ...deviceBusyOf(creator, a.now),
       ...events.filter((e) => e.status === "active" && !e.allDay).map((e) => ({ start: e.start, end: e.end })),
       ...blocks.filter((x) => x.status !== "deleted" && x._id !== b._id).map((x) => ({ start: x.start, end: x.end })),
       // Nothing earlier than half an hour from now.
       { start: 0, end: a.now + 30 * 60_000 },
     ];
     const preferHour = Math.min(PLAN.dayEndHour, localHour(a.now, tz) + 1);
-    const today = freeSlotOn(a.now, minutes, busy, preferHour, tz);
-    const tomorrowStart = atLocalHour(a.now + 86_400_000, localHour(b.start, tz), tz);
-    return { today: today && today.start < atLocalHour(a.now, 23, tz) + 3_600_000 ? today : null, tomorrow: { start: tomorrowStart, end: tomorrowStart + minutes * 60_000 }, tz };
+    // Noon stays on the adjacent calendar day across spring and autumn clock changes.
+    const next = atLocalHour(a.now, 12, tz) + 86_400_000;
+    function gap(day: number, prefer: number) {
+      return freeSlotOn(day, minutes, busy, prefer, tz,
+        (start, end) => !inQuietHours(start, tz, creator!.quietHours) && !inQuietHours(end - 1, tz, creator!.quietHours));
+    }
+    return { today: gap(a.now, preferHour), tomorrow: gap(next, localHour(b.start, tz)), tz };
   },
 });
 

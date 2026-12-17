@@ -220,16 +220,17 @@ export function newWorld(now = FALL, seed = 1) {
     // computing a turn. During active handlers only tick the virtual clock
     // enough to unblock short sleeps. Jump to the next job once they finish.
     let active = false;
-    let ticks = 0;
     await t.finishAllScheduledFunctions(() => {
       if (!vi.getTimerCount()) return;
       if (active) {
-        vi.advanceTimersByTime(++ticks < 100 ? 10 : 100);
+        // A digest/Blob can wait on a real worker under CPU pressure.
+        // Even all 10,000 pumps must fit inside the 130s upload deadline.
+        // Jump to later scheduled jobs only once ongoing workers settle.
+        vi.advanceTimersByTime(5);
         return;
       }
       vi.advanceTimersToNextTimer();
       active = true;
-      ticks = 0;
       void t.finishInProgressScheduledFunctions().then(() => {
         active = false;
       });

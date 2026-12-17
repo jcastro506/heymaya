@@ -65,6 +65,9 @@ final class MayaAuthProvider: AuthProvider {
   struct NoActiveSession: Error {}
 
   private func sync(old: Session?, new: Session?) async {
+    if old?.id != nil || new?.user?.id != nil {
+      CalendarSync.accountChanged(to: new?.user?.id)
+    }
     guard let client else { return }
     if new?.status == .active, old?.status != .active || old?.id != new?.id {
       _ = await client.loginFromCache()

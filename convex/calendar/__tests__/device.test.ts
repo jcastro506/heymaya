@@ -10,14 +10,14 @@ import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { cleanBusy, DEVICE } from "../device";
+import { cleanBusy, DEVICE, deviceBusyOf } from "../device";
 import { changesLine } from "../sync";
 import { blockedNoGoogle, bookedNoGoogle, repairReply } from "../../agent/converse";
 import type { Id } from "../../_generated/dataModel";
 
 const H = 3_600_000;
-async function world(t: ReturnType<typeof convexTest>, suffix: string) {
-  const c = await t.run((ctx) => seedCreator(ctx, suffix, { timezone: "UTC" }));
+async function world(t: ReturnType<typeof convexTest>, suffix: string, connected = true) {
+  const c = await t.run((ctx) => seedCreator(ctx, suffix, { timezone: "UTC", ...(connected ? { deviceCalendar: { status: "granted", at: Date.now() } } : {}) }));
   const as = t.withIdentity({ subject: (await t.run((ctx) => ctx.db.get(c)))!.clerkUserId });
   const now = Date.now();
   const block = (over: Record<string, unknown>) => t.run((ctx) => ctx.db.insert("calendarBlocks", { creatorId: c, kind: "film", start: now + 24 * H, end: now + 25 * H, title: "film: night pan", status: "proposed", createdAt: now, ...over } as never));
@@ -32,7 +32,7 @@ describe("what goes on their phone's calendar", () => {
     await block({ status: "proposed" });
     const dropped = await block({ status: "deleted", consentAt: now, deviceEventId: "EV-OLD" });
     const p = (await as.query(api.calendar.device.plan, {}))!;
-    expect(p.status).toBeNull();
+    expect(p.status).toBe("granted");
     expect(p.write.map((w) => w.id)).toEqual([String(booked)]);
     expect(p.write[0].title).toMatch(/night pan/);
     expect(p.remove).toEqual([{ id: String(dropped), eventId: "EV-OLD" }]);
@@ -55,7 +55,7 @@ describe("what goes on their phone's calendar", () => {
 describe("busy times", () => {
   it("only after they said yes; kept sane; the planner plans around them; a no clears them", async () => {
     const t = convexTest(schema, modules);
-    const { c, as, now } = await world(t, "d4");
+    const { c, as, now } = await world(t, "d4", false);
     const meeting = { s: now + 26 * H, e: now + 27 * H };
     expect((await as.mutation(api.calendar.device.busy, { windows: [meeting] })).ok, "not asked yet").toBe(false);
     await as.mutation(api.calendar.device.setStatus, { status: "granted" });
@@ -97,31 +97,74 @@ describe("posting times are waking hours", () => {
   });
 });
 
-describe("their iPhone's events, titles included", () => {
-  it("go through the same pipeline as Google: private titles never stored, a gone event cancelled, nobody else's", async () => {
+describe("device consent and minimum disclosure", () => {
+  const grant = "4ca94f5e-3de4-4881-b327-643d93a72189";
+  const second = "4ca94f5e-3de4-4881-b327-643d93a72190";
+  it("ignores legacy event details and never puts them on a job or model queue", async () => {
     const t = convexTest(schema, modules);
-    const { c, as, now } = await world(t, "d5");
-    const other = await world(t, "d6");
-    const ev = (id: string, title: string, inH: number, over: Record<string, unknown> = {}) => ({ id, title, s: now + inH * H, e: now + (inH + 1) * H, allDay: false, recurring: false, ...over });
-    expect((await as.mutation(api.calendar.device.events, { events: [ev("a", "x", 1)] })).ok, "not asked yet").toBe(false);
+    const { c, as, now } = await world(t, "d5", false);
+    const events = [
+      { id: "abc", title: "Secret training plan", s: now + 25 * H, e: now + 26 * H, allDay: false, recurring: true },
+      { id: "def", title: "Birthday", s: now + 28 * H, e: now + 29 * H, allDay: true, recurring: false },
+    ];
+    expect((await as.mutation(api.calendar.device.events, { events })).ok).toBe(false);
     await as.mutation(api.calendar.device.setStatus, { status: "granted" });
-    expect((await as.mutation(api.calendar.device.events, { events: [ev("a", "dentist appointment", 24), ev("b", "therapy", 30), ev("c", "Half marathon", 72, { allDay: true }), ev("d", "team standup", 26, { recurring: true })] })).ok).toBe(true);
-    // The ingest is scheduled; run it the way the scheduler would.
-    const rows = (q: typeof c) => t.run(async (ctx) => (await ctx.db.query("calendarEvents").collect()).filter((r) => r.creatorId === q));
+    expect(await as.mutation(api.calendar.device.events, { events })).toEqual({ ok: true, kept: 1 });
+    const creator = (await t.run(ctx => ctx.db.get(c)))!;
+    expect(creator.deviceCalendar?.busy).toEqual([{ s: events[0].s, e: events[0].e }]);
+    expect(deviceBusyOf(creator, now + 4 * 24 * H)).toEqual([]);
+    expect(await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+    expect(await t.run(ctx => ctx.db.query("calendarEvents").collect())).toEqual([]);
+    expect(JSON.stringify(creator)).not.toContain("Secret training");
+  });
+
+  it("never returns a plan before consent, and blocks delayed writes or revocations from another device", async () => {
+    const t = convexTest(schema, modules);
+    const { c, as, block, now } = await world(t, "d7", false);
+    const id = await block({ consentAt: now, status: "confirmed", deviceEventId: "EV1" });
+    const account = (await t.run(ctx => ctx.db.get(c)))!.clerkUserId;
+    const windows = [{ s: now + H, e: now + 2 * H }];
+    expect(await as.query(api.calendar.device.plan, {})).toMatchObject({ status: null, write: [], remove: [] });
+    expect(await as.mutation(api.calendar.device.setStatus, { status: "granted", grant, account: "wrong-account" })).toEqual({ ok: false });
+    expect(await as.mutation(api.calendar.device.setStatus, { status: "granted", grant, account })).toEqual({ ok: true });
+    expect((await as.query(api.calendar.device.plan, { grant }))?.write).toHaveLength(1);
+    expect((await as.query(api.calendar.device.plan, {}))?.write).toHaveLength(0);
+    expect((await as.mutation(api.calendar.device.busy, { grant, windows })).kept).toBe(1);
+    expect(await as.mutation(api.calendar.device.setStatus, { status: "granted", grant: second, account })).toEqual({ ok: true });
+    expect(await as.mutation(api.calendar.device.setStatus, { status: "denied", grant, account })).toEqual({ ok: false });
+    expect(await as.mutation(api.calendar.device.setStatus, { status: "granted" })).toEqual({ ok: false });
+    expect((await as.query(api.calendar.device.plan, { grant: second }))?.write).toHaveLength(1);
+    for (const expired of [grant, second]) {
+      if (expired === second) expect((await as.mutation(api.calendar.device.setStatus, { status: "denied", grant: second, account })).ok).toBe(true);
+      expect((await as.query(api.calendar.device.plan, { grant: expired }))?.write).toHaveLength(0);
+      expect((await as.mutation(api.calendar.device.busy, { grant: expired, windows })).ok).toBe(false);
+      expect((await as.mutation(api.calendar.device.synced, { grant: expired, written: [{ id: String(id), eventId: "EV2" }], removed: [] })).ok).toBe(false);
+      expect((await as.mutation(api.calendar.device.changed, { grant: expired, moved: [], gone: [String(id)] })).ok).toBe(false);
+    }
+    expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ status: "confirmed", deviceEventId: "EV1" });
+    expect((await t.run(ctx => ctx.db.get(c)))?.deviceCalendar?.busy).toEqual([]);
+  });
+
+  it("purges legacy titles and derived suggestions for only this phone, even beyond one batch", async () => {
+    const t = convexTest(schema, modules);
+    const { c, as, now } = await world(t, "purge");
+    const other = await world(t, "other");
+    await t.run(async ctx => {
+      const event = { title: "Secret training", start: now, end: now + H, allDay: false, recurring: true, class: "filmable" as const,
+        classifiedBy: "code" as const, status: "active" as const, createdAt: now, updatedAt: now };
+      for (let i = 0; i < 129; i++) await ctx.db.insert("calendarEvents", { ...event, calendarId: "device", creatorId: c, externalId: "device:" + i });
+      await ctx.db.insert("calendarEvents", { ...event, calendarId: "device", creatorId: other.c, externalId: "device:1" });
+      await ctx.db.insert("calendarEvents", { ...event, calendarId: "primary", creatorId: c, externalId: "google-1" });
+      await ctx.db.insert("signals", { creatorId: c, calendarEventId: "device:1", sourcePostIds: ["cal:device:1"], kind: "calendar",
+        why: event.title, score: 0, corroboration: { accounts: 0, soundRising: false }, verdict: "pending", thresholdsVersion: "fixture", createdAt: now });
+    });
+    await as.mutation(api.calendar.device.setStatus, { status: "denied" });
+    await t.action(internal.calendar.device.ingest, { creatorId: c, rows: [{ calendarId: "device", externalId: "device:130", title: "Should never arrive", start: now, end: now + H, allDay: false, recurring: false, cancelled: false }] });
     await t.finishAllScheduledFunctions(() => undefined);
-    const mine = await rows(c);
-    expect(mine.map((r) => r.externalId).sort()).toEqual(["device:a", "device:b", "device:c", "device:d"]);
-    expect(mine.find((r) => r.externalId === "device:b")).toMatchObject({ class: "private", title: "" });
-    expect(mine.find((r) => r.externalId === "device:d")).toMatchObject({ class: "routine", title: "team standup" });
-    expect(mine.find((r) => r.externalId === "device:c")!.title).toBe("Half marathon");
-    expect(await rows(other.c)).toHaveLength(0);
-    // Busy times come from the same list (not the all-day race).
-    const inp = await t.query(internal.calendar.weekPlan.inputsFor, { creatorId: c, now });
-    expect(inp!.busy).toContainEqual({ start: now + 24 * H, end: now + 25 * H });
-    // The therapy session was deleted on the phone: it's cancelled here.
-    await as.mutation(api.calendar.device.events, { events: [ev("a", "dentist appointment", 24), ev("c", "Half marathon", 72, { allDay: true }), ev("d", "team standup", 26, { recurring: true })] });
-    await t.finishAllScheduledFunctions(() => undefined);
-    expect((await rows(c)).find((r) => r.externalId === "device:b")!.status).toBe("cancelled");
+    const left = await t.run(ctx => ctx.db.query("calendarEvents").collect());
+    expect(left.map(e => e.externalId).sort()).toEqual(["device:1", "google-1"]);
+    expect(left.find(e => e.externalId === "device:1")?.creatorId).toBe(other.c);
+    expect(await t.run(ctx => ctx.db.query("signals").collect())).toEqual([]);
   });
 });
 

@@ -17,6 +17,7 @@ struct TodayView: View {
   @State private var linkedIdea: LinkedID?
   @State private var addVideo = false
   @State private var firstShoot = false
+  @State private var chooseCalendar = false
   @State private var starter = OnboardingModel()
 
   var body: some View {
@@ -48,11 +49,12 @@ struct TodayView: View {
       linkedPost = LinkedID(id: id)
       router.pendingPost = nil
     }
-    // "want them on your calendar? tap here": they asked, so the iPhone's prompt comes straight up.
+    // A link can open the explanation. It cannot grant calendar access.
+    .sheet(isPresented: $chooseCalendar) { CalendarChooser() }
     .onChange(of: router.pendingCalendar, initial: true) { _, pending in
       guard pending else { return }
       router.pendingCalendar = false
-      Task { await CalendarSync.connect() }
+      chooseCalendar = true
     }
     .task { await today.run() }
     .task { await ideas.run() }
@@ -214,23 +216,22 @@ struct TodayView: View {
 
 /// Asked once, when there's something to put on the calendar (calendar/device).
 struct CalendarAsk: View {
-  @State private var busy = false
+  @State private var choosing = false
   var body: some View {
     Button {
-      Task { busy = true; await CalendarSync.connect(); busy = false }
+      choosing = true
     } label: {
       HStack(spacing: 10) {
         Image(systemName: "calendar.badge.plus")
-        Text("Add these to my calendar").font(MayaFont.callout.weight(.semibold))
+        Text("Choose a calendar for these sessions").font(MayaFont.callout.weight(.semibold))
         Spacer()
-        if busy { ProgressView() }
       }
       .padding(14)
       .background(RoundedRectangle(cornerRadius: 14).fill(Palette.wash))
       .foregroundStyle(Palette.purple)
     }
     .buttonStyle(PressableStyle())
-    .disabled(busy)
+    .sheet(isPresented: $choosing) { CalendarChooser() }
   }
 }
 

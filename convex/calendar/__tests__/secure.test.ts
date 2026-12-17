@@ -36,10 +36,47 @@ describe("nothing they agree to make is left without a time (2026-09-06)", () =>
     expect(offerText(p!.start, TZ, "the shoe rack list")).toMatch(/is free for "the shoe rack list"\. block it/);
   });
 
+  it("checks the selected phone calendar for proposals and direct booking requests", async () => {
+    const t = convexTest(schema, modules);
+    const { creatorId, ideaId } = await creatorWithIdea(t);
+    const s = atLocalHour(WED_3PM + 86_400_000, 8, TZ);
+    const e = s + 14 * 3_600_000;
+    vi.useFakeTimers({ now: WED_3PM, toFake: ["Date"] });
+    try {
+      await t.run(ctx => ctx.db.patch(creatorId, { deviceCalendar: { status: "granted", at: WED_3PM, busyAt: WED_3PM, busy: [{ s, e }] } }));
+      const p = await t.mutation(internal.calendar.secure.proposeSlot, { creatorId, ideaId, now: WED_3PM });
+      expect(p).not.toBeNull();
+      expect(p!.start < s || p!.start >= e).toBe(true);
+      const clash = await t.query(internal.calendar.blocks.lifeClash, { creatorId, start: s + 100, end: e });
+      expect(clash).toEqual({ title: "something private on their calendar", start: s, end: e });
+      expect(await t.query(internal.calendar.blocks.lifeClash, { creatorId, start: e, end: e + 100 })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("through a conversation turn, on the fake model", () => {
     beforeAll(() => { process.env.MODEL_FAKE = "1"; });
     afterAll(() => { delete process.env.MODEL_FAKE; });
     afterEach(() => vi.useRealTimers());
+
+    it("ignores taps for someone else's session, even after it has been confirmed", async () => {
+      const t = convexTest(schema, modules);
+      const { creatorId } = await creatorWithIdea(t);
+      const owner = await t.run(ctx => seedCreator(ctx, "else"));
+      const now = Date.now();
+      const block = await t.run(ctx => ctx.db.insert("calendarBlocks", { creatorId: owner, title: "A private shoot", kind: "film",
+        status: "confirmed", consentAt: now, start: now + 86_400_000, end: now + 90_000_000, createdAt: now }));
+      const original = await t.run(ctx => ctx.db.get(block));
+      for (const body of ["cal:" + block + ":skip", "shot:" + block + ":yes", "push:" + block + ":" + (now + 7200000),
+        "missed:" + block + ":drop", "block:" + block + ":yes", "cal:bad:skip"]) {
+        const messageId = await t.run(ctx => ctx.db.insert("messages", { creatorId, direction: "in", surface: "telegram", body, ts: Date.now(), kind: "button" }));
+        expect((await t.action(internal.agent.converse.run, { creatorId, messageId })).ok).toBe(true);
+        expect(await t.run(ctx => ctx.db.get(block))).toEqual(original);
+      }
+      const replies = await t.run(ctx => ctx.db.query("messages").filter(q => q.eq(q.field("direction"), "out")).collect());
+      expect(replies.some(m => m.body.includes("A private shoot"))).toBe(false);
+    });
 
     it("a save tap is answered with a slot and one tap to block it", async () => {
       const t = convexTest(schema, modules);

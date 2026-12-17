@@ -231,6 +231,20 @@ describe("reminders around a booked block", () => {
     expect(warm.sent, warm.reason).toBe(true);
   });
 
+  it("never offers tomorrow when their selected calendar has no open window", async () => {
+    const t = convexTest(schema, modules);
+    const now = FILM - 900_000;
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    const { creatorId, blockId } = await booked(t, { start: FILM });
+    const s = atLocalHour(FILM + 86_400_000, 0, TZ);
+    const noon = s + 12 * 3_600_000;
+    await t.run(ctx => ctx.db.patch(creatorId, { deviceCalendar: { status: "granted", at: now, busyAt: now,
+      busy: [{ s, e: noon }, { s: noon, e: noon + 12 * 3_600_000 }] } }));
+    const m = await t.query(internal.calendar.reminders.proposeMove, { blockId, now });
+    expect(m?.tomorrow).toBeNull();
+    expect(m?.today).toBeTruthy();
+  });
+
   it("'push it' proposes a real gap today and tomorrow at the same hour", async () => {
     const t = convexTest(schema, modules);
     vi.useFakeTimers({ now: FILM - 15 * 60_000, toFake: ["Date"] });
@@ -240,7 +254,7 @@ describe("reminders around a booked block", () => {
     expect(m.today).not.toBeNull();
     expect(m.today!.start >= atLocalHour(FILM, 19, TZ) || m.today!.end <= atLocalHour(FILM, 17, TZ)).toBe(true);
     expect(m.today!.start).toBeGreaterThan(FILM - 15 * 60_000 + 29 * 60_000);
-    expect(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hour12: false }).format(m.tomorrow.start)).toBe("16");
+    expect(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hour12: false }).format(m.tomorrow!.start)).toBe("16");
   });
 });
 

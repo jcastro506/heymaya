@@ -7,6 +7,7 @@
  */
 
 import { v } from "convex/values";
+import { deviceBusyOf } from "./device";
 import { eventDescription, eventSummary, ideaForEvent } from "./eventBody";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -31,6 +32,16 @@ export const propose = internalMutation({
 export const byId = internalQuery({
   args: { blockId: v.id("calendarBlocks") },
   handler: async (ctx, a): Promise<Doc<"calendarBlocks"> | null> => (await ctx.db.get(a.blockId)) as Doc<"calendarBlocks"> | null,
+});
+
+/** A tap can outlive both the original message and its session. */
+export const fromButton = internalQuery({
+  args: { creatorId: v.id("creators"), id: v.string() },
+  handler: async (ctx, a) => {
+    const id = ctx.db.normalizeId("calendarBlocks", a.id);
+    const b = id ? await ctx.db.get(id) : null;
+    return b?.creatorId === a.creatorId && b.status !== "deleted" ? b : null;
+  },
 });
 
 /** What the event should say: the block's idea and the creator's clock. */
@@ -238,7 +249,11 @@ export const lifeClash = internalQuery({
   handler: async (ctx, a): Promise<{ title: string; start: number; end: number } | null> => {
     const rows = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", a.start - 12 * 3_600_000).lte("start", a.end)).take(100)) as Doc<"calendarEvents">[];
     const hit = rows.find((e) => e.status === "active" && !e.allDay && e.start < a.end && e.end > a.start);
-    return hit ? { title: hit.class === "private" || !hit.title ? "something private on their calendar" : hit.title, start: hit.start, end: hit.end } : null;
+    const unnamed = "something private on their calendar";
+    if (hit) return { title: hit.class === "private" || hit.calendarId === "device" || !hit.title ? unnamed : hit.title, start: hit.start, end: hit.end };
+    const c = await ctx.db.get(a.creatorId);
+    const busy = c && deviceBusyOf(c).find(w => w.start < a.end && w.end > a.start);
+    return busy ? { title: unnamed, ...busy } : null;
   },
 });
 

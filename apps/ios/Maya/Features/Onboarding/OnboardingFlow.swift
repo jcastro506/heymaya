@@ -593,12 +593,12 @@ private struct WatchStep: View {
 
 /// The words, kept out of the view so the copy test can read them.
 enum CalendarWords {
-  static let title = "Maya plans your week for you."
-  static let subtitle = "She plans filming around the week you already have. Pick the calendar you use."
+  static let title = "Make room to film."
+  static let subtitle = "Maya can plan around your week and add sessions you book. You can also skip this."
   static let phone = "iPhone calendar"
-  static let phoneHelp = "iCloud, or any account on this phone"
+  static let phoneHelp = "Share busy times from one calendar. Your other event titles stay on your phone."
   static let google = "Google Calendar"
-  static let googleHelp = "If you use the Google Calendar app"
+  static let googleHelp = "Read times and short event titles to spot filming ideas. Add sessions you book."
   static let pick = "Put sessions on"
 }
 
@@ -608,28 +608,13 @@ private struct CalendarStep: View {
   @State private var problem: String?
   @State private var phone = CalendarSync.granted
   @State private var google = false
-  @State private var choices: [CalendarSync.Choice] = CalendarSync.writable()
-  @State private var chosen = CalendarSync.chosenId ?? ""
+  @State private var choosingCalendar = false
 
   var body: some View {
     StepFrame(step: .calendar, kicker: "Your calendar", title: CalendarWords.title, subtitle: CalendarWords.subtitle) {
       VStack(spacing: 12) {
         card(id: "phone", icon: "calendar", title: CalendarWords.phone, help: CalendarWords.phoneHelp, done: phone, doneLine: "On") {
-          busy = "phone"
-          phone = await CalendarSync.connect()
-          choices = CalendarSync.writable()
-          chosen = CalendarSync.chosenId ?? choices.first?.id ?? ""
-          if !phone { problem = "No problem. You can turn it on later in Settings." }
-          busy = nil
-        }
-        if phone, !google, choices.count > 1 {
-          Picker(CalendarWords.pick, selection: $chosen) {
-            ForEach(choices) { c in Text("\(c.title) (\(c.account))").tag(c.id) }
-          }
-          .pickerStyle(.menu)
-          .font(MayaFont.callout)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .onChange(of: chosen) { _, id in if !id.isEmpty { Task { await CalendarSync.choose(id) } } }
+          choosingCalendar = true
         }
         card(id: "google", icon: "g.circle", title: CalendarWords.google, help: CalendarWords.googleHelp, done: google, doneLine: "Connected. Sessions go here") {
           busy = "google"
@@ -644,6 +629,7 @@ private struct CalendarStep: View {
       Button("Not now") { model.calendarSeen = true }
         .font(MayaFont.callout).foregroundStyle(Palette.muted)
     }
+    .sheet(isPresented: $choosingCalendar) { CalendarChooser(preview: model.preview) { phone = true } }
     .task { google = model.preview ? false : (await GoogleCalendar.status()?.connected ?? false) }
   }
 

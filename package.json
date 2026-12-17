@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest",
-    "test:ci": "vitest --run",
+    "test:ci": "vitest --run --maxWorkers=4 --minWorkers=1",
     "guards": "node scripts/guards.mjs",
     "convex": "bash scripts/convex-deploy-guard.sh",
     "deploy:staging": "bash scripts/convex-deploy.sh staging",

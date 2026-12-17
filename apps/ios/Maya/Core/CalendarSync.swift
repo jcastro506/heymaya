@@ -1,13 +1,11 @@
+import ClerkKit
 import ConvexMobile
+import CryptoKit
 import EventKit
 import Foundation
 
-/// Their sessions on the iPhone's own calendar (2026-10-01; server side `convex/calendar/device.ts`).
-/// Asked once, when there's something to put on it. EventKit writes to whatever calendar the phone
-/// uses (iCloud, Google, Outlook) with no sign-in. The server says which booked sessions belong on it;
-/// this makes it so whenever the app runs, and reports their upcoming events back (titles included) so
-/// she plans around them and suggests content for the ones worth filming. The server keeps no title it
-/// sorts as private (health, money, relationships; when in doubt).
+/// Full EventKit access lets Maya move the sessions she wrote. Reading busy
+/// intervals uses only the calendar selected for this signed-in account.
 @MainActor
 enum CalendarSync {
   private static let store = EKEventStore()
@@ -22,23 +20,76 @@ enum CalendarSync {
     let remove: [Remove]
   }
 
-  static var granted: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
-
-  /// A calendar sessions can go on, named the way Calendar shows it ("Work", from "Gmail").
-  struct Choice: Identifiable, Hashable { let id: String; let title: String; let account: String }
-
-  private static let chosenKey = "calendar.writeId"
-
-  /// Which calendar they picked for sessions (2026-11-02: the default is often iCloud, while they live in a
-  /// Google calendar on the same phone). nil means the phone's default.
-  static var chosenId: String? {
-    get { UserDefaults.standard.string(forKey: chosenKey) }
-    set { UserDefaults.standard.set(newValue, forKey: chosenKey) }
+  struct Choice: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let account: String
   }
 
-  /// The calendars on this phone that can take a session, default first.
+  struct Consent: Codable, Equatable {
+    let owner: String
+    let calendar: String
+    let grant: String
+    var revoking = false
+
+    init(account: String, calendar: String) {
+      self.owner = Self.key(account)
+      self.calendar = calendar
+      grant = UUID().uuidString
+    }
+
+    static func key(_ account: String) -> String {
+      Data(SHA256.hash(data: Data(account.utf8))).base64EncodedString()
+    }
+
+    func matches(_ account: String?) -> Bool {
+      guard let account, !account.isEmpty else { return false }
+      return owner == Self.key(account)
+    }
+
+    func permits(_ account: String?, access: EKAuthorizationStatus) -> Bool {
+      matches(account) && !revoking && access == .fullAccess
+    }
+  }
+
+  private static var account: String? {
+    guard !Fixtures.enabled, let session = Clerk.shared.session, session.status == .active else { return nil }
+    return session.user?.id
+  }
+
+  private static let consentKey = "calendar.connection"
+  private static var consent: Consent? {
+    get {
+      guard let data = UserDefaults.standard.data(forKey: consentKey) else { return nil }
+      return try? JSONDecoder().decode(Consent.self, from: data)
+    }
+    set {
+      if let newValue {
+        UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: consentKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: consentKey)
+      }
+    }
+  }
+
+  static var authorization: EKAuthorizationStatus { EKEventStore.authorizationStatus(for: .event) }
+  static var granted: Bool { consent?.permits(account, access: authorization) == true }
+  static var chosenId: String? { granted ? consent?.calendar : nil }
+  static var pendingDisconnect: Bool { consent?.matches(account) == true && consent?.revoking == true }
+
+  static func forget() {
+    consent = nil
+    UserDefaults.standard.removeObject(forKey: "calendar.writeId")
+    UserDefaults.standard.removeObject(forKey: memoryKey)
+    store.reset()
+  }
+
+  static func accountChanged(to userID: String?) {
+    if consent?.matches(userID) != true { forget() }
+  }
+
   static func writable() -> [Choice] {
-    guard granted else { return [] }
+    guard authorization == .fullAccess, account != nil else { return [] }
     let def = store.defaultCalendarForNewEvents?.calendarIdentifier
     return store.calendars(for: .event)
       .filter(\.allowsContentModifications)
@@ -46,47 +97,88 @@ enum CalendarSync {
       .map { Choice(id: $0.calendarIdentifier, title: $0.title, account: $0.source.title) }
   }
 
-  /// Where sessions go: their pick while it still exists and takes events, else the phone's default.
-  static func target(in store: EKEventStore) -> EKCalendar? {
-    if let id = chosenId, let c = store.calendar(withIdentifier: id), c.allowsContentModifications { return c }
-    return store.defaultCalendarForNewEvents
+  static func target(in store: EKEventStore, id: String) -> EKCalendar? {
+    guard let c = store.calendar(withIdentifier: id), c.allowsContentModifications else { return nil }
+    return c
   }
 
-  /// A new pick moves the sessions already on the phone to it.
-  static func choose(_ id: String) async {
-    chosenId = id
-    await sync()
-  }
-
-  /// The permission prompt, then a first sync. Returns whether they said yes.
-  @discardableResult
-  static func connect() async -> Bool {
-    if Fixtures.enabled { return true }
-    let ok = (try? await store.requestFullAccessToEvents()) ?? false
-    struct R: Decodable { let ok: Bool }
-    _ = try? await convex.mutation("calendar/device:setStatus", with: ["status": ok ? "granted" : "denied"]) as R
-    if ok { await sync() }
-    return ok
-  }
-
-  /// Make the phone's calendar match the server, and report busy times. Quiet when not granted.
-  static func sync() async {
-    guard !Fixtures.enabled, granted else { return }
-    guard let plan = await firstValue() else { return }
-    let result = apply(plan, in: store, into: target(in: store), memory: memory)
-    memory = result.memory
-    let written: [[String: ConvexEncodable?]] = result.written.map { ["id": $0.id, "eventId": $0.eventId] }
-    let removed: [ConvexEncodable?] = result.removed
-    struct R: Decodable { let ok: Bool }
-    if !written.isEmpty || !removed.isEmpty {
-      _ = try? await convex.mutation("calendar/device:synced", with: ["written": written.map { $0 as ConvexEncodable? }, "removed": removed]) as R
+  /// The OS permission only unlocks a local picker. No event is read or written yet.
+  static func requestChoices() async -> [Choice] {
+    guard let who = account else { return [] }
+    if authorization != .fullAccess {
+      guard (try? await store.requestFullAccessToEvents()) == true, who == account else { return [] }
     }
-    // What they changed in Calendar themselves: the plan follows it (and she says so) instead of the app undoing it.
+    return writable()
+  }
+
+  private struct Reply: Decodable { let ok: Bool }
+
+  @discardableResult
+  static func connect(_ calendar: String) async -> Bool {
+    guard let who = account, authorization == .fullAccess, target(in: store, id: calendar) != nil else { return false }
+    let connection = Consent(account: who, calendar: calendar)
+    let session = Clerk.shared.session?.id
+    let reply: Reply? = try? await convex.mutation("calendar/device:setStatus", with: [
+      "status": "granted", "grant": connection.grant, "account": who
+    ])
+    guard reply?.ok == true, who == account, Clerk.shared.session?.id == session else { return false }
+    let previous = consent
+    if previous?.matches(who) != true { memory = [:] }
+    consent = connection
+    await sync()
+    return granted && consent == connection
+  }
+
+  /// Stop locally even if offline. Retry the server revoke on the next foreground.
+  @discardableResult
+  static func disconnect() async -> Bool {
+    guard var local = consent, let who = account, local.matches(who) else { return false }
+    local.revoking = true
+    consent = local
+    memory = [:]
+    let reply: Reply? = try? await convex.mutation("calendar/device:setStatus", with: [
+      "status": "denied", "grant": local.grant, "account": who
+    ])
+    guard reply != nil, consent == local, local.matches(account) else { return false }
+    // A newer grant may already have superseded this one. This device is off either way.
+    forget()
+    return true
+  }
+
+  private static var syncing: Set<String> = []
+
+  static func sync() async {
+    guard !Fixtures.enabled, let local = consent, local.matches(account) else { return }
+    guard syncing.insert(local.grant).inserted else { return }
+    defer { syncing.remove(local.grant) }
+    guard local.permits(account, access: authorization), let target = target(in: store, id: local.calendar) else {
+      await disconnect()
+      return
+    }
+    let session = Clerk.shared.session?.id
+    func current() -> Bool {
+      local == consent && session == Clerk.shared.session?.id && local.permits(account, access: authorization)
+    }
+    guard let plan = await firstValue(grant: local.grant), current() else { return }
+    guard plan.status == "granted" else { forget(); return }
+    let result = apply(plan, in: store, into: target, memory: memory)
+    let written: [ConvexEncodable?] = result.written.map { ["id": $0.id, "eventId": $0.eventId] as [String: ConvexEncodable?] }
+    if !written.isEmpty || !result.removed.isEmpty {
+      let reply: Reply? = try? await convex.mutation("calendar/device:synced", with: [
+        "grant": local.grant, "written": written, "removed": result.removed.map { $0 as ConvexEncodable? }
+      ])
+      guard current(), reply?.ok == true else { return }
+    }
     if !result.moved.isEmpty || !result.gone.isEmpty {
       let moved: [ConvexEncodable?] = result.moved.map { ["id": $0.id, "s": $0.start, "e": $0.end, "seen": $0.seen] as [String: ConvexEncodable?] }
-      _ = try? await convex.mutation("calendar/device:changed", with: ["moved": moved, "gone": result.gone.map { $0 as ConvexEncodable? }]) as R
+      let reply: Reply? = try? await convex.mutation("calendar/device:changed", with: [
+        "grant": local.grant, "moved": moved, "gone": result.gone.map { $0 as ConvexEncodable? }
+      ])
+      guard current(), reply?.ok == true else { return }
     }
-    _ = try? await convex.mutation("calendar/device:events", with: ["events": upcoming().map { $0 as ConvexEncodable? }]) as R
+    memory = result.memory
+    let windows: [ConvexEncodable?] = busy(in: store, calendar: target).map { ["s": $0.s, "e": $0.e] as [String: ConvexEncodable?] }
+    _ = try? await convex.mutation("calendar/device:busy", with: ["grant": local.grant, "windows": windows]) as Reply
   }
 
   /// What one session needs on this sync (2026-11-03). `last` is the time the app last wrote it: a different
@@ -123,39 +215,51 @@ enum CalendarSync {
   /// the ones they moved or deleted. Returns what changed, for the server. Separate so it can be tested
   /// against a real event store.
   static func apply(_ plan: Plan, in store: EKEventStore, into calendar: EKCalendar? = nil, memory: [String: [Double]] = [:]) -> Result {
-    let target = calendar ?? store.defaultCalendarForNewEvents
     var out = Result(memory: memory)
+    guard plan.status == "granted", let target = calendar ?? store.defaultCalendarForNewEvents,
+          target.allowsContentModifications else { return out }
     let ms = { (d: Date) in d.timeIntervalSince1970 * 1000 }
-    // An event whose id changed under us (a calendar sync can do that) is still hers by its marker.
+    // Each record must name its own exact marker. EventKit can recycle an id.
+    // A stale or hostile event id must never modify a personal appointment.
+    let sessionIDs = Set(plan.write.map(\.id) + plan.remove.map(\.id))
     var byMarker: [String: EKEvent] = [:]
-    if !plan.write.isEmpty {
+    if !sessionIDs.isEmpty {
       let now = Date.now
-      let window = store.predicateForEvents(withStart: now.addingTimeInterval(-86_400), end: now.addingTimeInterval(60 * 86_400), calendars: nil)
+      let window = store.predicateForEvents(withStart: now.addingTimeInterval(-86_400), end: now.addingTimeInterval(60 * 86_400), calendars: [target])
       for e in store.events(matching: window) {
-        if let u = e.url?.absoluteString, u.hasPrefix(marker) { byMarker[String(u.dropFirst(marker.count))] = e }
+        guard let u = e.url?.absoluteString, u.hasPrefix(marker) else { continue }
+        let id = String(u.dropFirst(marker.count))
+        if sessionIDs.contains(id) { byMarker[id] = e }
       }
+    }
+    func owned(_ id: String, _ eventId: String?) -> EKEvent? {
+      if let eventId, let event = store.event(withIdentifier: eventId), event.url?.absoluteString == marker + id {
+        return event
+      }
+      return byMarker[id]
     }
     func write(_ w: Plan.Write, over existing: EKEvent?) {
       let event = existing ?? EKEvent(eventStore: store)
-      if let target, event.calendar?.calendarIdentifier != target.calendarIdentifier { event.calendar = target }
-      guard event.calendar != nil else { return }
+      guard w.start.isFinite, w.end.isFinite, w.end > w.start else { return }
+      if event.calendar?.calendarIdentifier != target.calendarIdentifier { event.calendar = target }
       event.title = w.title
       event.notes = w.notes
       event.startDate = Date(timeIntervalSince1970: w.start / 1000)
       event.endDate = Date(timeIntervalSince1970: w.end / 1000)
       event.url = URL(string: marker + w.id)
       do {
-        try store.save(event, span: .thisEvent, commit: false)
+        try store.save(event, span: .thisEvent, commit: true)
         out.memory[w.id] = [w.start, w.end]
         // Moving to another calendar can give the event a new id; the server keeps whichever it has now.
         if let eid = event.eventIdentifier, existing == nil || w.eventId != eid { out.written.append((w.id, eid)) }
       } catch {
-        print("[CalendarSync] save \(w.id): \(error)")
+        // No acknowledgement until EventKit confirms a successful save.
+        return
       }
     }
     var vanished: [Plan.Write] = []
     for w in plan.write {
-      let existing = w.eventId.flatMap { store.event(withIdentifier: $0) } ?? byMarker[w.id]
+      let existing = owned(w.id, w.eventId)
       let current = existing.map { (start: ms($0.startDate), end: ms($0.endDate)) }
       let last = memory[w.id].flatMap { $0.count == 2 ? (start: $0[0], end: $0[1]) : nil }
       switch change(server: (w.start, w.end), current: current, last: last) {
@@ -179,31 +283,55 @@ enum CalendarSync {
       for w in vanished { write(w, over: nil) }
     }
     for r in plan.remove {
-      if let e = store.event(withIdentifier: r.eventId) ?? byMarker[r.id] { try? store.remove(e, span: .thisEvent, commit: false) }
+      if let event = owned(r.id, r.eventId) {
+        do { try store.remove(event, span: .thisEvent, commit: true) } catch { continue }
+      }
       out.removed.append(r.id)
       out.memory[r.id] = nil
     }
-    try? store.commit()
     return out
   }
 
-  /// The next three weeks of their real life. Maya's own sessions and events marked free are left out.
-  private static func upcoming() -> [[String: ConvexEncodable?]] {
-    let now = Date.now
-    let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(21 * 86_400), calendars: nil)
-    return store.events(matching: predicate)
-      .filter { !($0.url?.absoluteString.hasPrefix(marker) ?? false) && $0.availability != .free }
-      .prefix(300)
-      .map { ["id": $0.calendarItemIdentifier + "@" + String(Int($0.startDate.timeIntervalSince1970)), "title": String(($0.title ?? "").prefix(120)), "s": $0.startDate.timeIntervalSince1970 * 1000, "e": $0.endDate.timeIntervalSince1970 * 1000, "allDay": $0.isAllDay, "recurring": $0.hasRecurrenceRules] }
+  struct Busy: Encodable, Equatable {
+    let s: Double
+    let e: Double
   }
 
-  private static func firstValue() async -> Plan? {
-    let stream = convex.subscribe(to: "calendar/device:plan", yielding: Plan?.self).values
+  /// Convert to intervals here so titles, other people's ids, locations and
+  /// notes cannot reach the network. Merge overlaps and skip Maya's blocks.
+  static func busy(in store: EKEventStore, calendar: EKCalendar, now: Date = .now) -> [Busy] {
+    let until = now.addingTimeInterval(21 * 86_400)
+    let predicate = store.predicateForEvents(withStart: now, end: until, calendars: [calendar])
+    let busy = store.events(matching: predicate)
+      .filter {
+        !($0.url?.absoluteString.hasPrefix(marker) ?? false) && !$0.isAllDay &&
+        $0.availability != .free && $0.status != .canceled && $0.endDate > now && $0.startDate < until
+      }
+      .sorted { $0.startDate < $1.startDate }
+    var out: [Busy] = []
+    let maximum = 14.0 * 3_600_000
+    for event in busy {
+      var start = max(now, event.startDate).timeIntervalSince1970 * 1000
+      let end = min(until, event.endDate).timeIntervalSince1970 * 1000
+      if let last = out.last, last.e >= start {
+        if last.e >= end { continue }
+        start = last.s
+        out.removeLast()
+      }
+      while end > start && out.count < 150 {
+        out.append(Busy(s: start, e: min(start + maximum, end)))
+        start += maximum
+      }
+      if out.count == 150 { break }
+    }
+    return out
+  }
+
+  private static func firstValue(grant: String) async -> Plan? {
+    let stream = convex.subscribe(to: "calendar/device:plan", with: ["grant": grant], yielding: Plan?.self).values
     do {
       for try await next in stream { return next }
-    } catch {
-      print("[CalendarSync] plan: \(error)")
-    }
+    } catch { return nil }
     return nil
   }
 }

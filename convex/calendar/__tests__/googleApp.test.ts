@@ -20,7 +20,7 @@ beforeEach(() => { saved = process.env.GOOGLE_CLIENT_ID; process.env.GOOGLE_CLIE
 afterEach(() => { if (saved === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = saved; });
 
 async function world(t: ReturnType<typeof convexTest>, suffix: string) {
-  const c = await t.run((ctx) => seedCreator(ctx, suffix, { timezone: "UTC" }));
+  const c = await t.run((ctx) => seedCreator(ctx, suffix, { timezone: "UTC", deviceCalendar: { status: "granted", at: Date.now() } }));
   const as = t.withIdentity({ subject: (await t.run((ctx) => ctx.db.get(c)))!.clerkUserId });
   return { c, as, now: Date.now() };
 }

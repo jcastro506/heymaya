@@ -145,7 +145,7 @@ export default defineSchema({
     growthPlan: v.optional(v.any()),
     /** When they said they usually film (2026-10-01): weekdays 0–6 (Sunday 0), an hour on their clock, their words. Beats habits from blocks. */
     /** The iPhone's calendar (calendar/device): their answer to the permission, and busy times only (no titles), next three weeks. */
-    deviceCalendar: v.optional(v.object({ status: v.union(v.literal("granted"), v.literal("denied")), at: v.number(), busy: v.optional(v.array(v.object({ s: v.number(), e: v.number() }))), busyAt: v.optional(v.number()) })),
+    deviceCalendar: v.optional(v.object({ status: v.union(v.literal("granted"), v.literal("denied")), at: v.number(), grant: v.optional(v.string()), busy: v.optional(v.array(v.object({ s: v.number(), e: v.number() }))), busyAt: v.optional(v.number()) })),
     filmPrefs: v.optional(v.object({ days: v.array(v.number()), hour: v.union(v.number(), v.null()), said: v.string(), at: v.number() })),
     /** Sprint 4d: drift asked about once per rewrite, not every week. */
     laneDriftAskedAt: v.optional(v.number()), // §13.10 (5) cadence: the local hour they tend to reply in, learned nightly // "22:00" / "07:00" local
@@ -519,6 +519,7 @@ export default defineSchema({
     .index("by_creator", ["creatorId", "createdAt"])
     .index("by_creator_verdict", ["creatorId", "verdict"])
     .index("by_creator_post", ["creatorId","sourcePostIds"])
+    .index("by_creator_calendar", ["creatorId", "calendarEventId"])
     .index("by_creator_sound", ["creatorId","kind","createdAt"]),
 
   // --------------------------------------------------------------------- ideas

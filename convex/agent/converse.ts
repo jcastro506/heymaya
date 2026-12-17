@@ -225,7 +225,7 @@ export const run = internalAction({
     const gathered = await ctx.runQuery(internal.agent.context.gather, { creatorId: args.creatorId, messageId: args.messageId });
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives, recent, target } = gathered;
-    if (!target) return { ok: false, reason: "message not found" };
+    if (!target || target.creatorId !== creator._id || target.direction !== "in") return { ok: false, reason: "message not found" };
     const approval = await ctx.runMutation(internal.partnerships.drafts.approve, { creatorId: creator._id, sourceMessageId: target._id });
     if (approval.handled) {
       await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: approval.text ?? "nothing was sent.", dedupeKey: `partner-approval:${target._id}`, proactive: false, kind: "reply" });
@@ -351,6 +351,18 @@ export const run = internalAction({
 
     // One-tap options on an idea (§7 S3). Handled here without a model call where the answer is code.
     if (target.kind === "button") {
+      // A copied, malformed or obsolete calendar button is never authority to move a session.
+      const calendar = target.body.match(/^(?:cal|push|shot|missed|block):([^:]+):/);
+      if (calendar) {
+        const owned = await ctx.runQuery(internal.calendar.blocks.fromButton, { creatorId: creator._id, id: calendar[1] });
+        if (!owned) {
+          await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram",
+            body: "I can’t find that session in your plan. Which one did you mean?",
+            dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
+          await deliverNow(ctx as never);
+          return { ok: true };
+        }
+      }
       // Day one's favorites offer: watch the ones she found, or not.
       const fp = target.body.match(/^favpicks:(yes|no)$/);
       if (fp) {
@@ -444,13 +456,12 @@ export const run = internalAction({
         } else {
           const m = await ctx.runQuery(internal.calendar.reminders.proposeMove, { blockId, now: Date.now() });
           const t = (e: number) => new Intl.DateTimeFormat("en-US", { timeZone: m?.tz ?? creator.timezone, hour: "numeric", minute: "2-digit" }).format(e).toLowerCase().replace(":00", "");
-          if (m?.today) {
-            body = `${t(m.today.start)} is open tonight, or tomorrow at ${t(m.tomorrow.start)}. which?`;
-            buttons = [{ id: `push:${blockId}:${m.today.start}`, label: t(m.today.start) }, { id: `push:${blockId}:${m.tomorrow.start}`, label: "tomorrow" }, { id: `push:${blockId}:pick`, label: "i'll pick" }];
-          } else {
-            body = `nothing open later today. tomorrow at ${t(m?.tomorrow.start ?? Date.now())}?`;
-            buttons = [{ id: `push:${blockId}:${m?.tomorrow.start ?? 0}`, label: "tomorrow" }, { id: `push:${blockId}:pick`, label: "i'll pick" }];
-          }
+          const options = [
+            ...(m?.today ? [{ id: `push:${blockId}:${m.today.start}`, label: `today at ${t(m.today.start)}` }] : []),
+            ...(m?.tomorrow ? [{ id: `push:${blockId}:${m.tomorrow.start}`, label: `tomorrow at ${t(m.tomorrow.start)}` }] : []),
+          ];
+          body = options.length ? `how about ${options.map(o => o.label).join(" or ")}?` : "i don’t see a free slot today or tomorrow. what day works for you?";
+          buttons = options.length ? [...options, { id: `push:${blockId}:pick`, label: "i'll pick" }] : undefined;
         }
         await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply", buttons, awaitingAnswer: Boolean(buttons) });
         await deliverNow(ctx as never);
@@ -466,11 +477,19 @@ export const run = internalAction({
         } else {
           const blk = await ctx.runQuery(internal.calendar.blocks.byId, { blockId });
           const start = Number(pu[2]);
-          const len = blk ? blk.end - blk.start : 45 * 60_000;
-          const r = await ctx.runAction(internal.calendar.blocks.move, { blockId, start, end: start + len });
-          if (r.ok) await ctx.runAction(internal.calendar.reminders.scheduleFor, { blockId });
-          const t = new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(start).toLowerCase().replace(":00", "");
-          body = r.ok ? `moved. filming ${t}.` : `couldn't move it (${r.reason ?? "unknown"}). it's still at the old time.`;
+          const end = blk ? start + blk.end - blk.start : start;
+          const expired = !blk || !Number.isSafeInteger(start) || !blk.consentAt || start <= Date.now() ||
+            start > Date.now() + 3 * 86_400_000 || blk.status === "deleted";
+          const range = { creatorId: creator._id, start, end };
+          if (expired || await ctx.runQuery(internal.calendar.blocks.lifeClash, range) ||
+            await ctx.runQuery(internal.calendar.blocks.clash, { ...range, excludeId: blockId })) {
+            body = "that time is no longer open. what time would you prefer?";
+          } else {
+            const r = await ctx.runAction(internal.calendar.blocks.move, { blockId, start, end, expectedRev: blk.rev ?? 0 });
+            if (r.ok) await ctx.runAction(internal.calendar.reminders.scheduleFor, { blockId });
+            const t = new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(start).toLowerCase().replace(":00", "");
+            body = r.ok ? `moved. filming ${t}.` : "i couldn’t move that session. check the current time in your plan.";
+          }
         }
         await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply", awaitingAnswer: pu[2] === "pick" });
         await deliverNow(ctx as never);
@@ -486,8 +505,9 @@ export const run = internalAction({
         } else {
           await ctx.runMutation(internal.agent.cadence.markMissed, { creatorId: creator._id, blockId });
           const m = await ctx.runQuery(internal.calendar.reminders.proposeMove, { blockId, now: Date.now() });
-          const buttons = m ? [{ id: `push:${blockId}:${m.tomorrow.start}`, label: "tomorrow" }, { id: `push:${blockId}:pick`, label: "i'll pick" }, { id: `cal:${blockId}:skip`, label: "let it go" }] : undefined;
-          await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: "no stress. want it back tomorrow, same time?", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply", buttons, awaitingAnswer: Boolean(buttons) });
+          const buttons = m ? [...(m.tomorrow ? [{ id: `push:${blockId}:${m.tomorrow.start}`, label: "tomorrow" }] : []), { id: `push:${blockId}:pick`, label: "i'll pick" }, { id: `cal:${blockId}:skip`, label: "let it go" }] : undefined;
+          const time = m?.tomorrow ? new Intl.DateTimeFormat("en-US", { timeZone: m.tz, hour: "numeric", minute: "2-digit" }).format(m.tomorrow.start).toLowerCase().replace(":00", "") : null;
+          await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: time ? `want it back tomorrow at ${time}?` : "want to pick another time or leave this one?", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply", buttons, awaitingAnswer: Boolean(buttons) });
         }
         await deliverNow(ctx as never);
         return { ok: true };
@@ -502,7 +522,7 @@ export const run = internalAction({
           await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: "all good, letting it go. it's still in your ideas if it ever comes back around.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
         } else {
           const m = await ctx.runQuery(internal.calendar.reminders.proposeMove, { blockId, now: Date.now() });
-          const buttons = m ? [...(m.today ? [{ id: `push:${blockId}:${m.today.start}`, label: "today" }] : []), { id: `push:${blockId}:${m.tomorrow.start}`, label: "tomorrow" }, { id: `push:${blockId}:pick`, label: "i'll pick" }] : undefined;
+          const buttons = m ? [...(m.today ? [{ id: `push:${blockId}:${m.today.start}`, label: "today" }] : []), ...(m.tomorrow ? [{ id: `push:${blockId}:${m.tomorrow.start}`, label: "tomorrow" }] : []), { id: `push:${blockId}:pick`, label: "i'll pick" }] : undefined;
           await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: buttons ? "sure, when works?" : "couldn't find a gap this week. tell me a day and i'll put it in.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply", buttons, awaitingAnswer: true });
         }
         await deliverNow(ctx as never);
