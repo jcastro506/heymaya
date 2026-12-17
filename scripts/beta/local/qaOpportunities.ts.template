@@ -1,8 +1,8 @@
 /** This file is copied only into scripts/beta/local-backend.mjs projects. */
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation } from "./lib/functions";
-import { internalAction, internalQuery } from "./_generated/server";
+import { mutation } from "./lib/functions";
+import { action, query } from "./_generated/server";
 import { creatorForIdentity } from "./core/identity";
 import { PROGRAMS, SOURCE_KIND } from "./partnerships/programs";
 import { v } from "convex/values";
@@ -24,7 +24,7 @@ function assertFixture(c:Doc<"creators"> | null): asserts c is Doc<"creators"> {
     throw Error("Expected a synthetic unpaired account");
 }
 
-export const seed = internalMutation({
+export const seed = mutation({
   args: {},
   handler: async (ctx) => {
     local();
@@ -52,7 +52,7 @@ export const seed = internalMutation({
   },
 });
 
-export const audit = internalQuery({
+export const audit = query({
   args: {},
   handler: async (ctx) => {
     local();
@@ -75,14 +75,14 @@ export const audit = internalQuery({
   },
 });
 
-export const say = internalAction({
+export const say = action({
   args: { body:v.string() },
   handler: async (ctx,a) => {
     local();
     if (!["Find me outdoor brands","Weekly opportunities on","Weekly opportunities off",
       "Brand offer: 2 videos for $300, paid ads in perpetuity. Can you review this?"].includes(a.body))
       throw Error("Only scripted messages are allowed");
-    const {owner:creatorId} = await ctx.runQuery(internal.qaOpportunities.audit,{});
+    const {owner:creatorId} = await ctx.runQuery(api.qaOpportunities.audit,{});
     const {messageId} = await ctx.runMutation(internal.core.messages.recordInbound,{creatorId,surface:"web",body:a.body});
     const result = await ctx.runAction(internal.agent.converse.run,{creatorId,messageId});
     return result.ok && result.reason === "pilot deals";

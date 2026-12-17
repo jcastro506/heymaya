@@ -3,6 +3,8 @@
  * No cloud credentials, local secrets or recurring jobs enter the copy.
  * Run "node scripts/beta/local-backend.mjs start". Keep it running. Use
  * "node scripts/beta/local-backend.mjs refresh DIR" to copy new source.
+ * "native" uses a different, single-use directory for Clerk dev sign-in.
+ * See local/NATIVE.md. The ordinary cli and refresh commands cannot target it.
  */
 import {
   cpSync,
@@ -19,9 +21,15 @@ import { join, basename, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { copyAppSources } from "./local/copyAppSources.mjs";
 
 const root = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
 const [mode = "start", directory, ...args] = process.argv.slice(2);
+if (mode === "native") {
+  if (directory !== undefined) throw Error("The native rehearsal always creates a fresh directory");
+  const { startNative } = await import("./local/native.mjs");
+  process.exit(await startNative(root, process.env.MAYA_QA_CLERK_ISSUER));
+}
 const marker = ".maya-test-only";
 const fresh = mode === "start" && !directory;
 const temp = realpathSync(tmpdir());
@@ -56,6 +64,7 @@ if (!fresh && existsSync(join(dir, ".env.local"))) {
     throw Error("Expected a local anonymous deployment");
 }
 if (mode === "start" || mode === "refresh") {
+  copyAppSources(root, dir);
   cpSync(join(root, "convex"), backend, {
     recursive: true,
     filter: (path) => {
@@ -71,7 +80,7 @@ if (mode === "start" || mode === "refresh") {
   writeFileSync(join(backend, "crons.ts"), 'import {cronJobs} from "convex/server"; export default cronJobs();\n');
   writeFileSync(join(backend, "auth.config.ts"), "export default {providers:[]};\n");
   for (const name of readdirSync(join(root, "scripts/beta/local"))) {
-    if (!name.endsWith(".ts.template")) continue;
+    if (!name.endsWith(".ts.template") || name.startsWith("qaNative")) continue;
     cpSync(join(root, "scripts/beta/local", name), join(backend, name.slice(0, -9)));
   }
   if (mode === "refresh") process.exit(0);

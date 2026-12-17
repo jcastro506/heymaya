@@ -1,0 +1,140 @@
+// Internal controls only. No --identity, direct creator inserts, app token copies
+// or database patches. All state transitions happen through Maya's real handlers.
+import { anyApi } from "convex/server";
+import { v } from "convex/values";
+import { internalAction, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { configuredLines, herLine, isPairingCode, pairingText, OPT_OUT_REPLY } from "./core/imessage";
+import { firstTip } from "./onboarding/starter";
+import { signWebhook } from "./integrations/linq/client";
+import { LINE, RUN, SENDER, SITE } from "./qaNativeConfig";
+import { assertLocal, assertRun, nativeFetch } from "./qaNativeTransport";
+
+const args = { run: v.string() };
+const self = anyApi.qaNative; // This module lives only in the disposable copy.
+const PAIR_ID = "native-pair-" + RUN;
+function fail(): never { throw Error("Expected one isolated native test journey"); }
+
+// Prove this exact bundle owns the port before setting local environment variables.
+export const probe = internalQuery({
+  args,
+  handler: async (ctx, a) => {
+    assertRun(a.run);
+    if (await ctx.auth.getUserIdentity() || await ctx.db.query("creators").first() ||
+        await ctx.db.query("betaInvites").first() || await ctx.db.query("messages").first()) fail();
+    return true;
+  },
+});
+
+export const prepare = internalAction({
+  args,
+  handler: async (ctx, a): Promise<string> => {
+    assertLocal();
+    await ctx.runQuery(self.probe, a);
+    await ctx.runMutation(internal.onboarding.beta.configure, { mode: "open" });
+    const issued = await ctx.runAction(internal.onboarding.beta.issue, { days: 1 });
+    if (issued?.slot !== 1) fail();
+    return issued.code; // Parent process writes this directly to a private file.
+  },
+});
+
+export const inspect = internalQuery({
+  args,
+  handler: async (ctx, a) => {
+    assertRun(a.run);
+    assertLocal();
+    if (await ctx.auth.getUserIdentity()) fail();
+    const seats = await ctx.db.query("betaInvites").take(2);
+    if (seats.length !== 1 || seats[0].slot !== 1) fail();
+    const people = await ctx.db.query("creators").take(2);
+    const c = people[0];
+    if (people.length > 1 || (c && (!/^user_[a-zA-Z0-9]+$/.test(c.clerkUserId) ||
+        (c.nameConfirmedAt && c.firstName !== "River") || c.telegramChatId || c.handles.tiktok || c.handles.instagram ||
+        c.channel.kind !== "imessage" || (c.phone && c.phone !== SENDER) || (c.channel.line && c.channel.line !== LINE) ||
+        c.plan.stripeCustomerId || c.plan.stripeSubscriptionId || c.plan.status === "deleting"))) fail();
+    if (await ctx.db.query("connections").first()) fail();
+    const admitted = Boolean(c?.beta?.adultConfirmedAt && c.beta.slot === 1 && c.plan.status === "comped" && seats[0].redeemedAt);
+    const idea = c?.starterIdea ? await ctx.db.get(c.starterIdea) : null;
+    const started = Boolean(c && idea && idea.creatorId === c._id && idea.version.from === "starter");
+    const fixtureLine = herLine(c?.channel.line, configuredLines()).line === LINE;
+    const code = c?.pairingToken && isPairingCode(c.pairingToken) && (c.pairingExpiresAt ?? 0) > Date.now()
+      ? c.pairingToken : null;
+    const messages = await ctx.db.query("messages").take(10);
+    const log = await ctx.runQuery(internal.eval.fakeLinq.log, {});
+    const chat = "fchat" + SENDER.slice(1);
+    if (messages.some(m => m.creatorId !== c?._id || m.surface !== "imessage") ||
+        log.sends.some(s => s.to !== SENDER || s.media !== 0) || log.sends.length > 3 ||
+        [...log.cards, ...log.typing].some(s => s.chatId !== chat) || log.optedOut.some(p => p !== SENDER)) fail();
+    const receipts = messages.filter(m => m.kind === "pairing");
+    const paired = Boolean(admitted && started && c?.channel.paired && c.phone === SENDER && c.phoneVerifiedAt &&
+      c.messageConsentAt && fixtureLine && !c.pairingToken && !c.pairingExpiresAt &&
+      receipts.length === 1 && receipts[0].channelMessageId === PAIR_ID);
+    const greetings = messages.filter(m => m.kind === "hello" && m.direction === "out");
+    if (greetings.length > 1 || receipts.length > 1) fail();
+    const hello = greetings[0];
+    const delivered = Boolean(paired && hello?.deliveredAt && !hello.deliveryError && idea &&
+      log.sends[0]?.key === hello._id + ":0" && log.sends[1]?.key === hello._id + ":1" && log.sends[1].text === firstTip(idea));
+    const stopped = Boolean(delivered && c?.channel.optedOutAt && log.optedOut.includes(SENDER) &&
+      messages.filter(m => m.kind === "optout").length === 1 && log.sends[2]?.text === OPT_OUT_REPLY);
+    const report = { account: Boolean(c), named: Boolean(c?.nameConfirmedAt), admitted, started,
+      linkReady: Boolean(code && fixtureLine), paired, delivered, stopped };
+    return { report, code, owner: c?._id ?? null, clean: !messages.length && !log.sends.length && !c?.phone &&
+      !c?.channel.paired && !c?.channel.optedOutAt && !c?.messagingPausedAt };
+  },
+});
+
+export const status = internalAction({
+  args,
+  handler: async (ctx, a) => (await ctx.runQuery(self.inspect, a)).report,
+});
+
+export const pair = internalAction({
+  args,
+  handler: async (ctx, a) => {
+    const { report, code, clean } = await ctx.runQuery(self.inspect, a);
+    if (!report.named || !report.admitted || !report.started || !report.linkReady || !code || !clean) fail();
+    const time = new Date().toISOString();
+    const body = JSON.stringify({
+      api_version: "v3", webhook_version: "2026-02-03", event_type: "message.received",
+      event_id: PAIR_ID, created_at: time, trace_id: "native", partner_id: "fake",
+      data: {
+        id: PAIR_ID, direction: "inbound", service: "iMessage", sent_at: time,
+        chat: { id: "fchat" + SENDER.slice(1), is_group: false, health_status: "HEALTHY" },
+        sender_handle: { handle: SENDER, is_me: false },
+        parts: [{ type: "text", value: pairingText(code) }],
+      },
+    });
+    const ts = Math.floor(Date.now() / 1000);
+    const send = (signature: string) => nativeFetch(SITE + "/linq/webhook", {
+      method: "POST", body, headers: {
+        "content-type": "application/json", "webhook-id": PAIR_ID,
+        "webhook-timestamp": String(ts), "webhook-signature": signature,
+      },
+    });
+    const signature = await signWebhook(process.env.LINQ_WEBHOOK_SECRET!, PAIR_ID, ts, body);
+    // First prove an invalid signature changes nothing. Then replay the same signed
+    // body and verify one receipt. The CLI independently waits for the actual hello.
+    if ((await send("v1,invalid")).status !== 401 || !(await ctx.runQuery(self.inspect, a)).clean) fail();
+    for (let i = 0; i < 2; i++) {
+      if ((await send(signature)).status !== 200 || !(await ctx.runQuery(self.inspect, a)).report.paired) fail();
+    }
+    return { rejectedUnsigned: true, replaySafe: true };
+  },
+});
+
+export const stop = internalAction({
+  args,
+  handler: async (ctx, a) => {
+    const { report, owner } = await ctx.runQuery(self.inspect, a);
+    if (!owner || !report.delivered || report.stopped) fail();
+    const r = await ctx.runAction(internal.eval.fakeLinq.inbound, { from: SENDER, text: "STOP" });
+    if (r.status !== 200) fail();
+    // Confirm a proactive write is refused even before checking the vendor log.
+    const held = await ctx.runMutation(internal.core.messages.send, {
+      creatorId: owner, surface: "imessage", body: "Fixture only", kind: "hello",
+      proactive: true, awaitingAnswer: false, dedupeKey: "native-blocked",
+    });
+    if (held.sent || !held.held?.includes("they opted out")) fail();
+    return { refusedAfterStop: true };
+  },
+});
