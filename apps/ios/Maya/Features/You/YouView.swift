@@ -1,131 +1,213 @@
 import NukeUI
 import SwiftUI
 
-/// You, as she sees you: her read, what works, who she watches for you, your rules.
-/// The account side is behind the gear (SettingsView).
+/// The first two controls use the creator's own choices. Full instructions and
+/// inferred notes stay in the memory editor, where they can be corrected or removed.
 struct YouView: View {
   @State private var settings = Live<CreatorSettings?>("ui:settings")
   @State private var lane = Live<Lane?>("ui:lane")
+  @State private var retry = 0
+  @State private var retryLane = 0
 
   var body: some View {
     Screen(title: "You", trailing: {
       if case .value(let s?) = settings.state {
-        NavigationLink { SettingsView(settings: s) } label: { Image(systemName: "gearshape") }
-          .accessibilityLabel("Settings")
+        NavigationLink { SettingsView(settings: s) } label: { Label("Settings", systemImage: "gearshape") }
+          .accessibilityIdentifier("you.settings")
       }
     }) {
       switch settings.state {
-      case .loading:
-        SkeletonRows(count: 4)
+      case .loading: SkeletonRows(count: 3)
       case .failed(let message):
         ErrorNote(message: message)
-      case .value(nil):
-        NoAccountNote()
+        Button("Try again") { retry += 1 }
+      case .value(nil): NoAccountNote()
       case .value(let s?):
-        ProfileHeader(settings: s)
-        NavigationLink {
-          ContactSettingsView(initial: s)
-        } label: {
-          HStack {
-            Label("Messages", systemImage: "bubble.left.and.text.bubble.right")
-            Spacer()
-            Text(s.contactLabel).foregroundStyle(Palette.muted)
-            Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
-          }.font(MayaFont.callout.weight(.semibold)).padding(16)
-            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
-        }
-        NavigationLink {
-          CreativeSettingsView()
-        } label: {
-          HStack {
-            Label("Filming & memory", systemImage: "camera.aperture")
-            Spacer()
-            Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
-          }.font(MayaFont.callout.weight(.semibold)).padding(16)
-            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
-        }
-        herRead(s)
-        watching
+        if let handle = s.linkedHandle { ProfileHeader(settings: s, handle: handle) }
+        controls(s)
+        watchlist(canText: s.paired && s.optedOut != true)
       }
     }
-    .task { await settings.run() }
-    .task { await lane.run() }
+    .task(id: retry) { await settings.run() }
+    .task(id: retryLane) { await lane.run() }
+  }
+
+  private func controls(_ s: CreatorSettings) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      NavigationLink { ContactSettingsView(initial: s) } label: {
+        PreferenceRow(icon: "message", title: "Messages", choice: s.messageChoice,
+                      detail: s.messageDetail)
+      }
+      .accessibilityIdentifier("you.messages")
+      Divider().padding(.leading, 18)
+      NavigationLink { CreativeSettingsView() } label: {
+        PreferenceRow(icon: "camera.aperture", title: "Filming & memory", choice: s.filming?.summary,
+                      detail: "Set your filming style and review what Maya remembers.")
+      }
+      .accessibilityIdentifier("you.filming")
+      if s.linkedHandle == nil {
+        Divider().padding(.leading, 18)
+        NavigationLink { SettingsView(settings: s) } label: {
+          PreferenceRow(icon: "link", title: "TikTok", choice: nil,
+                        detail: "Connect in Settings if you’d like Maya to review your posts.")
+        }
+        .accessibilityIdentifier("you.tiktok")
+      }
+    }
+    .buttonStyle(.plain)
+    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Palette.line))
   }
 
   @ViewBuilder
-  private func herRead(_ s: CreatorSettings) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      SectionHeader(text: "What Maya noticed")
-      if let k = s.knows {
-        if let summary = k.summary {
-          HStack(alignment: .top, spacing: 12) {
-            FlowerMark(size: 28)
-            Text(summary).font(.system(.title3, design: .rounded)).foregroundStyle(Palette.ink)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          .padding(18)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Palette.wash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        if !k.works.isEmpty { ReadList(title: "Worth trying again", items: k.works, icon: "arrow.up.right.circle.fill", tint: Palette.ok) }
-        if !k.doesNot.isEmpty { ReadList(title: "Less consistent so far", items: k.doesNot, icon: "arrow.down.right.circle.fill", tint: Palette.muted) }
-        Label("You can correct these observations in Filming & memory.", systemImage: "bubble.left")
-          .font(MayaFont.caption).foregroundStyle(Palette.muted)
-      } else {
-        EmptyNote(text: s.handles.tiktok == nil
-          ? "You can make a video now. Connect TikTok in Settings whenever you’d like Maya to review your posts."
-          : "Maya’s observations will appear here once she has enough posts to review.")
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var watching: some View {
-    if case .value(let l?) = lane.state {
-      VStack(alignment: .leading, spacing: 12) {
-        SectionHeader(text: "Who she watches for you")
-        if l.accounts.isEmpty {
-          EmptyNote(text: "No one yet. Text her an account you admire and she'll start watching it.")
-        } else {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-              ForEach(l.accounts) { a in
-                VStack(spacing: 8) {
-                  Avatar(text: a.handle, size: 56, image: a.avatar)
-                  Text("@\(a.handle)").font(.caption.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
-                  Text(a.lastSampledAt.map { Format.ago($0) } ?? "soon").font(.caption2).foregroundStyle(Palette.muted)
-                  PlatformBadge(platform: a.platform)
-                }
-                .frame(width: 104)
-                .padding(.vertical, 14)
-                .background(Palette.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line))
-              }
+  private func watchlist(canText: Bool) -> some View {
+    switch lane.state {
+    case .loading: SkeletonRows(count: 1)
+    case .failed(let message):
+      ErrorNote(message: message)
+      Button("Try watchlist again") { retryLane += 1 }
+    case .value(nil): EmptyView()
+    case .value(let lane?):
+      let accounts = lane.accounts.filter { $0.status != "removed" }
+      if canText || !accounts.isEmpty {
+        VStack(alignment: .leading, spacing: 14) {
+          SectionHeader(text: "Watchlist")
+          if !accounts.isEmpty {
+            LazyVStack(spacing: 14) {
+              ForEach(accounts) { account in WatchlistRow(account: account) }
             }
           }
-          .scrollClipDisabled()
+          if canText {
+            Text(accounts.isEmpty
+                 ? "Like someone’s videos? Text Maya their TikTok handle and ask her to watch for ideas."
+                 : "Text Maya to add or stop watching an account.")
+              .font(MayaFont.callout).foregroundStyle(Palette.muted)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
       }
     }
   }
-
 }
 
-struct ProfileHeader: View {
-  let settings: CreatorSettings
-  var body: some View {
-    let name = settings.handles.tiktok ?? "you"
-    HStack(spacing: 16) {
-      Avatar(text: name, size: 72, image: settings.avatars?.tiktok)
-      VStack(alignment: .leading, spacing: 6) {
-        Text("@\(name)").font(MayaFont.title).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
-        HStack(spacing: 6) {
-          if settings.handles.tiktok != nil { PlatformBadge(platform: "tiktok") }
-          Chip(text: settings.planName, color: Palette.purple)
-        }
-      }
-      Spacer()
+extension CreatorSettings {
+  var linkedHandle: String? {
+    guard let text = handles.tiktok?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+    return text.hasPrefix("@") ? text : "@" + text
+  }
+
+  var messageChoice: String {
+    if optedOut == true { return "Texts paused" }
+    if !paired { return "Not connected" }
+    return contactLabel
+  }
+
+  var messageDetail: String {
+    if optedOut == true { return "Text RESUME to Maya from your paired phone to restart." }
+    if !paired { return "Choose a pace and quiet hours for later." }
+    if paused == true { return "Check-ins and reminders are paused." }
+    let style = Date.FormatStyle(time: .shortened, timeZone: QuietClock.zone)
+    func clock(_ value: String) -> String {
+      let date = QuietClock.date(value)
+      return QuietClock.display(date) == value ? date.formatted(style) : value
     }
+    let start = clock(quietHours.start)
+    let end = clock(quietHours.end)
+    let zone = timezone.replacingOccurrences(of: "_", with: " ")
+    return "Quiet hours \(start) – \(end)" + (timezone == TimeZone.current.identifier || zone.isEmpty ? "" : " · \(zone)")
+  }
+}
+
+extension FilmingDefaults {
+  var summary: String? {
+    let style = ["hands": "Hands only", "voice": "Voiceover", "face": "On camera"][camera ?? ""]
+    let duration: String? = minutes.flatMap { [10, 30, 60].contains($0) ? "Up to \(Int($0)) min" : nil }
+    let parts = [style, duration].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+}
+
+private struct PreferenceRow: View {
+  let icon: String
+  let title: String
+  let choice: String?
+  let detail: String
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      if !typeSize.isAccessibilitySize {
+        Image(systemName: icon)
+          .font(.title3.weight(.medium)).foregroundStyle(Palette.purple)
+          .frame(width: 40, height: 40)
+          .background(Palette.wash, in: Circle()).accessibilityHidden(true)
+      }
+      VStack(alignment: .leading, spacing: 5) {
+        Text(title).font(MayaFont.headline).foregroundStyle(Palette.ink)
+        if let choice {
+          Text(choice).font(MayaFont.callout.weight(.medium)).foregroundStyle(Palette.ink)
+        }
+        Text(detail).font(.subheadline).foregroundStyle(Palette.muted)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+        .foregroundStyle(Palette.muted).padding(.top, 5).accessibilityHidden(true)
+    }
+    .padding(18).multilineTextAlignment(.leading).contentShape(Rectangle())
+  }
+}
+
+private struct ProfileHeader: View {
+  let settings: CreatorSettings
+  let handle: String
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+      : AnyLayout(HStackLayout(spacing: 14))
+    layout {
+      Avatar(text: handle, size: 64, image: settings.avatars?.tiktok)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(handle).font(MayaFont.title).foregroundStyle(Palette.ink).textSelection(.enabled)
+        Text(settings.beta == true ? "TikTok · Creator beta" : "TikTok · \(settings.planName)")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+      }
+    }
+  }
+}
+
+extension WatchedAccount {
+  var checkLabel: String {
+    switch status {
+    case "private": return "Private account"
+    case "gone": return "Account unavailable"
+    case "active":
+      guard let last = lastSampledAt, last > 0, last <= Date.now.timeIntervalSince1970 * 1000 else {
+        return "No check yet"
+      }
+      let date = Date(timeIntervalSince1970: last / 1000)
+      return "Last checked " + date.formatted(date: .abbreviated, time: .omitted)
+    default: return "No recent check"
+    }
+  }
+}
+
+private struct WatchlistRow: View {
+  let account: WatchedAccount
+  var body: some View {
+    HStack(spacing: 12) {
+      Avatar(text: account.handle, size: 44, image: account.avatar)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(account.handle.hasPrefix("@") ? account.handle : "@\(account.handle)")
+          .font(MayaFont.headline).foregroundStyle(Palette.ink)
+        Text(account.checkLabel).font(.subheadline).foregroundStyle(Palette.muted)
+      }
+      Spacer(minLength: 0)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("you.watch.\(account.id)")
   }
 }
 
@@ -135,7 +217,7 @@ struct Avatar: View {
   /// Their real profile picture when the server kept one; initials on a gradient otherwise.
   var image: String? = nil
   var body: some View {
-    if let url = image.flatMap(URL.init(string:)) {
+    if let url = PostPreview.storedURL(image) {
       LazyImage(url: url) { state in
         if let img = state.image { img.resizable().aspectRatio(contentMode: .fill) } else { initials }
       }
@@ -169,27 +251,5 @@ struct PlatformBadge: View {
       .padding(.horizontal, 8).padding(.vertical, 3)
       .foregroundStyle(Palette.ink)
       .background(Palette.wash, in: Capsule())
-  }
-}
-
-struct ReadList: View {
-  let title: String
-  let items: [String]
-  let icon: String
-  let tint: Color
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text(title).font(MayaFont.headline).foregroundStyle(Palette.ink)
-      ForEach(items, id: \.self) { item in
-        HStack(alignment: .top, spacing: 10) {
-          Image(systemName: icon).foregroundStyle(tint)
-          Text(item).font(MayaFont.callout).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-        }
-      }
-    }
-    .padding(16)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
   }
 }

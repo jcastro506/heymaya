@@ -176,6 +176,10 @@ export const settings = query({
       quietHours: c.quietHours,
       beta: Boolean(c.beta),
       attentionPace: paceOf(c),
+      // The You tab can show explicit choices without loading the memory editor.
+      filming: c.creativePrefs?.camera || c.creativePrefs?.minutes
+        ? { camera: c.creativePrefs.camera, minutes: c.creativePrefs.minutes }
+        : null,
       paused: pausedByThem(c),
       optedOut: c.channel.optedOutAt !== undefined,
       tone: c.tone,

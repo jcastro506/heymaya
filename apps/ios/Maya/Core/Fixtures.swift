@@ -41,7 +41,10 @@ enum VideoFixture: String, CaseIterable {
     return i + 1 < args.count ? Self(rawValue: args[i + 1]) ?? .new : .new
   }
 
-  func decode<T: Decodable>(_ query: String, as type: T.Type, now: Date = .now) -> T? {
+  func decode<T: Decodable>(
+    _ query: String, as type: T.Type, now: Date = .now,
+    library: Bool = ProcessInfo.processInfo.arguments.contains("-MayaLibrary")
+  ) -> T? {
     let stamp = now.timeIntervalSince1970 * 1000
     let title = self == .own ? "My quiet morning" : "The best 2 seconds of making a latte"
     var idea: [String: Any] = [
@@ -78,8 +81,8 @@ enum VideoFixture: String, CaseIterable {
     switch query {
     case "ui:today":
       var today: [String: Any] = [
-        "statusLine": "", "starter": self != .new, "linked": false,
-        "paired": true, "dossier": false, "sentToday": [], "week": []
+        "statusLine": "", "starter": self != .new, "linked": library,
+        "paired": true, "dossier": library, "sentToday": [], "week": []
       ]
       if self == .proposed { today["nextBlock"] = block }
       if self == .stale {
@@ -89,7 +92,55 @@ enum VideoFixture: String, CaseIterable {
         ]]
       }
       payload = today
-    case "ui:ideas": payload = self == .new ? [] : [idea]
+    case "ui:ideas":
+      var rows = self == .new ? [] : [idea]
+      if library {
+        func row(_ id: String, _ title: String, _ status: String, saved: Bool = false) -> [String: Any] {
+          ["id": id, "status": status, "saved": saved, "newForYou": false,
+           "version": ["from": "creator", "hook": title], "fitWhy": "Internal rationale",
+           "evidenceLinks": [], "messageText": ""]
+        }
+        var project = row("morning", "A morning with no alarm", "hearted", saved: true)
+        project["project"] = ["stage": "editing", "changedAt": stamp] as [String: Any]
+        rows.append(project)
+        rows.append(row("pick", "Which mug wins?", "sent", saved: true))
+        rows.append(row("walk", "My walk to the bakery", "passed"))
+        var posted = row("toast", "The toast I make on Sundays", "posted")
+        posted["postedAt"] = stamp - 86_400_000
+        rows.append(posted)
+      }
+      payload = rows
+    case "ui:settings":
+      var settings: [String: Any] = [
+        "handles": library ? ["tiktok": "practice.bakes"] : [:],
+        "niche": "food", "timezone": "America/New_York", "quietHours": ["start": "21:00", "end": "08:00"],
+        "tone": "friend", "paired": true, "plan": "comped", "tier": "maya", "tierLabel": "Maya",
+        "accountCap": 10, "notes": [], "rules": [], "taste": [String: String](),
+        "beta": true, "attentionPace": "asked", "paused": self == .parked, "optedOut": self == .blocked
+      ]
+      if library {
+        settings["filming"] = ["camera": "hands", "minutes": 10] as [String: Any]
+        settings["knows"] = ["summary": "Internal persona summary", "works": [], "doesNot": [], "keywords": []] as [String: Any]
+      }
+      payload = settings
+    case "core/preferences:creative":
+      var options: [String: Any] = ["revision": 1, "entries": []]
+      if library { options["camera"] = "hands"; options["minutes"] = 10 }
+      payload = options
+    case "ui:lane":
+      let watched: [[String: Any]] = [
+        ["id": "first", "platform": "tiktok", "handle": "practice.roasters", "status": "active", "lastSampledAt": stamp - 86_400_000],
+        ["id": "second", "platform": "tiktok", "handle": "practice.cafe", "status": "private"]
+      ]
+      payload = ["accounts": library ? watched : [], "keywords": []] as [String: Any]
+    case "ui:trends":
+      let trend: [String: Any] = [
+        "id": "sounds", "verdict": "borrow", "why": "Internal rationale", "hook": "My morning in three sounds",
+        "sound": "Original sound", "kind": "format", "what": "Cut on each sound. Use a tap, a pour and a clink.",
+        "beats": ["Tap a spoon on the counter.", "Pour the milk.", "Drop in the ice."],
+        "difficulty": "easy", "solo": true, "momentum": "unverified trend claim", "inYourLane": true, "examples": []
+      ]
+      payload = library ? [trend] : []
     case "ui:idea": payload = self == .new ? NSNull() : idea
     case "ui:plan":
       payload = ["connected": false, "timezone": "UTC", "blocks": self == .proposed ? [block] : [], "events": [], "bestHours": []] as [String: Any]

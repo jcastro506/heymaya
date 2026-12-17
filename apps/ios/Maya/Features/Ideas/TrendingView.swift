@@ -1,79 +1,60 @@
 import SwiftUI
 
-/// Trending: live TikTok trends she thinks fit you, each with what it is, how to film it and your version.
-/// They go stale in days, so this is a list you check, not a stack you swipe; saving one makes it an idea.
+/// Trends carry a filming recipe and sometimes a reference. The query doesn't
+/// include a timestamped performance sample, so we don't imply a growth rate.
 struct TrendingList: View {
   let trends: [Trend]
   let open: (Trend) -> Void
 
   var body: some View {
     if trends.isEmpty {
-      EmptyNote(text: "Nothing worth hopping on for you right now. She checks TikTok's trends every day and only shows the ones that fit you.")
+      EmptyNote(text: "No trend picks for you right now.")
     } else {
-      VStack(alignment: .leading, spacing: 14) {
-        Text("Picked for you from what's taking off on TikTok this week. Trends move fast: the early ones get the views.")
-          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+      LazyVStack(alignment: .leading, spacing: 14) {
         ForEach(trends) { trend in
           Button { open(trend) } label: { TrendRow(trend: trend) }
             .buttonStyle(PressableStyle())
+            .accessibilityIdentifier("ideas.trend.\(trend.id)")
         }
       }
     }
   }
 }
 
-struct TrendRow: View {
+private struct TrendRow: View {
   let trend: Trend
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     HStack(alignment: .top, spacing: 14) {
-      PostCover(url: trend.firstLink, stored: trend.firstCover, cornerRadius: 16) { _ in
-        ZStack {
-          CoverScrim()
-          Image(systemName: "play.fill").font(.title3).foregroundStyle(.white)
-        }
+      if !typeSize.isAccessibilitySize, let example = trend.examples.first, PostPreview.publicURL(example.url) != nil {
+        PostCover(url: example.url, stored: example.cover, cornerRadius: 14)
+          .frame(width: 78, height: 124).accessibilityHidden(true)
       }
-      .frame(width: 96, height: 150)
-
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 6) {
-          TrendChip(text: trend.verdictLabel, tint: trend.verdict == "hop_on" ? Palette.coral : Palette.purple)
-          if trend.inYourLane { TrendChip(text: "in your lane", tint: Palette.ok) }
-        }
-        Text(trend.hook)
-          .font(.system(.headline, design: .rounded).weight(.bold))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(3)
-          .multilineTextAlignment(.leading)
-        Text(trend.what).font(MayaFont.callout).foregroundStyle(Palette.muted).lineLimit(2).multilineTextAlignment(.leading)
-        Label(trend.momentum, systemImage: "chart.line.uptrend.xyaxis")
-          .font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+        Text(trend.hook).font(MayaFont.headline).foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        Text(trend.what).font(MayaFont.callout).foregroundStyle(Palette.muted)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+        Label(trend.solo ? "Film solo" : "Film with a friend", systemImage: trend.solo ? "person" : "person.2")
+          .font(.subheadline.weight(.medium)).foregroundStyle(Palette.purple)
       }
       Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Palette.muted)
+        .accessibilityHidden(true)
     }
-    .padding(12)
-    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Palette.line))
+    .padding(16).multilineTextAlignment(.leading)
+    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
     .accessibilityElement(children: .combine)
   }
 }
 
-struct TrendChip: View {
-  let text: String
-  let tint: Color
-  var body: some View {
-    Text(text).font(.caption2.weight(.bold)).textCase(.uppercase)
-      .padding(.horizontal, 8).padding(.vertical, 4)
-      .foregroundStyle(tint)
-      .background(tint.opacity(0.14), in: Capsule())
-  }
-}
-
-/// One trend: watch it, what it is, the beats, your version, why it's you. Save puts it in your ideas.
 struct TrendDetailView: View {
   let trend: Trend
-  @Environment(\.openURL) private var openURL
   @State private var saved: Bool
+  @State private var saving = false
+  @State private var failed = false
 
   init(trend: Trend) {
     self.trend = trend
@@ -82,152 +63,93 @@ struct TrendDetailView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 26) {
-        hero
-        VStack(alignment: .leading, spacing: 26) {
-          section("What it is") {
-            Text(trend.what).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-            if let text = trend.trendText, !text.isEmpty {
-              Label("People put text like: \(text)", systemImage: "textformat").font(MayaFont.callout).foregroundStyle(Palette.muted)
-            }
+      VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 10) {
+          SectionHeader(text: "Your version")
+          Text(trend.hook).font(.system(.title, design: .rounded).bold()).foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+          if let text = trend.onScreenText, !text.isEmpty, text != trend.hook {
+            Label(text, systemImage: "textformat").font(MayaFont.body)
           }
-          if !trend.beats.isEmpty { howTo }
-          yourVersion
-          section("Why it's for you") {
-            HStack(alignment: .top, spacing: 12) {
-              FlowerMark(size: 26)
-              Text(trend.why).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.wash, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+          if let seconds = trend.lengthSec, seconds > 0, seconds <= 86_400 {
+            Label("\(Int(seconds)) seconds", systemImage: "timer").font(MayaFont.callout)
           }
-          if trend.examples.count > 1 { moreExamples }
+          Label(trend.solo ? "Film solo" : "Film with a friend", systemImage: trend.solo ? "person" : "person.2")
+            .font(MayaFont.callout).foregroundStyle(Palette.muted)
         }
-        .padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: 12) {
+          SectionHeader(text: "The format")
+          Text(trend.what).font(MayaFont.body)
+          if !trend.sound.isEmpty {
+            Label(trend.sound, systemImage: "music.note").font(MayaFont.callout)
+          }
+          if let example = trend.trendText, !example.isEmpty, example != trend.onScreenText {
+            Text("Example text from the trend").font(MayaFont.callout.weight(.semibold))
+            Text(example).font(MayaFont.callout).foregroundStyle(Palette.muted)
+          }
+        }
+        .padding(17).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+        if !trend.beats.isEmpty {
+          SectionHeader(text: "How to film it")
+          ForEach(Array(trend.beats.enumerated()), id: \.offset) { i, beat in
+            HStack(alignment: .top, spacing: 12) {
+              Text("\(i + 1)").font(MayaFont.headline).foregroundStyle(Palette.purple)
+              Text(beat).font(MayaFont.body).fixedSize(horizontal: false, vertical: true)
+            }.accessibilityElement(children: .combine)
+          }
+        }
+        ForEach(Array(trend.examples.enumerated()), id: \.offset) { _, example in
+          if let url = PostPreview.publicURL(example.url) {
+            Link(destination: url) {
+              HStack(spacing: 14) {
+                PostCover(url: example.url, stored: example.cover, cornerRadius: 12)
+                  .frame(width: 50, height: 72).accessibilityHidden(true)
+                Text(example.handle.isEmpty ? "Watch the example" : "Watch \(example.handle)")
+                  .font(MayaFont.headline)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+              }
+              .foregroundStyle(Palette.purple)
+            }
+          }
+        }
       }
-      .padding(.bottom, 120)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(20).foregroundStyle(Palette.ink)
     }
     .background(Palette.ground.ignoresSafeArea())
-    .ignoresSafeArea(edges: .top)
-    .toolbar(.hidden, for: .tabBar)
+    .navigationTitle("Trend")
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
     .safeAreaInset(edge: .bottom) { actionBar }
-    .sensoryFeedback(.success, trigger: saved)
-  }
-
-  private var hero: some View {
-    PostCover(url: trend.firstLink, stored: trend.firstCover, cornerRadius: 0) { _ in
-      ZStack(alignment: .bottomLeading) {
-        LoopingPost(url: trend.firstLink)
-        LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.5), .init(color: .black.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom)
-        VStack(alignment: .leading, spacing: 12) {
-          Spacer()
-          HStack(spacing: 6) {
-            CoverChip(text: trend.verdictLabel, tint: trend.verdict == "hop_on" ? Palette.coral : Palette.purple)
-            CoverChip(text: trend.momentum, tint: .black.opacity(0.35))
-          }
-          Text(trend.hook)
-            .font(.system(.title, design: .rounded).weight(.bold))
-            .foregroundStyle(.white)
-            .lineLimit(4)
-            .minimumScaleFactor(0.85)
-          Label(trend.sound, systemImage: "music.note").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
-        }
-        .padding(20)
-        .padding(.bottom, 6)
-
-        if let url = URL(string: trend.firstLink), !trend.firstLink.isEmpty {
-          Button { openURL(url) } label: {
-            Image(systemName: "play.fill")
-              .font(.title2).foregroundStyle(.white)
-              .frame(width: 64, height: 64)
-              .background(.ultraThinMaterial, in: Circle())
-          }
-          // In the clear upper half: the hook below can run to four lines.
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .padding(.bottom, 260)
-          .accessibilityLabel("Watch an example on TikTok")
-        }
-      }
-    }
-    .frame(height: 520)
-  }
-
-  private var howTo: some View {
-    section("How to film it") {
-      VStack(alignment: .leading, spacing: 10) {
-        ForEach(Array(trend.beats.enumerated()), id: \.offset) { i, beat in
-          HStack(alignment: .top, spacing: 12) {
-            Text("\(i + 1)").font(.callout.weight(.bold)).foregroundStyle(.white)
-              .frame(width: 26, height: 26).background(Palette.purple, in: Circle())
-            Text(beat).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        Label(trend.solo ? "\(trend.difficulty.capitalized), on your own" : "\(trend.difficulty.capitalized), with a friend", systemImage: trend.solo ? "person" : "person.2")
-          .font(MayaFont.callout).foregroundStyle(Palette.muted)
-      }
-    }
-  }
-
-  private var yourVersion: some View {
-    section("Your version") {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(trend.hook).font(.system(.title3, design: .rounded).weight(.bold)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-        if let text = trend.onScreenText, !text.isEmpty {
-          Label("On screen: \(text)", systemImage: "textformat").font(MayaFont.callout).foregroundStyle(Palette.muted)
-        }
-        if let len = trend.lengthSec {
-          Label("\(Int(len)) seconds", systemImage: "timer").font(MayaFont.callout).foregroundStyle(Palette.muted)
-        }
-      }
-    }
-  }
-
-  private var moreExamples: some View {
-    section("More examples") {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 10) {
-          ForEach(Array(trend.examples.enumerated()).dropFirst(), id: \.offset) { _, ex in
-            Link(destination: URL(string: ex.url) ?? URL(string: "https://www.tiktok.com")!) {
-              PostCover(url: ex.url, stored: ex.cover, cornerRadius: 14).frame(width: 110, height: 196)
-            }
-            .accessibilityLabel("Example by \(ex.handle)")
-          }
-        }
-      }
-    }
-  }
-
-  private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      SectionHeader(text: title)
-      content()
-    }
   }
 
   private var actionBar: some View {
-    HStack(spacing: 10) {
+    VStack(spacing: 10) {
       if saved {
-        Label("In your ideas. Plan it from there.", systemImage: "checkmark.circle.fill")
+        Label("In your ideas", systemImage: "checkmark.circle.fill")
           .font(MayaFont.headline).foregroundStyle(Palette.ok)
           .frame(maxWidth: .infinity, minHeight: 52)
-          .transition(.opacity)
       } else {
+        if failed { Text("Couldn’t save this idea. Try again.").font(MayaFont.callout).foregroundStyle(Palette.err) }
         Button {
-          Task { if await Actions.saveTrend(trendId: trend.id) { withAnimation { saved = true } } }
+          guard !saving else { return }
+          saving = true
+          failed = false
+          Task {
+            saved = await Actions.saveTrend(trendId: trend.id)
+            failed = !saved
+            saving = false
+          }
         } label: {
-          Label("Save to my ideas", systemImage: "bookmark")
-            .font(MayaFont.headline)
-            .frame(maxWidth: .infinity, minHeight: 52)
+          VideoActionLabel(title: "Save to my ideas", icon: "bookmark", saving: saving)
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.capsule)
+        .buttonStyle(PressableStyle()).disabled(saving)
+        .accessibilityIdentifier("ideas.saveTrend")
       }
     }
-    .padding(.horizontal, 16)
-    .padding(.top, 10)
-    .padding(.bottom, 6)
-    .background(.bar)
+    .padding(.horizontal, 20).padding(.vertical, 10).background(.bar)
   }
 }

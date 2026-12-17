@@ -145,6 +145,7 @@ struct CreatorSettings: Decodable, Equatable {
   var attentionPace: String? = nil
   var paused: Bool? = nil
   var optedOut: Bool? = nil
+  var filming: FilmingDefaults? = nil
 
   var planName: String { tierLabel ?? tier.capitalized }
 }
