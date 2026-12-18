@@ -8,6 +8,7 @@
 import { carriesLesson, lessonFits, lessonKey, momentLesson, withLesson } from "../onboarding/lessons";
 import { dayKeyInZone } from "../core/cadence";
 import { platformOn, TIKTOK_ONLY_LINE } from "../config/platforms";
+import { closesReply, phoneReply } from "../core/envelope";
 import { carried } from "../core/editor";
 import { obviousCadence } from "./classify";
 import { v } from "convex/values";
@@ -104,6 +105,17 @@ export const ideaById = internalQuery({
   handler: async (ctx, a) => await ctx.db.get(a.ideaId),
 });
 
+// Static examples never supply facts about this account. Keep the last
+// instruction small enough that the current turn stays in focus.
+export const TEXT_TURN = `
+
+Reply to this moment. Treat the history as background.
+• When someone shares news, a joke or a feeling, stay in that conversation. No coaching, filming questions or advice unless they ask. Join a joke for one beat inside its world. Leave TikTok out of it. Drop the joke as soon as they do. Make room for a bad day without telling them how to feel. Follow a correction immediately.
+• Examples of rhythm only, never facts about this person. “My cat is on payroll now” → “I hope you checked her references.” “I got through one take!” → “One whole take!!” “It was only a practice run” → “Ah, a test run. Got you.” “Today was awful” → “I’m sorry. I’m here.”
+• A thank-you or a sign-off ends the exchange. A brief acknowledgment is enough. Leave out offers, advice, homework and follow-up questions, even when a project is unfinished.
+• If they ask for help, answer that exact request. For copy, give the line they can use. For critique, pick a side and name a concrete change. Ask one question only if you need the answer.
+• Write one text with no separators. A few words can be plenty. Ordinary creative advice usually fits in two short sentences. Give details, options or a full script when requested.`;
+
 export const CONVERSE_SKILL = `converse
 ${CONVERSATIONAL_ONBOARDING}
 "Which platform", "what should I focus on": answer from THEIR numbers first (their normal on each platform is in your context, and their best posts there), then make a clear call with the reason; general platform mechanics only as support, never instead.
@@ -120,7 +132,7 @@ The judgment: answer the thing they actually asked, in their register, with what
 What you can do from here, when they ask: give an opinion on a plan or a hook in words; explain what an account is doing; recall an idea or a note; and the management moves (quiet hours, tone, watch or drop an account, what they make) and edits to the latest idea happen when their message is routed to those tools, not inside this reply.
 Their Maya app keeps everything you make: ideas, their week, their numbers, deals. When they ask where to see something, say which part of the app (Ideas, Today, You, Deals); for one exact idea or post, mission_control_link gives a link that opens it in the app. Sparingly, never as a routine ending.
 Forgetting: her memory is only deleted when their message is routed to the forget command. If you are answering here, NOTHING was deleted: never say "wiped", "forgotten" or "scrubbed"; say what to text ("say: forget the thing about my sister").
-Hard rules: never invent a metric, a post, or a trend. Never promise a post will do well. Under 80 words unless they asked for detail: one to three short texts, the way a friend texts back, never a block. Answer the question they asked, not the questions next to it. You cannot change settings, watch or drop an account, or edit their list from inside a reply: those happen only when the message is routed to the tool that does them. If you are answering a request like that here, it means it was NOT done; never say "added", "done" or "tracking" — say what to text so it lands ("say: add @handle" / "say: stop watching @handle" / "say: no messages before 9am") or that it's in Settings.`;
+Hard rules: never invent a metric, a post, or a trend. Never promise a post will do well. Use one brief text. Add detail only when they ask for it. Answer the question they asked, not the questions next to it. You cannot change settings, watch or drop an account, or edit their list from inside a reply: those happen only when the message is routed to the tool that does them. If you are answering a request like that here, it means it was NOT done; never say "added", "done" or "tracking" — say what to text so it lands ("say: add @handle" / "say: stop watching @handle" / "say: no messages before 9am") or that it's in Settings.`;
 
 function hourBucket(epoch: number, timeZone: string): string {
   const h = Number(new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23" }).format(epoch));
@@ -253,6 +265,9 @@ export const run = internalAction({
         !target.fileId && !target.fileMime && !burst.some(item => item.hasFile)) {
       const words = burst.length > 1 ? burst.map(item => item.body).join("\n") : target.body;
       const prior = recent.filter(m => m.direction === "out" && !m.withdrawnAt).at(-1);
+      if (burst.length <= 1 && !args.handledNote && closesReply(words, target.ts, prior)) {
+        return { ok: true, reason: "closing thanks" };
+      }
       const inDeals = !!prior?.dedupeKey?.startsWith("pilot-deals:") && target.ts - prior.ts < 3_600_000;
       if (dealsIntent(words, inDeals)) {
         const handled = await ctx.runAction(internal.partnerships.opportunities.chat,
@@ -839,7 +854,7 @@ export const run = internalAction({
     const ride = !creator.beta && !args.handledNote ? await ctx.runQuery(internal.core.editor.rideAlong, { creatorId: creator._id, now: Date.now() }) : null;
     const rideNote = ride ? `\n\nSomething you noticed today and haven't told them: ${ride.summary}\nLink: ${ride.link}\nIf it fits after you've fully answered them, add it as one short "oh also" bubble at the end, with the link on its own line. If their message is serious, a complaint, or a different topic that needs your full attention, leave it out.` : "";
     const inBurst = new Set(burst.map((b) => String(b.id)));
-    const suffix = buildSuffix({ recent: recent.filter((m) => m._id !== target._id && !(burst.length > 1 && inBurst.has(String(m._id)))), target, burst: burst.length > 1 ? burstTranscript(burst) : undefined }) + `\n\nCurrent user-message evidence ID (internal, do not display): ${target._id}` + partnershipEvidence + recalled + greetingRule + unclearRule + deleteRule + readingNow + proposedPlan + paceNote + rideNote + (args.handledNote ? `\n\n(Already done by code this turn, and already said to them: "${args.handledNote.slice(0, 200)}". Answer the REST of their message now; do not repeat the done part.)` : "");
+    const suffix = buildSuffix({ recent: recent.filter((m) => m._id !== target._id && !(burst.length > 1 && inBurst.has(String(m._id)))), target, burst: burst.length > 1 ? burstTranscript(burst) : undefined }) + `\n\nCurrent user-message evidence ID (internal, do not display): ${target._id}` + partnershipEvidence + recalled + greetingRule + unclearRule + deleteRule + readingNow + proposedPlan + paceNote + rideNote + (args.handledNote ? `\n\n(Already done by code this turn, and already said to them: "${args.handledNote.slice(0, 200)}". Answer the REST of their message now; do not repeat the done part.)` : "") + (creator.beta ? TEXT_TURN : "");
     const apiKey = process.env.OPENROUTER_API_KEY ?? "";
     const spec = REGISTRY.writer;
 
@@ -878,7 +893,8 @@ export const run = internalAction({
     }
     if (!result.ok) return { ok: false, reason: result.reason };
 
-    let text = result.content.trim();
+    const compact = (s: string) => creator.beta ? phoneReply(s) : s.trim();
+    let text = compact(result.content);
     if (!text) return { ok: false, reason: "empty completion" };
 
     // The critic receives the actual evidence, including failed lookups and mutations.
@@ -907,7 +923,7 @@ export const run = internalAction({
       const next = await callModel(ctx, { creatorId: creator._id, purpose: "converse_rewrite", model: spec.primary,
         messages: [{role:"system", content:prefix},{role:"user",content:instruction}],
         temperature: cautious ? .2 : spec.temperature, maxTokens: spec.maxTokens, apiKey });
-      return next.ok ? next.content : "";
+      return next.ok ? compact(next.content) : "";
     });
     const criticSkipped = repaired.criticSkipped;
     text = repaired.text;
@@ -915,7 +931,7 @@ export const run = internalAction({
 
     // First week: one thing they haven't found yet, after the answer, when the moment has room (onboarding/lessons).
     let taught = false;
-    if (gathered.lesson && !carriesLesson(text, gathered.lesson.text) && (await lessonFits(ctx, creator._id, burstText, text))) {
+    if (!creator.beta && gathered.lesson && !carriesLesson(text, gathered.lesson.text) && (await lessonFits(ctx, creator._id, burstText, text))) {
       text = withLesson(text, gathered.lesson.text);
       taught = true;
     }
@@ -933,7 +949,7 @@ export const run = internalAction({
       answering: target._id,
     });
     // A first-week lesson she chose to include is taught; one she left out stays for another moment.
-    if (gathered.lesson && (taught || carriesLesson(text, gathered.lesson.text))) await ctx.runMutation(internal.agent.history.markSaid, { creatorId: creator._id, key: lessonKey(gathered.lesson.id, dayKeyInZone(Date.now(), creator.timezone)) });
+    if (!creator.beta && gathered.lesson && (taught || carriesLesson(text, gathered.lesson.text))) await ctx.runMutation(internal.agent.history.markSaid, { creatorId: creator._id, key: lessonKey(gathered.lesson.id, dayKeyInZone(Date.now(), creator.timezone)) });
     // It rode along: today's pick is made, by conversation, with no extra text (core/editor).
     if (ride && carried(text, ride.link)) await ctx.runMutation(internal.core.editor.decide, { creatorId: creator._id, day: ride.day, id: ride.id, status: "folded", candidate: ride.candidate, now: Date.now() });
     await deliverNow(ctx as never);

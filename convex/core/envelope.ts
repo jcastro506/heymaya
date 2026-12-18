@@ -78,3 +78,34 @@ export function splitParts(body: string): string[] {
   // Over the count, the tail shares the last text, a line apart: rare, since every skill writes short.
   return [...parts.slice(0, MAX_PARTS - 1), parts.slice(MAX_PARTS - 1).join("\n")];
 }
+
+// Conversational drafts are different from explicit workflows (a caption
+// choice, paired welcome, voice note or review may use separate bubbles).
+// Make the body the critic sees match the one the phone will actually send.
+// Preserve a standalone URL, requested line breaks and the creator's wording.
+export function phoneReply(raw: string): string {
+  const clean = unwrapModelEnvelope(raw).text.replace(/\r\n?/g, "\n").trim();
+  const lines = clean.split(/^[ \t]*---[ \t]*$/m).map((s) => s.trim()).filter(Boolean);
+  return lines.reduce((a, b) => {
+    if (!a) return b;
+    const linkOrList = /(?:^|\n)https?:\/\/\S+$/.test(a) ||
+      /^(?:https?:\/\/|\d+[.)]\s|[•-]\s)/.test(b);
+    return a + (linkOrList || a.includes("\n") || b.includes("\n") ? "\n" : " ") + b;
+  }, "");
+}
+
+/** One plain thank-you after an answer can finish a conversation quietly.
+ * Never swallow a request, a correction, quoted words or a pending decision. */
+export function closesReply(
+  text: string,
+  at: number,
+  previous?: {
+    kind?: string; body: string; deliveredAt?: number; failedReceiptAt?: number;
+    withdrawnAt?: number; awaitingAnswer?: boolean;
+  },
+): boolean {
+  const sent = previous?.deliveredAt;
+  if (!sent || previous?.kind !== "reply" || previous.failedReceiptAt || previous.withdrawnAt ||
+      previous.awaitingAnswer || /[?？]\s*$/u.test(previous.body) || at < sent || at - sent > 30 * 60_000) return false;
+  return /^(?:(?:ok(?:ay)?|perfect|great|got it)[,!\s]+)?(?:thanks+|thank you+|ty(?:sm)?|thx)(?:\s+(?:maya|so much))?[.!\s🙏🫶❤️💜]*$/iu.test(text.trim());
+}
