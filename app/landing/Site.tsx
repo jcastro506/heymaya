@@ -23,7 +23,7 @@ export function Arrow({ direction = "next" }: { direction?: "next" | "down" | "b
 
 function Brand() {
   return (
-    <Link href="/" className="site-brand" aria-label="Maya home">
+    <Link prefetch={false} href="/" className="site-brand" aria-label="Maya home">
       <MayaWordmark />
     </Link>
   );
@@ -50,12 +50,17 @@ export function Site({
           <nav aria-label="Main">
             <a href={home ? "#example" : "/#example"}>How it works</a>
             <a href={home ? "#opportunities" : "/#opportunities"}>Opportunities</a>
-            <a href={home ? "#beta" : "/#beta"}>The beta</a>
             <a href={home ? "#faq" : "/#faq"}>Questions</a>
           </nav>
         )}
-        {privateLink || page === "access" ? (
-          <Link className="nav-action" href={privateLink ? "/support#links" : "/support"} prefetch={false}>
+        {/* A full navigation to a disclosure fragment lets the browser open its
+            ancestor. The router only scrolls, leaving the answer closed. */}
+        {privateLink ? (
+          <a className="nav-action" href="/support#links">
+            Get help <Arrow />
+          </a>
+        ) : page === "access" ? (
+          <Link className="nav-action" href="/support" prefetch={false}>
             Get help <Arrow />
           </Link>
         ) : (
@@ -68,9 +73,15 @@ export function Site({
       <footer className="site-width site-footer">
         <Brand />
         <nav aria-label="Footer">
-          <Link href="/support">Support</Link>
-          <Link href="/privacy">Privacy</Link>
-          <Link href="/terms">Terms</Link>
+          <Link prefetch={false} href="/support">
+            Support
+          </Link>
+          <Link prefetch={false} href="/privacy">
+            Privacy
+          </Link>
+          <Link prefetch={false} href="/terms">
+            Terms
+          </Link>
         </nav>
         <small>© {new Date().getFullYear()} Maya</small>
         {!privateLink && siteCounters() ? <SiteConsent page={page} /> : null}

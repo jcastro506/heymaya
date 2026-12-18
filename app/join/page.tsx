@@ -24,10 +24,7 @@ async function Install({ link }: { link: Extract<AppLink, { url: string }> }) {
   return (
     <div className="download">
       <div>
-        <p>
-          Use your iPhone to open Maya in the {link.kind === "store" ? "App Store" : "TestFlight app"}. You’ll still
-          need your invitation code.
-        </p>
+        <p>Keep your invitation code handy. You’ll enter it in Maya.</p>
         <InstallLink href={link.url} measured={!!siteCounters()}>
           Open {destination} <Arrow />
         </InstallLink>
@@ -53,52 +50,54 @@ export default async function Join() {
   return (
     <Site page="access">
       <article className="site-width site-article join-page">
-        <p className="site-label">iPhone · U.S. · 18+</p>
-        <h1>{paused ? "New invitations are paused." : "Have an invitation?"}</h1>
-        <p className="article-lede">
-          {paused
-            ? "If you’ve already joined, open Maya on your iPhone and sign in as usual."
-            : "Maya’s creator beta is by invitation only. You’ll need iOS 18 or later and a U.S. phone number. " +
-              pilot.terms}
-        </p>
-        {!paused && (
+        <p className="site-label">iPhone · iOS 18+ · U.S. number · 18+</p>
+        <h1>{paused ? "New invitations are paused." : "Use your invite."}</h1>
+        {paused ? (
+          <p className="article-lede">Already joined? Sign in to Maya on your iPhone as usual.</p>
+        ) : (
           <>
-            <h2>1. Install Maya on your iPhone</h2>
+            <p className="article-lede">{pilot.terms}</p>
             {link.kind === "store" || link.kind === "beta" ? (
               await Install({ link })
             ) : (
-              <p>
-                Open the private installation link in your invitation on your iPhone. There’s no public download here.
-                If you didn’t get a link, ask the sender to resend it.
-              </p>
+              <div className="install-private">
+                <h2>Install Maya</h2>
+                <p>Open the private installation link in your invitation on your iPhone.</p>
+              </div>
             )}
-            <h2>2. Enter your code in Maya</h2>
-            <p>
-              Sign in, enter your name and use the invitation code in the app. Confirm that you’re 18 or older. If you
-              see a payment screen, stop and <Link href="/support#invitation">get help</Link>. The beta doesn’t need a
-              card.
-            </p>
-            <h2>3. Choose a first shoot</h2>
-            <p>
-              You can start without a TikTok account. Pick something to film, how much time you have and whether you’d
-              like to be on camera. Connecting TikTok is optional.
-            </p>
-            <h2>4. Meet Maya in Messages</h2>
-            <p>{pilot.phone}</p>
-            <p>
-              Read the <Link href="/terms">terms</Link> and <Link href="/privacy">privacy notice</Link> before you join.
-            </p>
+            <ol className="join-steps">
+              <li>Sign in. Enter your code in the app and confirm you’re 18 or older.</li>
+              <li>
+                Review the{" "}
+                <Link prefetch={false} href="/terms">
+                  terms
+                </Link>{" "}
+                and{" "}
+                <Link prefetch={false} href="/privacy">
+                  privacy notice
+                </Link>{" "}
+                before you continue.
+              </li>
+              <li>Open Messages and press Send. No TikTok account needed.</li>
+            </ol>
+            <p className="fine">{pilot.phone}</p>
           </>
         )}
-        <aside className="article-note">
-          <h2>Need a hand?</h2>
+        <details className="join-help">
+          <summary>Missing a link or seeing a payment screen?</summary>
+          <p>
+            Ask the sender for a fresh link. If asked for payment, stop and <a href="/support#invitation">get help</a>.
+          </p>
           <p>
             <Contact />
           </p>
-          <p>
-            Don’t have an invitation? <Link href="/#example">Try the example shoot</Link> without signing up.
-          </p>
-        </aside>
+        </details>
+        <p className="join-example">
+          No invite?{" "}
+          <Link prefetch={false} href="/#example">
+            Try the example shoot
+          </Link>
+        </p>
       </article>
     </Site>
   );

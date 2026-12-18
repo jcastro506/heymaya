@@ -61,10 +61,8 @@
 .maya-site .plain-action {gap:.6rem;text-decoration-line:underline;text-decoration-thickness:1.2px;text-underline-offset:.3em}
 .maya-site .site-hero {display:grid;grid-template-columns:1.04fr 1fr;gap:1.6%;align-items:center;padding-block:clamp(1rem,3vw,3.75rem) clamp(3.5rem,5.6vw,6rem)}
 .maya-site .hero-text {position:relative;z-index:1;padding-block:1.75rem}
-.maya-site .hero-kicker {display:flex;gap:.7rem;align-items:center}
-.maya-site .hero-kicker::before {content:"";display:block;width:.6rem;height:.6rem;border-radius:50%;background:var(--coral)}
 .maya-site .site-hero h1 {
-  margin:1.55rem 0 1.8rem;
+  margin:0 0 1.8rem;
   font-size:clamp(3.4rem,6.52vw,5.64rem);
   line-height:1.01;
   font-weight:755;
@@ -73,7 +71,7 @@
 }
 .maya-site .site-hero em {position:relative;display:inline-block;font-style:normal;color:var(--purple)}
 .maya-site .site-hero em svg {position:absolute;top:97%;left:1%;height:.17em;width:101%;color:var(--coral);overflow:visible}
-.maya-site .hero-lede {font-size:clamp(1.15rem,1.64vw,1.5rem);font-weight:450;line-height:1.46;letter-spacing:-.015em;max-width:22em;color:#524c63;text-wrap:pretty}
+.maya-site .hero-lede {font-size:clamp(1.15rem,1.64vw,1.5rem);font-weight:450;line-height:1.46;letter-spacing:-.015em;max-width:21em;color:#524c63;text-wrap:balance}
 .maya-site .hero-actions {margin:2rem 0 1rem;display:flex;align-items:center;flex-wrap:wrap;gap:.85rem 1.8rem}
 
 /* The first text and an illustrated still, each legible before JS arrives. */
@@ -131,7 +129,7 @@
 
 /* The example is a player only after hydration. Notes remain visible offline. */
 .maya-site .example-band {background:var(--wash);padding-block:clamp(3.5rem,6vw,6.5rem)}
-.maya-site .sample-edit,.maya-site .continuity,.maya-site .questions {display:grid;align-items:center;grid-template-columns:1fr 1.1fr;gap:clamp(2rem,5vw,6rem)}
+.maya-site .sample-edit,.maya-site .questions {display:grid;align-items:center;grid-template-columns:1fr 1.1fr;gap:clamp(2rem,5vw,6rem)}
 .maya-site .edit-preview {width:min(87%,24rem);justify-self:center;background:var(--ink);padding:.52rem;border-radius:1.8rem;box-shadow:0 .2rem .5rem #4e254d12,0 1.6rem 3.4rem -1.5rem #50296959}
 .maya-site .edit-frame {position:relative;width:100%;aspect-ratio:360/486;overflow:hidden;border-radius:1.32rem;background:#f69f78;isolation:isolate}
 .maya-site .edit-frame .coffee-scene {position:absolute;inset:0;width:100%;height:100%}
@@ -157,20 +155,19 @@
 .maya-site .playback time {font:500 .83rem/1 var(--mono);white-space:nowrap}
 .maya-site .playback :focus-visible {outline-color:#fff;outline-offset:-2px}
 .maya-site [data-ready="false"] .playback {visibility:hidden}
-.maya-site :is(.edit-copy,.continuity,.invitation) :is(h2,h3)+p {margin-top:1.15rem;font-size:clamp(1.08rem,1.4vw,1.3rem);max-width:32em;text-wrap:pretty;letter-spacing:-.012em}
+.maya-site :is(.edit-copy,.invitation) :is(h2,h3)+p {margin-top:1.15rem;font-size:clamp(1.08rem,1.4vw,1.3rem);max-width:32em;text-wrap:pretty;letter-spacing:-.012em}
 .maya-site .cut-notes {list-style:none;padding:0;margin:1.6rem 0 1.4rem}
 .maya-site .cut-notes li+li {margin-top:.38rem}
-.maya-site .cut-notes button {display:flex;align-items:flex-start;text-align:left;gap:.95rem;border-radius:1rem;padding:.92rem 1rem;line-height:1.4;width:100%;font-size:1.05rem;letter-spacing:-.005em}
+.maya-site .cut-notes button {display:flex;align-items:center;text-align:left;gap:.95rem;min-height:48px;border-radius:1rem;padding:.76rem 1rem;line-height:1.4;width:100%;font-size:1.05rem;letter-spacing:-.005em}
 .maya-site .cut-time {font:600 .84rem/1.5 var(--mono);letter-spacing:.015em;color:var(--grape);background:#e4d8f5;padding:.22rem .45rem;border-radius:.45rem;white-space:nowrap}
 .maya-site .cut-notes [aria-pressed="true"] {background:#fff;box-shadow:0 .15rem .65rem #5225580a}
 .maya-site .cut-notes [aria-pressed="true"] .cut-time {color:#fff;background:var(--grape)}
 .maya-site .cut-notes b {font-weight:700}
-.maya-site .cut-notes b+span {color:#4c455d}
 
-/* The app keeps the plan and the project. */
-.maya-site .continuity,.maya-site .questions {padding-block:clamp(4.5rem,8.2vw,8rem)}
-.maya-site .continuity>div>h3 {margin-top:2rem}
-.maya-site .continuity>div>h3+p {font-size:1.09rem;color:var(--muted)}
+/* Filming order is available without leaving the example. */
+.maya-site .sample-plan .shotlist {margin-block:.9rem}
+.maya-site .cut-notes b+span {color:#4c455d}
+.maya-site .questions {padding-block:clamp(3.5rem,6vw,6.5rem)}
 .maya-site .shotlist {justify-self:end;width:min(100%,32rem);position:relative;isolation:isolate;padding:clamp(1.2rem,3.3vw,3rem);background:#fbe6d6;border-radius:2rem;overflow:hidden}
 .maya-site .project-head {display:flex;align-items:center;justify-content:space-between;margin-bottom:1.35rem;font:740 2.4rem/1.1 var(--display);letter-spacing:-.055em}
 .maya-site .project-head .maya-mark {width:2.8rem;height:2.8rem}
@@ -186,20 +183,19 @@
 .maya-site .shotlist figcaption {text-align:center;margin:1.4rem 0 -.2rem;font-size:.9rem;color:var(--muted)}
 .maya-site .invitation {background:var(--grape);color:#fff;position:relative;overflow:hidden;border-radius:2.1rem;padding:clamp(3rem,6vw,5rem)}
 .maya-site .invitation div {max-width:68%;position:relative;z-index:1}
-.maya-site .invitation .site-label {color:#f1e9ff}
 .maya-site .invitation>div>p:not(.site-label) {max-width:28em}
 .maya-site .invitation .primary-action {background:#fff;color:var(--grape);margin-top:1.8rem}
 .maya-site .invitation :focus-visible {outline-color:#fff}
 .maya-site .invitation>.maya-mark {position:absolute;right:4%;top:50%;width:28%;height:auto;transform:translateY(-50%) rotate(-8deg)}
 .maya-site .questions {grid-template-columns:.83fr 1.3fr;align-items:start}
 .maya-site .questions .plain-action {margin-top:1.4rem}
-.maya-site .questions details {border-bottom:1px solid var(--line)}
-.maya-site .questions details:first-child {border-top:1px solid var(--line)}
-.maya-site .questions summary {list-style:none;position:relative;min-height:44px;padding:1.35rem 2.2rem 1.35rem 0;font:630 clamp(1.15rem,1.57vw,1.38rem)/1.25 var(--display);letter-spacing:-.025em}
+.maya-site .answers details {border-bottom:1px solid var(--line)}
+.maya-site .answers details:first-child {border-top:1px solid var(--line)}
+.maya-site .answers summary {list-style:none;position:relative;min-height:44px;padding:1.17rem 2.2rem 1.17rem 0;font:630 clamp(1.15rem,1.57vw,1.38rem)/1.25 var(--display);letter-spacing:-.025em}
 .maya-site summary::-webkit-details-marker {display:none}
-.maya-site .questions summary::after {position:absolute;right:.15rem;top:50%;transform:translateY(-50%);color:var(--grape);font-family:var(--body);font-size:1.8rem;font-weight:430;line-height:1;content:"+"}
-.maya-site .questions details[open] summary::after {content:"−"}
-.maya-site .questions details p {color:var(--muted);padding:0 1rem 1.5rem 0;max-width:36em;line-height:1.56}
+.maya-site .answers summary::after {position:absolute;right:.15rem;top:50%;transform:translateY(-50%);color:var(--grape);font-family:var(--body);font-size:1.8rem;font-weight:430;line-height:1;content:"+"}
+.maya-site .answers details[open] summary::after {content:"−"}
+.maya-site .answers details p {color:var(--muted);padding:0 1rem 1.5rem 0;max-width:36em;line-height:1.56}
 
 /* Invitation, support, privacy and terms. */
 .maya-site .site-article {max-width:45rem;padding-block:clamp(3rem,5.5vw,6rem) clamp(4rem,7vw,7rem);font-size:1.125rem;line-height:1.65;overflow-wrap:anywhere}
@@ -213,14 +209,25 @@
 .maya-site .site-article a:not(.primary-action) {color:var(--grape);text-decoration:underline;text-underline-offset:.22em;text-decoration-thickness:1px}
 .maya-site .article-note {border-radius:1.45rem;background:var(--wash);padding:clamp(1.4rem,3.5vw,2.5rem);margin-top:2.6rem}
 .maya-site .article-note h2 {margin-top:0}
+.maya-site .answers p[id] {scroll-margin-top:7rem}
+.maya-site .site-article .answers p+p {margin-top:-.85rem}
+.maya-site .site-article .reach-us {margin-top:1.5rem}
+.maya-site .join-page .download,.maya-site .install-private {margin-top:1.7rem;background:var(--wash);border-radius:1.45rem;padding:clamp(1.25rem,3.3vw,2.1rem)}
+.maya-site .install-private h2 {margin:0 0 .5rem}
+.maya-site .join-page .join-steps {list-style:decimal;margin-block:1.8rem 1.25rem;padding-inline-start:1.35rem;line-height:1.48}
+.maya-site .join-steps li {padding-left:.44rem}
+.maya-site .join-steps li::marker {font-weight:660}
+.maya-site .join-help {border-top:1px solid var(--line);margin-top:1.45rem;padding:.75rem 0;line-height:1.4}
+.maya-site .join-help p {margin:.75rem 0;font-size:1rem}
+.maya-site .join-example {font-size:1rem}
 .maya-site .download {display:flex;align-items:center;gap:1.75rem}
 .maya-site .download a {margin-top:1.25rem}
 .maya-site .install-qr {flex:none;width:10.65rem;text-align:center;font-size:1rem;color:var(--muted)}
 .maya-site .install-qr svg {border:1px solid var(--line);border-radius:1rem;width:100%;margin-bottom:.25rem}
 .maya-site .paid-details {margin-top:.85rem}
-.maya-site :is(.paid-details,.site-consent) summary {list-style:none;color:var(--grape);font-weight:600;display:flex;align-items:center;gap:.6rem;width:fit-content;max-width:100%;min-height:44px}
-.maya-site :is(.paid-details,.site-consent) summary::before {content:"";border:solid currentColor;border-width:0 .125rem .125rem 0;width:.55rem;height:.55rem;transform:rotate(-45deg);margin-right:.1rem}
-.maya-site :is(.paid-details,.site-consent)[open] summary::before {transform:rotate(45deg) translateY(-.18rem)}
+.maya-site :is(.paid-details,.site-consent,.sample-plan,.join-help) summary {list-style:none;color:var(--grape);font-weight:600;display:flex;align-items:center;gap:.6rem;width:fit-content;max-width:100%;min-height:44px}
+.maya-site :is(.paid-details,.site-consent,.sample-plan,.join-help) summary::before {content:"";border:solid currentColor;border-width:0 .125rem .125rem 0;width:.55rem;height:.55rem;transform:rotate(-45deg);margin-right:.1rem}
+.maya-site :is(.paid-details,.site-consent,.sample-plan,.join-help)[open] summary::before {transform:rotate(45deg) translateY(-.18rem)}
 .maya-site .site-footer {flex-wrap:wrap;padding:2rem 0 2.4rem;border-top:1px solid var(--line)}
 .maya-site .site-footer small {font-size:.97rem;color:var(--muted)}
 .maya-site .site-consent {flex-basis:100%;font-size:.96rem}
@@ -253,25 +260,22 @@
   .maya-site .site-width {width:89%}
   .maya-site .site-hero {grid-template-columns:1fr;justify-items:center;gap:.9rem;padding-block:2rem 3rem}
   .maya-site .hero-text {text-align:center;padding-block:1rem .25rem}
-  .maya-site .hero-kicker,.maya-site .hero-actions {justify-content:center}
-  .maya-site .site-hero h1 {font-size:clamp(2.8rem,10.5vw,5.2rem);margin:1.15rem 0 1.5rem}
+  .maya-site .hero-actions {justify-content:center}
+  .maya-site .site-hero h1 {font-size:clamp(2.8rem,10.5vw,5.2rem);margin:0 0 1.35rem}
   .maya-site .hero-lede {font-size:clamp(1.1rem,3.25vw,1.38rem);max-width:23em;margin-inline:auto}
   .maya-site .hero-actions {margin:1.6rem 0 .87rem}
   .maya-site .story-art {width:min(100%,29rem)}
   .maya-site .site-nav nav {display:none}
-  .maya-site .sample-edit,.maya-site .continuity {grid-template-columns:1fr;gap:2rem;max-width:34rem;margin-inline:auto}
-  .maya-site .sample-edit {grid-template-areas:"sample-label" "sample-title" "sample-lede" "sample-image" "sample-notes" "sample-foot";gap:0}
+  .maya-site .sample-edit {grid-template-columns:1fr;max-width:34rem;margin-inline:auto;grid-template-areas:"sample-title" "sample-lede" "sample-image" "sample-notes" "sample-foot";gap:0}
   .maya-site .edit-copy {display:contents}
-  .maya-site .edit-copy .site-label {grid-area:sample-label}
   .maya-site .edit-copy h2 {grid-area:sample-title}
   .maya-site .edit-copy h2+p {grid-area:sample-lede}
   .maya-site .edit-copy .cut-notes {grid-area:sample-notes}
-  .maya-site .edit-copy .fine {grid-area:sample-foot}
+  .maya-site .edit-copy .sample-plan {grid-area:sample-foot}
   .maya-site .edit-preview {grid-area:sample-image;margin-top:1.8rem;width:min(90%,21rem)}
   .maya-site .edit-copy br {display:none}
   .maya-site .shotlist {justify-self:center;width:100%;padding:2rem}
   .maya-site .shotlist .project-sheet {padding:1.5rem}
-  .maya-site .continuity>div>h3 {margin-top:1.4rem}
   .maya-site .questions {grid-template-columns:1fr;gap:1.4rem}
   .maya-site .questions .plain-action {margin-top:.55rem}
   .maya-site .invitation {padding:2.55rem}
@@ -293,10 +297,10 @@
   .maya-site .instant {left:4%;top:24%;width:49%}
   .maya-site .device {height:80.2%;right:7.8%;top:8.5%;transform:rotate(5deg) scale(1.15)}
   .maya-site .story-sparks {top:5%}
-  .maya-site :is(.example-band,.continuity,.questions) {padding-block:3.3rem}
-  .maya-site :is(.edit-copy,.continuity,.invitation) :is(h2,h3)+p {margin-top:1rem}
+  .maya-site :is(.example-band,.questions) {padding-block:3.3rem}
+  .maya-site :is(.edit-copy,.invitation) :is(h2,h3)+p {margin-top:1rem}
   .maya-site .sample-edit h2 {max-width:8em}
-  .maya-site .edit-preview {width:min(90%,18rem)}
+  .maya-site .edit-preview {width:min(87%,16rem)}
   .maya-site .cut-notes {margin:1.3rem -.5rem .95rem}
   .maya-site .cut-notes button {gap:.7rem;padding:.85rem .7rem}
   .maya-site .cut-time {font-size:.76rem}
@@ -309,14 +313,14 @@
   .maya-site .invitation div {max-width:100%}
   .maya-site .invitation>.maya-mark {top:auto;bottom:1.35rem;right:1.3rem;width:4.45rem;transform:rotate(-8deg)}
   .maya-site .invitation h2 {max-width:7em}
-  .maya-site .questions details p {padding-right:0}
+  .maya-site .answers details p {padding-right:0}
   .maya-site .site-footer {display:grid;grid-template-columns:1fr auto;gap:.8rem}
   .maya-site .site-footer nav {grid-row:2;grid-column:1/-1;gap:1.75rem}
   .maya-site .site-footer small {justify-self:end}
   .maya-site .site-consent {grid-column:1/-1}
   .maya-site .site-article {font-size:1.08rem;padding-block:2.1rem 3.2rem}
   .maya-site .site-article h2 {margin-top:2.1rem}
-  .maya-site .article-note h2 {margin-top:0}
+  .maya-site :is(.article-note,.install-private) h2 {margin-top:0}
   .maya-site .install-qr {display:none}
 }
 @media (max-width:23rem) {
@@ -332,13 +336,13 @@
 
 /* The opportunity is a sample letter. The editor is local to this document. */
 .maya-site .opportunity-band {background:#e4f0e8;padding-block:clamp(3.5rem,6vw,6.5rem);margin-bottom:clamp(4rem,7vw,7rem)}
-.maya-site .opportunities {display:grid;align-items:start;grid-template-columns:1.04fr 1fr;gap:clamp(3rem,7vw,7rem)}
-.maya-site .opportunity-copy {grid-area:1/2;padding-top:clamp(.3rem,2vw,2rem)}
-.maya-site .opportunity-copy .site-label,.maya-site .lead-title .site-label {color:#32634e}
+.maya-site .opportunities {display:grid;align-items:center;grid-template-columns:1fr 1.04fr;gap:clamp(3rem,7vw,7rem)}
+.maya-site .opportunity-copy {grid-area:1/1}
+.maya-site .lead-title .site-label {color:#32634e}
 .maya-site .opportunity-copy h2 {max-width:9.25em}
-.maya-site .opportunity-copy p:not(.site-label) {font-size:clamp(1.06rem,1.35vw,1.23rem);line-height:1.55;margin-top:1.2rem;letter-spacing:-.012em;text-wrap:pretty}
-.maya-site .opportunity-copy h2+p {font-size:clamp(1.2rem,1.58vw,1.4rem);font-weight:500;line-height:1.43}
-.maya-site .opportunity-card {grid-area:1/1;padding:clamp(1.5rem,3vw,2.65rem);background:var(--paper);border-radius:1.65rem;box-shadow:0 1px 2px #1c43201a,0 1rem 3rem -1.6rem #1c432055;min-width:0}
+.maya-site .opportunity-copy p {margin-top:1.1rem;letter-spacing:-.012em;text-wrap:pretty}
+.maya-site .opportunity-copy h2+p {max-width:24em;font-size:clamp(1.2rem,1.58vw,1.4rem);font-weight:500;line-height:1.43}
+.maya-site .opportunity-card {grid-area:1/2;padding:clamp(1.5rem,3vw,2.65rem);background:var(--paper);border-radius:1.65rem;box-shadow:0 1px 2px #1c43201a,0 1rem 3rem -1.6rem #1c432055;min-width:0}
 .maya-site .lead-title {position:relative;padding-right:6.5rem}
 .maya-site .lead-title .site-label {font-size:.74rem}
 .maya-site .lead-title h3 {margin:.6rem 0 .45rem;font-size:clamp(1.6rem,2.3vw,2rem);line-height:1.1}
@@ -363,7 +367,6 @@
 @media (max-width:56rem) {
   .maya-site .opportunities {max-width:34rem;grid-template-columns:1fr;gap:2rem}
   .maya-site .opportunity-card,.maya-site .opportunity-copy {grid-area:auto}
-  .maya-site .opportunity-copy {padding-top:0}
 }
 @media (max-width:40rem) {
   .maya-site .opportunity-band {padding-block:3.3rem;margin-bottom:3.3rem}

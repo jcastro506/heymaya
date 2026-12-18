@@ -4,9 +4,24 @@
 
 - See “Your TikTok assistant.” and a specific first-post exchange. The creator has ten minutes, ice, coffee, milk and a preference to stay off camera.
 - Play, pause or scrub an eight-second silent illustration. The creator records ice first and milk second. The edit uses a glimpse of the pour, the clink of ice and the same pour held to its finish. Maya gives notes. The creator edits and posts.
-- See how Today keeps the shooting order, how preferences can help after a break and which further comparison might be worth trying. No attribution of results to a single creative choice.
+- Open the shot list alongside the sample edit. The creator films two clips in order. The three cuts tell the story. Details about preferences, control, sharing and results are in the FAQ.
 - Explore a fictional match for a cold brew roaster. The example separates a public contact from an actual commission. Pitch text is editable on the page without a form, persistence, analytics or send action. In the pilot, matches require opt-in and current source checks. A creator opens a draft in their own mail app and chooses whether to send.
 - Read invitation requirements, support, privacy and terms without signing in, sharing information, following an external link or enabling cookies. The beta takes no card. Existing paid subscriptions and the original billing-return path are separate.
+
+## Reading effort and interaction checks
+
+December 18. The invitation path goes from a sign-in and an adult confirmation to a draft that the creator sends in Messages. A first video, a name, TikTok and calendar access are optional. Support answers open on demand. A link from inside the site to a specific answer uses normal fragment navigation so the browser opens the matching disclosure. The private link guide never reads an account or a post.
+
+The local production build at 390 by 844 CSS pixels, regular text, reduced motion, no optional counters, private installation and no configured support email produced the following measurements. Baseline used the earlier design at 5cf7df9a and the same fonts, browser and settings. Visible words count only rendered main content with disclosures closed. The height includes the header and footer. The browser check uses inclusive word limits as a regression alert, not a writing goal.
+
+| Page | Earlier words | Now | Earlier height | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 615 | 255 | 5,726 | 3,702 |
+| Joining | 237 | 119 | 1,798 | 1,114 |
+| Support | 520 | 94 | 3,304 | 1,371 |
+| Ideas link | 49 | 32 | 844 | 844 |
+
+Chromium and WebKit each exercised 35 layouts, keyboard controls, plain HTML, direct help fragments, emergency pause and private link cases in local builds. The script limits internet access to loopback. A beta installation test uses a synthetic Apple link and blocks navigation before the browser could reach the store. It does not establish a live installation or a conversion rate.
 
 ## Release settings
 

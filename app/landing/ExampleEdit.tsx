@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { countOnce } from "../analytics";
 import { CoffeeScene } from "./CoffeeScene";
 
@@ -10,22 +10,22 @@ const shots = [
   {
     at: 0,
     preview: 1.2,
-    title: "Give us a glimpse.",
-    note: "Start close on the first curl of milk. Cut before it spreads.",
+    title: "Start close.",
+    note: "Cut on the first swirl.",
     alt: "A close-up of a white curl in dark coffee.",
   },
   {
     at: 2,
     preview: 3,
-    title: "Go back one step.",
-    note: "Keep the clink of the ice. Skip the whole walk to the freezer.",
+    title: "Rewind.",
+    note: "Keep the clink of the ice.",
     alt: "Ice falls into an empty glass.",
   },
   {
     at: 4,
     preview: 6.5,
     title: "Finish the pour.",
-    note: "Use the same clip again, this time until the swirl fills the glass.",
+    note: "Replay the whole swirl.",
     alt: "The milk spreads through the coffee until the glass fills with caramel swirls.",
   },
 ];
@@ -34,7 +34,7 @@ const time = (n: number) => "0:0" + Math.floor(n);
 
 /** One illustrated sample assembled for the website. It never reads the
  * visitor's camera, uploads a file or calls a model. Play only on request. */
-export function ExampleEdit({ measured }: { measured: boolean }) {
+export function ExampleEdit({ measured, children }: { measured: boolean; children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -103,7 +103,11 @@ export function ExampleEdit({ measured }: { measured: boolean }) {
   return (
     <div className="sample-edit" data-ready={ready}>
       <div className="edit-preview" style={frameStyle}>
-        <div className={"edit-frame cut-" + active} role="img" aria-label={shots[active].alt}>
+        <div
+          className={"edit-frame cut-" + active}
+          role="img"
+          aria-label={"Silent illustrated example. " + shots[active].alt}
+        >
           <Still />
           <span className="shot-chip" aria-hidden="true">
             0{active + 1} / 03
@@ -136,15 +140,11 @@ export function ExampleEdit({ measured }: { measured: boolean }) {
         </div>
       </div>
       <div className="edit-copy">
-        <p className="site-label">How it works</p>
         <h2 id="example-title">
           One coffee.
-          <br /> Three shots.
+          <br /> Two clips.
         </h2>
-        <p>
-          Film the ice and the milk pour. Send both clips in Messages and ask “where would you cut?” See how one clip
-          works twice in this silent, illustrated example.
-        </p>
+        <p>Send both in Messages. Ask Maya where to cut.</p>
         <ol className="cut-notes" aria-label="Maya’s edit notes">
           {shots.map((shot, i) => (
             <li key={shot.at}>
@@ -157,7 +157,10 @@ export function ExampleEdit({ measured }: { measured: boolean }) {
             </li>
           ))}
         </ol>
-        <p className="fine">You make the edit and decide when to post. Maya never posts for you.</p>
+        <details className="sample-plan">
+          <summary>See the sample shot list</summary>
+          {children}
+        </details>
       </div>
     </div>
   );

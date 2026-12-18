@@ -100,13 +100,13 @@ export default function Privacy() {
         Maya. You can use Maya without joining the optional study.
       </p>
       <p>
-        During the beta, <strong>Settings → Help improve Maya</strong> lets you share progress for 35 days.
-        If you join, we record which days you open a brief, work on a video, mark it posted, use Messages
-        or explore opportunities. We also count pairing, pauses, delivery and any answers you choose to share.
-        These records are linked to your account. They leave out your words, videos, contacts, locations and links.
-        The study dashboard shows group results and hides small groups. You can clear either answer or turn
-        the study off to erase your study records at any time. Reporting ends after 35 days, when those records
-        are scheduled for deletion. Your projects and conversation stay separate.
+        During the beta, <strong>Settings → Help improve Maya</strong> lets you share progress for 35 days. If you join,
+        we record which days you open a brief, work on a video, mark it posted, use Messages or explore opportunities.
+        We also count pairing, pauses, delivery and any answers you choose to share. These records are linked to your
+        account. They leave out your words, videos, contacts, locations and links. The study dashboard shows group
+        results and hides small groups. You can clear either answer or turn the study off to erase your study records at
+        any time. Reporting ends after 35 days, when those records are scheduled for deletion. Your projects and
+        conversation stay separate.
       </p>
       <p>
         On these public pages we don’t use advertising trackers or session replay. Edits to the fictional pitch on this
@@ -149,7 +149,11 @@ export default function Privacy() {
         providers may remain.
       </p>
       <p>
-        See <Link href="/support">support</Link> for help. <Contact />
+        See{" "}
+        <Link prefetch={false} href="/support">
+          support
+        </Link>{" "}
+        for help. <Contact />
       </p>
     </Article>
   );

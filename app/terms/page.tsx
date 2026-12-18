@@ -30,7 +30,7 @@ export default function Terms() {
       <h2>Messages and preferences</h2>
       <p>
         {pilot.phone} To restart check-ins after STOP, text RESUME from the same number. See{" "}
-        <Link href="/support#texts">message controls</Link> for help.
+        <a href="/support#texts">message controls</a> for help.
       </p>
 
       <h2>Your work and decisions</h2>
@@ -74,8 +74,15 @@ export default function Terms() {
         Messages.
       </p>
       <p>
-        You can leave at any time. See <Link href="/privacy">privacy</Link> for data use and deletion or{" "}
-        <Link href="/support">support</Link> to get help.
+        You can leave at any time. See{" "}
+        <Link prefetch={false} href="/privacy">
+          privacy
+        </Link>{" "}
+        for data use and deletion or{" "}
+        <Link prefetch={false} href="/support">
+          support
+        </Link>{" "}
+        to get help.
       </p>
     </Article>
   );

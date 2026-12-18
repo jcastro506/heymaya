@@ -86,7 +86,11 @@ const sink = options.receiver ? receiver() : null;
 async function open({ width = 1280, height = 800, js = true, reduced = false, privacy } = {}) {
   const context = await browser.newContext({
     ...(options.links && width <= 430 && options.browser === "webkit"
-      ? { isMobile: true, hasTouch: true, userAgent: playwright.devices["iPhone 15"].userAgent }
+      ? {
+          isMobile: true,
+          hasTouch: true,
+          userAgent: playwright.devices["iPhone 15"].userAgent,
+        }
       : {}),
     viewport: { width, height },
     locale: "en-US",
@@ -116,7 +120,10 @@ async function open({ width = 1280, height = 800, js = true, reduced = false, pr
   });
   if (privacy)
     await context.addInitScript((mode) => {
-      if (mode === "gpc") Object.defineProperty(navigator, "globalPrivacyControl", { value: true });
+      if (mode === "gpc")
+        Object.defineProperty(navigator, "globalPrivacyControl", {
+          value: true,
+        });
       if (mode === "dnt") Object.defineProperty(navigator, "doNotTrack", { value: "1" });
       if (mode === "locked")
         Object.defineProperty(window, "sessionStorage", {
@@ -151,7 +158,10 @@ async function shot(page, name, selector) {
   if (!capture) return;
   if (selector) await page.locator(selector).evaluate((el) => el.scrollIntoView({ block: "center" }));
   else await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: resolve(capture, name + ".png"), animations: "disabled" });
+  await page.screenshot({
+    path: resolve(capture, name + ".png"),
+    animations: "disabled",
+  });
 }
 
 async function layout(page) {
@@ -181,6 +191,31 @@ async function layout(page) {
   assert.deepEqual(result, [], page.url() + " " + page.viewportSize().width + "px overflow " + result.join(", "));
 }
 
+// Read the first view of each page, with disclosures closed. Count rendered
+// main copy only. Leave legal pages, navigation and screen reader labels out.
+async function readingLoad(page, path) {
+  const limit = { "/": 265, "/join": 145, "/support": 125, "/open/ideas": 40 }[path];
+  if (!limit) return;
+  const { words, height } = await page.locator("main").evaluate((main) => {
+    const extras = [...main.querySelectorAll(".sr-only,[hidden]")];
+    const original = extras.map((node) => node.getAttribute("style"));
+    try {
+      extras.forEach((node) => node.style.setProperty("display", "none", "important"));
+      return {
+        words: main.innerText.match(/[\p{L}\p{N}]+(?:[’'\-][\p{L}\p{N}]+)*/gu)?.length ?? 0,
+        height: document.documentElement.scrollHeight,
+      };
+    } finally {
+      extras.forEach((node, i) => {
+        if (original[i] === null) node.removeAttribute("style");
+        else node.setAttribute("style", original[i]);
+      });
+    }
+  });
+  if (page.viewportSize().width === 390) console.log(path + " · " + words + " words · " + height + "px");
+  assert.ok(words > 5 && words <= limit, path + " has " + words + " visible words. Expected 6–" + limit + ".");
+}
+
 async function responsive() {
   for (const [width, height] of [
     [1440, 900],
@@ -194,10 +229,16 @@ async function responsive() {
     const page = await open({ width, height, reduced: width === 320 });
     await load(page);
     await page.waitForSelector('.sample-edit[data-ready="true"]');
+    await readingLoad(page, "/");
     await shot(page, "home-" + width);
     if ([1440, 390, 320].includes(width)) {
       await shot(page, "edit-" + width, ".edit-preview");
-      await shot(page, "today-" + width, ".continuity");
+      const showPlan = page.locator(".sample-plan summary");
+      await showPlan.press("Enter");
+      assert.ok(await page.locator(".shotlist ol").isVisible());
+      await shot(page, "today-" + width, ".shotlist");
+      await layout(page);
+      await showPlan.press("Space");
       await shot(page, "opportunity-" + width, ".opportunity-card");
       await page.locator(".sample-pitch summary").click();
       await shot(page, "pitch-" + width, ".sample-pitch");
@@ -210,6 +251,7 @@ async function responsive() {
     await layout(page);
     for (const path of paths.slice(1)) {
       await load(page, path);
+      await readingLoad(page, path);
       await layout(page);
       if ([1440, 390].includes(width)) await shot(page, path.slice(1) + "-" + width);
     }
@@ -233,7 +275,8 @@ async function interactions() {
   assert.equal(await page.locator('iframe, form, [data-captcha], meta[name="apple-itunes-app"]').count(), 0);
   assert.equal(await page.locator(".site-consent").count(), options.stats ? 1 : 0);
 
-  await page.keyboard.press("Tab");
+  // With the default macOS WebKit profile, Option-Tab includes links.
+  await page.keyboard.press(options.browser === "webkit" ? "Alt+Tab" : "Tab");
   assert.equal(await page.locator(":focus").getAttribute("href"), "#main");
   await page.keyboard.press("Enter");
   await page.waitForURL(base + "/#main");
@@ -265,7 +308,9 @@ async function interactions() {
   assert.equal(await toggle.getAttribute("aria-label"), "Replay edit");
   await toggle.click();
   await page.waitForFunction(() => Number(document.querySelector(".playback input").value) < 2);
-  await page.waitForSelector('button[aria-label="Replay edit"]', { timeout: 11000 });
+  await page.waitForSelector('button[aria-label="Replay edit"]', {
+    timeout: 11000,
+  });
   assert.equal(await slider.inputValue(), "8");
   await slider.press("Home");
   assert.equal(await slider.inputValue(), "0");
@@ -292,10 +337,14 @@ async function interactions() {
   await page.waitForURL(base + "/support");
   await page.getByRole("link", { name: "ask a person" }).click();
   await page.waitForURL(base + "/support#contact");
+  await page.locator(".answers details").filter({ hasText: "Export my data" }).locator("summary").press("Enter");
   await page.getByRole("link", { name: "what gets removed" }).click();
   await page.waitForURL(base + "/privacy#retention");
   await page.locator(".site-footer").getByRole("link", { name: "Terms" }).click();
   await page.waitForURL(base + "/terms");
+  await page.getByRole("link", { name: "message controls" }).click();
+  await page.locator("#texts").waitFor({ state: "visible", timeout: 2500 });
+  await page.goto(base + "/terms");
   await page.locator(".paid-details summary").click();
   assert.match(await page.locator(".paid-details p").innerText(), /\$/);
   await page.locator(".site-nav .nav-action").click();
@@ -342,6 +391,10 @@ async function interactions() {
   assert.equal(motion, "none");
   await mobile.locator(".site-nav .nav-action").click();
   await mobile.waitForURL(base + "/join");
+  await mobile.locator(".join-help summary").click();
+  await mobile.locator('a[href="/support#invitation"]').click();
+  await mobile.locator("#invitation").waitFor({ state: "visible", timeout: 2500 });
+  await load(mobile, "/join");
   await mobile.locator(".site-nav .nav-action").click();
   await mobile.waitForURL(base + "/support");
   await mobile.context().close();
@@ -350,6 +403,8 @@ async function interactions() {
   await load(basic);
   assert.ok(await basic.locator(".cut-notes").isVisible());
   assert.ok(!(await basic.locator(".playback").isVisible()));
+  await basic.locator(".sample-plan summary").click();
+  assert.ok(await basic.locator(".shotlist ol").isVisible());
   await basic.locator(".sample-pitch summary").click();
   assert.ok(await basic.getByRole("textbox", { name: "Sample email" }).isVisible());
   await basic.locator("#faq details summary").first().click();
@@ -357,6 +412,12 @@ async function interactions() {
   await basic.locator(".site-nav .nav-action").click();
   await basic.waitForURL(base + "/join");
   assert.ok(await basic.locator("article h1").isVisible());
+  for (const hash of ["invitation", "links", "texts", "account"]) {
+    await load(basic, "/support#" + hash);
+    await basic.locator("#" + hash).waitFor({ state: "visible", timeout: 2500 });
+    await layout(basic);
+    await load(basic, "/join");
+  }
   await basic.context().close();
   console.log("Player, keyboard, mobile, reduced motion, support, billing and script-free journeys passed.");
 }
@@ -521,13 +582,14 @@ async function privateLinks() {
     assert.doesNotMatch(await page.content(), sentinel);
     assert.equal(await page.locator(".site-consent,iframe,form,meta[http-equiv=refresh]").count(), 0);
     assert.equal(await page.locator(".guide-path").count(), 1);
+    await readingLoad(page, "/open/" + to);
     await layout(page);
     await shot(page, "links-" + to + "-390");
   }
   assert.match(await page.locator(".guide-path").innerText(), /Your calendar/);
   await page.getByRole("link", { name: "Get help" }).click();
   await page.waitForURL(base + "/support#links");
-  assert.ok(await page.locator("#links").isVisible());
+  await page.locator("#links").waitFor({ state: "visible", timeout: 2500 });
   assert.deepEqual(leakedRequests, []);
   assert.deepEqual(await page.context().cookies(), []);
   await page.context().close();
@@ -570,7 +632,7 @@ async function brandAssets() {
       "body{background:#fcfbf8}",
       ".site-nav{position:absolute;top:60px;left:64px;padding:0!important}",
       ".maya-site .site-brand .maya-wordmark{width:172px;height:auto}",
-      ".site-nav nav,.site-nav .nav-action,.hero-actions,.hero-kicker,.hero-text .fine{display:none!important}",
+      ".site-nav nav,.site-nav .nav-action,.hero-actions,.hero-text .fine{display:none!important}",
       ".maya-site .site-hero{width:1072px;height:630px;padding:0}",
       ".maya-site .hero-text{padding:76px 0 0}",
       ".maya-site .hero-text h1{font-size:79px;margin:0 0 36px}",

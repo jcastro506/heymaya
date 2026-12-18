@@ -17,11 +17,14 @@ export function countOnce(name: SiteEvent) {
   try {
     if (!allowed() || sessionStorage.getItem(key) !== "yes" || sessionStorage.getItem(key + "-" + name)) return;
     sessionStorage.setItem(key + "-" + name, "1");
-    void fetch("/api/site-usage", {
+    // WebKit sends an opaque Origin on same-origin mode POSTs with no-referrer.
+    // Pin the endpoint to this origin and reject redirects. CORS mode retains
+    // the Origin for the server's exact comparison without disclosing a URL.
+    void fetch(new URL("/api/site-usage", window.location.origin), {
       method: "POST",
       credentials: "omit",
       referrerPolicy: "no-referrer",
-      mode: "same-origin",
+      mode: "cors",
       redirect: "error",
       headers: { "Content-Type": "text/plain", "X-Maya-Opt-In": "yes" },
       body: name,

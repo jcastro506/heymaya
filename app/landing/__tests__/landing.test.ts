@@ -34,19 +34,20 @@ describe("the invitation-only site", () => {
   it("tells one coherent, specific story and labels the sample", () => {
     const text = copy(home());
     expect(text).toContain("Your TikTok assistant.");
-    expect(text).toContain("For your first post and beyond");
-    expect(text).toContain("watch your rough cut to suggest one edit");
+    expect(text).toContain("Can I start from zero?");
+    expect(text).toContain("feedback on your rough cut");
     expect(text).toContain("Try a sample edit");
     expect(text).toContain("No followers needed");
-    expect(text).toContain("Coming back after a break?");
-    expect(text).toMatch(/10 mins.*ice, coffee, milk.*no face today/);
+    expect(text).toContain("How does Maya learn my style?");
+    expect(text).toMatch(/10 mins.*iced coffee.*no face/);
     expect(text).toContain("ice hitting the glass");
     expect(text).toContain("milk pour");
     expect(text).toContain("clink of the ice");
-    expect(text).toContain("Use the same clip again");
+    expect(text).toContain("Replay the whole swirl.");
+    expect(text).toContain("Film the ice falling in.");
     expect(text.indexOf("Film the ice falling in.")).toBeLessThan(text.indexOf("Stop recording. Add the coffee."));
     expect(text.indexOf("Stop recording. Add the coffee.")).toBeLessThan(text.indexOf("Film the milk pour."));
-    expect(text).toContain("illustrated example");
+    expect(home()).toContain("Silent illustrated example.");
     expect(text).toContain("Views alone");
     expect(text).toContain("Today");
     expect(text).toContain("Messages");
@@ -55,9 +56,10 @@ describe("the invitation-only site", () => {
   it("shows a beginner why a lead fits, what is unknown and how an optional pitch works", () => {
     const html = home(),
       text = copy(html);
-    expect(html.indexOf('id="opportunities"')).toBeGreaterThan(html.indexOf('id="continuity-title"'));
+    expect(html).toContain('id="example"');
+    expect(html.indexOf('id="opportunities"')).toBeGreaterThan(html.indexOf('id="example"'));
     expect(html.indexOf('id="opportunities"')).toBeLessThan(html.indexOf('id="beta"'));
-    expect(text).toContain("Find brands that fit your videos.");
+    expect(text).toContain("Find brands that fit.");
     expect(text).toContain("Your first clip can be a sample");
     expect(text).toContain("Fictional example");
     expect(text).toContain("Cold inquiry");
@@ -100,8 +102,10 @@ describe("the invitation-only site", () => {
   });
   it("keeps the script-free shot list available and provides reduced-motion styles", () => {
     const html = home();
-    expect(html).toContain("Give us a glimpse.");
-    expect(html).toContain("Go back one step.");
+    expect(html).toContain('<details class="sample-plan">');
+    expect(html).toContain("See the sample shot list");
+    expect(html).toContain("Start close.");
+    expect(html).toContain("Rewind.");
     expect(html).toContain("Finish the pour.");
     expect(readFileSync(new URL("../landing.css", import.meta.url), "utf8")).toContain("prefers-reduced-motion");
   });
@@ -110,6 +114,10 @@ describe("the invitation-only site", () => {
     expect(copy(html)).toContain("private installation link");
     expect(copy(html)).toContain("code in the app");
     expect(copy(html)).toContain("payment screen");
+    expect(copy(html)).toContain("Open Messages and press Send.");
+    expect(copy(html)).toContain("No TikTok account needed.");
+    expect(copy(html)).not.toMatch(/pick a first video|enter your name/i);
+    expect(copy(html)).toContain("Message and data rates may apply");
     expect(html).not.toMatch(/href="\/join|install-qr|apple\.com|<form|mailto:|checkout/);
   });
   it.each([
@@ -158,12 +166,19 @@ describe("the invitation-only site", () => {
   });
   it("never includes a shared item’s ID or installs based on a private link", async () => {
     vi.stubEnv("NEXT_PUBLIC_APP_STORE_URL", "https://example.invalid/download");
-    const html = renderToStaticMarkup(await OpenGuide({ params: Promise.resolve({ guide: "private-item-id" }) }));
+    const html = renderToStaticMarkup(
+      await OpenGuide({
+        params: Promise.resolve({ guide: "private-item-id" }),
+      }),
+    );
     expect(html).toContain('href="/join"');
     expect(html).not.toMatch(/private-item-id|example.invalid|Ask Maya for an invite/);
   });
   it("uses a canonical production origin while the invitation page stays out of search", () => {
-    expect(siteMetadata("/join", "Invite", "desc").robots).toEqual({ index: false, follow: false });
+    expect(siteMetadata("/join", "Invite", "desc").robots).toEqual({
+      index: false,
+      follow: false,
+    });
     expect(String(siteMetadata("/support", "Support", "desc").alternates?.canonical)).toBe(
       "https://hey-maya.ai/support",
     );

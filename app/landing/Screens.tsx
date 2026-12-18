@@ -55,17 +55,16 @@ export function PhoneScene() {
           <div className="sample-thread">
             <small>Messages</small>
             <p className="from-me">
-              <span className="sr-only">You. </span>10 mins. ice, coffee, milk. no face today. ideas?
+              <span className="sr-only">You. </span>10 mins. iced coffee. no face. ideas?
             </p>
             <p className="from-maya">
-              <span className="sr-only">Maya. </span>record ice hitting the glass, then the milk pour. cut on the first
-              swirl.
+              <span className="sr-only">Maya. </span>ice hitting the glass. then a close-up of the milk pour.
             </p>
             <p className="from-me">
-              <span className="sr-only">You. </span>wait, why cut there?
+              <span className="sr-only">You. </span>what goes first?
             </p>
             <p className="from-maya">
-              <span className="sr-only">Maya. </span>that peek makes me want to see the full pour. save it for the end.
+              <span className="sr-only">Maya. </span>a flash of the swirl. save the full pour for the end.
             </p>
           </div>
           <div className="compose" aria-hidden="true">

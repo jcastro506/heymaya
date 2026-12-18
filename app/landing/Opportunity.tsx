@@ -87,20 +87,9 @@ export function Opportunity() {
     <section id="opportunities" className="opportunity-band" aria-labelledby="opportunity-title">
       <div className="site-width opportunities">
         <div className="opportunity-copy">
-          <p className="site-label">Brand opportunities</p>
-          <h2 id="opportunity-title">Find brands that fit your videos.</h2>
-          <p>
-            Your first clip can be a sample. That coffee video shows how you’d film a product, even if your following is
-            small.
-          </p>
-          <p>
-            Pick a topic in Deals. Maya checks selected official program pages, explains the match and flags what’s
-            still unknown. Check once or weekly. Results stay in the app.
-          </p>
-          <p>
-            When a brand invites email, you can edit a pitch and open it in your mail app, including Gmail if it’s your
-            default. <strong>You decide whether to send.</strong> Maya doesn’t need your inbox.
-          </p>
+          <h2 id="opportunity-title">Find brands that fit.</h2>
+          <p>Your first clip can be a sample. Maya finds creator programs, explains the match and helps you pitch.</p>
+          <p className="fine">You decide whether to send.</p>
         </div>
         <article className="opportunity-card" aria-label="Fictional example of a brand opportunity">
           <div className="lead-title">
@@ -111,13 +100,9 @@ export function Opportunity() {
           </div>
           <dl>
             <dt>Why it fits</dt>
-            <dd>
-              You picked Food &amp; recipes. Your hands-only pour shows the color change when milk hits cold brew.
-            </dd>
-            <dt>Public contact</dt>
-            <dd>The roaster’s creator page invites email inquiries with a video sample.</dd>
-            <dt>Check first</dt>
-            <dd>No confirmed brief or budget. Ask who qualifies and where they’d use your video.</dd>
+            <dd>Your hands-only pour shows off the cold brew as the milk swirls in.</dd>
+            <dt>Before you pitch</dt>
+            <dd>They accept samples by email. No confirmed brief or budget.</dd>
           </dl>
           <SamplePitch />
         </article>
