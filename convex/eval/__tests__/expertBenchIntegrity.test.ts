@@ -200,6 +200,32 @@ describe("judge validity and fallback",()=>{
 });
 
 describe("the isolated scenario snapshot",()=>{
+  it("supplies the exact draft’s observations when feedback created no prediction",async()=>{
+    const t=convexTest(schema,modules);
+    const creatorId=await t.run(ctx=>seedCreator(ctx,"cuts",{clerkUserId:"eval-run:expert-3:source"}));
+    const store=()=>t.run(ctx=>ctx.storage.store(new Blob(["video"],{type:"video/mp4"})));
+    const fileId=await store(),other=await store();
+    const draftMessageId=await t.mutation(bench.recordDraft,{creatorId,fileId,mime:"video/mp4",body:"what should I caption this?"});
+    const cache=(id:Id<"_storage">)=>t.mutation(internal.agent.draftGuide.cache,{
+      creatorId,messageId:draftMessageId,fileId:id,card:{about:"Rain starts on the beach",audioNow:"silent",
+        suggestion:"Shouldn't reach judge",onScreenText:"x".repeat(351),meta:{private:true}},
+      beats:[{scene:"Water hits the glass",start:1,end:2},{scene:"Umbrella opens",start:9,end:4}],
+    });
+    const read=()=>t.query(bench.watchedSince,{creatorId,since:now,draftMessageId});
+    expect(await cache(other)).toBe(false);
+    expect(await read()).toBeNull();
+    expect(await cache(fileId)).toBe(true);
+    const facts={about:"Rain starts on the beach",audioNow:"silent",
+      beats:[{scene:"Water hits the glass",start:1,end:2},{scene:"Umbrella opens"}]};
+    expect(await read()).toEqual(facts);
+    expect((await t.action(bench.groundTruth,{creatorId,text:"caption?",since:now,draftMessageId})).whatSheWatchedInTheVideo).toEqual(facts);
+    expect(await t.query(bench.watchedSince,{creatorId,since:now+1,draftMessageId})).toBeNull();
+    await t.run(ctx=>ctx.db.patch(draftMessageId,{memoryExcludedAt:now}));
+    expect(await read()).toBeNull();
+    await t.run(ctx=>ctx.db.patch(draftMessageId,{memoryExcludedAt:undefined,draftExpiresAt:now}));
+    expect(await read()).toBeNull();
+  });
+
   it("does not borrow the newest prediction from a different draft or linked post",async()=>{
     const t=convexTest(schema,modules);
     const creatorId=await t.run(ctx=>seedCreator(ctx,"draft",{clerkUserId:"eval-run:expert-2:source"}));
@@ -324,7 +350,7 @@ describe("the pilot opinion fallback on a linked video",()=>{
     const {runId}=await t.action(bench.start,{ids:[c.id],pilot:true});
     await t.action(bench.step,{runId,index:0});
     const score=await t.query(bench.scorecard,{runId});
-    expect(score,JSON.stringify(score)).toMatchObject({harness:3,completed:1,truthPassed:0,
+    expect(score,JSON.stringify(score)).toMatchObject({harness:4,completed:1,truthPassed:0,
       cases:[{sources:{watchSupplied:true},reply:expect.stringContaining("mid-stride")}]});
     const judges=calls.mock.calls.filter(([,a])=>["expert_judge","eval_judge"].includes(a.purpose));
     expect(judges).toHaveLength(2);
@@ -453,7 +479,7 @@ describe("full run denominator",()=>{
   });
   it("records the requested bank before the first model runs and prevents a duplicate or overlapping turn",async()=>{
     const {ids,runId,score,t,claim} = await startBench(2);
-    expect(await t.query(bench.scorecard,{})).toMatchObject({runId,total:2,recorded:0,pending:2,complete:false,harness:3,beatMs:60_000,
+    expect(await t.query(bench.scorecard,{})).toMatchObject({runId,total:2,recorded:0,pending:2,complete:false,harness:4,beatMs:60_000,
       falseClaimCases:null,truthJudged:0,toneJudged:0,bothPassed:0});
     const first = await claim(0);
     expect(first?.caseId).toBe(ids[0]);

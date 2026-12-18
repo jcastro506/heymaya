@@ -1,8 +1,8 @@
 # iPhone Release preflight
 
-**18 December 2026 UTC.** Two local, signed Release archives succeeded for generic iOS. The second included the missing first-party privacy files and produced a private development IPA. Distribution still awaits SDK privacy review, device testing and App Store Connect validation.
+**18 December 2026 UTC.** The latest signed archive is **0.1.0 (2098)**, built from the iPhone sources at `39d15fa8`. It includes the separate consent controls and a private development IPA. Strict signature verification passed for the archive and exported app, including extensions. Their configured backend is staging. See the [distribution handoff](APPLE_HANDOFF.md) for SDK privacy review, physical testing and App Store Connect validation.
 
-## What shipped in the archives
+## Earlier archive comparison
 
 The baseline used a clean export of `987096de`. A second clean export added only the [XcodeGen resource entries](../../apps/ios/project.yml) and the two manifest files below. Both used Xcode 27.3, XcodeGen 2.44.1, the existing private signing configuration and separate local package caches. No developer account settings, registrations or profiles changed. No simulator, physical device, upload or invitation was involved.
 

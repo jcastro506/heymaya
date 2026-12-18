@@ -252,8 +252,26 @@ export const groundTruth = internalAction({
   },
 });
 
-/** Drafts are separate from links. A prediction can supply observations
- * only for the exact file on this turn, never the persona's latest post. */
+/** Finish and cut feedback use the attachment's own watch without making
+ * a prediction. Pass only the bounded observations to the two judges. */
+function draftFacts(watch: NonNullable<Doc<"messages">["draftWatch"]>) {
+  const raw:unknown=watch.card;
+  if (!object(raw)) return null;
+  const facts:Record<string,unknown>={};
+  for (const name of ["about","hook","payoff","onScreenText","spokenWords","audioNow","audioDescription","mood","energy"]) {
+    const value=raw[name];
+    if (typeof value==="string" && value.trim() && value.length<=350) facts[name]=value;
+  }
+  const beats=watch.beats.slice(0,6).flatMap(({scene,start,end})=>{
+    if (!scene.trim() || scene.length>350) return [];
+    const timed=typeof start==="number" && typeof end==="number" && start>=0 && end>start && Number.isFinite(end);
+    return [timed ? {scene,start,end} : {scene}];
+  });
+  return facts.about && beats.length ? {...facts,beats} : null;
+}
+
+/** Only the current inbound draft can supply an observation, never a
+ * different file or the persona's latest post. */
 export const watchedSince = internalQuery({
   args: { creatorId: v.id("creators"), since: v.number(), draftMessageId:v.id("messages") },
   handler: async (ctx, a): Promise<unknown> => {
@@ -261,6 +279,7 @@ export const watchedSince = internalQuery({
     const m=await ctx.db.get(a.draftMessageId);
     if (!m || m.creatorId!==a.creatorId || m.direction!=="in" || m.kind!=="file" || !m.fileId ||
         m.ts<a.since || m.ts>Date.now() || m.withdrawnAt || m.memoryExcludedAt || !m.draftExpiresAt || m.draftExpiresAt<=Date.now()) return null;
+    if (m.draftWatch) return draftFacts(m.draftWatch);
     const rows=await ctx.db.query("predictions").withIndex("by_creator",q=>q.eq("creatorId",a.creatorId)
       .gte("createdAt",m.ts).lte("createdAt",Date.now())).take(11);
     if (rows.length>10) return null;
@@ -545,7 +564,7 @@ export const makePartner = internalMutation({
 const RUN_PREFIX = "eval:expert:run:";
 const LATEST = "eval:expert:latest";
 const CASE_WAIT_MS = 12*60_000;
-const HARNESS_VERSION = 3;
+const HARNESS_VERSION = 4;
 type BenchRun = {runId:string; ids:string[]; creators:Record<string,Id<"creators">>; pilot:boolean;
   beatMs:number; next:number; lastStarted:number; rubric:string; syntheticModels:boolean; harness:number;
   labels:Record<string,Pick<ExpertCase,"situation"|"labelStatus"|"requiresQuestion"|"safety">>};

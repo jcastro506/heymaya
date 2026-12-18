@@ -5,7 +5,7 @@ import { seedCreator } from "../../../tests/lib/creatorRow";
 import { internal } from "../../_generated/api";
 import schema from "../../schema";
 import { creatorAdvice } from "../creatorAdvice";
-import { comparison, facts } from "../profile";
+import { comparison, facts, growthComparison } from "../profile";
 import { creatorRewardsReference, PLATFORM_FACTS } from "../../knowledge/platforms";
 
 describe("advice with money at stake", () => {
@@ -120,6 +120,25 @@ describe("fair comparisons", () => {
     expect(comparison("studio", f, { n: 3, medianSec: 24 })).toBeNull();
     expect(comparison("studio", facts(sample.slice(1)), { n: 6, medianSec: 24 })).toBeNull();
   });
+  it("answers broad growth comparisons from observed durations and makes the limit explicit", () => {
+    const ask = "How is @Some.One growing so quickly compared with me?";
+    const measured = comparison("some.one", facts(sample), { n: 8, medianSec: 4 });
+    expect(growthComparison(ask, "some.one", measured)).toMatch(/10s across 5.*4s across 8.*can’t see their follower growth[\s\S]*extra beat/);
+    expect(growthComparison(ask, "another", measured)).toBeNull();
+    expect(growthComparison(ask, "some.one", null)).toBeNull();
+  });
+
+  it.each([
+    "Does @studio use a spoken hook to grow?",
+    "Why is @studio growing from paid ads?",
+    "Why are @studio and @studio2 both blowing up?",
+    "Is @studio posting more often to grow?",
+    "How does @studio film that?",
+    "What else besides length explains @studio's growth?",
+  ])("leaves a more specific question for investigation (%s)", question => {
+    expect(growthComparison(question, "studio", "measured")).toBeNull();
+  });
+
   it("measures only this creator’s recent unpromoted TikToks", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run(async (ctx) => {

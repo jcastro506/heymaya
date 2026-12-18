@@ -29,3 +29,11 @@ For an unpaired local expert clone, the link handler can return the card used fo
 Read `sources.watchSupplied` as whether both judges received a video observation. A true value can include a reused watch. It says nothing about whether the observation is accurate or when the clip was downloaded. A false value means the observation field was empty or omitted. Older runs have no such signal. Draft edit notes and successful tool results remain separate evidence.
 
 Each reply row goes through the same bubble splitter as phone delivery. The judges, checks and displayed reply see the texts in order, separated by blank lines. Literal dashes within a text stay intact. The scorecard still limits its reply preview to 600 characters.
+
+## Harness 4
+
+The draft feedback path stores a watch on the attachment and can answer without making a prediction. In older runs this left judges without the scene observations. For a newly attached draft in the current case, version 4 first checks that message's creator, file, direction, timestamps, expiry, withdrawal and memory controls. Only a short list of observation fields and up to six scene descriptions are supplied. The existing prediction path remains for a draft without a saved watch. No additional copy of the file or raw watch is added to the scorecard.
+
+For links, `sources.linkedReadingSupplied` reports whether the judges received the observed view count for that specific post and turn. It is independent of `sources.watchSupplied`. A view count cannot establish what someone saw or heard. Older runs can lack either field.
+
+Keep the legacy draft labels visible. B7 asks for three captions and sound recommendations even on a silent upload or a request only for feedback and a caption. Today Maya gives a first reaction to an unprompted clip and saves music searches for someone who asks. Compare the draft scores with the [actual product behavior](DRAFTS.md) and inspect any unsupported detail separately. The scoring rubric and its checks did not change with this evidence update.

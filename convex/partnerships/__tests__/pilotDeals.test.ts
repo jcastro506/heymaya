@@ -652,9 +652,9 @@ describe("Local pilot rehearsal", () => {
       const auth = f.t.withIdentity({ subject: "u_pilot-" + idx });
       await auth.mutation(deals.update, { owner, revision: 0, op: "check", topic: idx % 2 === 0 ? "food" : "outdoors" });
     }
-    // Let colliding first requests poll the lease holder.
-    for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(1000);
-    await f.t.finishInProgressScheduledFunctions();
+    // Workers can enter lease backoff after the initial timer tick. Keep
+    // advancing while jobs run, so late pollers can wake on slower CI hosts.
+    await f.t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(10));
     const states = await Promise.all(
       users.map(async (owner, idx) => {
         const auth = f.t.withIdentity({ subject: "u_pilot-" + idx });
