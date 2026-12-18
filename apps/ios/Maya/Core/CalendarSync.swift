@@ -214,10 +214,9 @@ enum CalendarSync {
   /// Make the calendar match the plan: create or update each booked session, remove dropped ones, and notice
   /// the ones they moved or deleted. Returns what changed, for the server. Separate so it can be tested
   /// against a real event store.
-  static func apply(_ plan: Plan, in store: EKEventStore, into calendar: EKCalendar? = nil, memory: [String: [Double]] = [:]) -> Result {
+  static func apply(_ plan: Plan, in store: EKEventStore, into target: EKCalendar, memory: [String: [Double]] = [:]) -> Result {
     var out = Result(memory: memory)
-    guard plan.status == "granted", let target = calendar ?? store.defaultCalendarForNewEvents,
-          target.allowsContentModifications else { return out }
+    guard plan.status == "granted", target.allowsContentModifications, target.allowedEntityTypes.contains(.event) else { return out }
     let ms = { (d: Date) in d.timeIntervalSince1970 * 1000 }
     // Each record must name its own exact marker. EventKit can recycle an id.
     // A stale or hostile event id must never modify a personal appointment.
