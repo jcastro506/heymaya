@@ -9,7 +9,9 @@ import * as model from "../../core/llm";
 import {creatorAdvice} from "../../agent/creatorAdvice";
 import {REGISTRY} from "../../agent/registry";
 import {PLATFORM_FACTS} from "../../knowledge/platforms";
-import {caseVerdict,EXPERT_CASES,expertEvidence,judgeExpertReply} from "../expertBench";
+import {caseVerdict,EXPERT_CASES,expertEvidence,judgeExpertReply,watchForTurn} from "../expertBench";
+import {readKey} from "../../reads/key";
+import {splitParts} from "../../core/envelope";
 
 const bench = internal.eval.expertBench;
 const now = Date.UTC(2026,11,18,2);
@@ -39,6 +41,39 @@ afterEach(()=>{
 });
 
 describe("the evidence actually available to each expert judge",()=>{
+  it("judges all delivered bubbles without treating the internal delimiter as text",async()=>{
+    const calls = vi.spyOn(model,"callModel").mockResolvedValueOnce(answer(truth))
+      .mockResolvedValueOnce(answer({...tone,wouldSend:0}));
+    const body = "The lid slides away.\n --- \nTry the same reveal with your bowl.\n---\nInline---dashes and 9311 views.";
+    const shown = splitParts(body).join("\n\n");
+    const result = await invoke(low,body);
+    const [facts,voice] = calls.mock.calls.map(([,a])=>JSON.parse(String(a.messages[1].content)));
+    expect(facts.reply).toBe(shown);
+    expect(voice.message).toBe(shown);
+    expect(shown).toContain("Inline---dashes and 9311 views.");
+    expect(shown).not.toMatch(/^\s*---\s*$/m);
+    expect(result.checks.find(c=>c.name==="numbers_grounded")?.pass).toBe(false);
+    expect(result.pass).toBe(false);
+  });
+  it("uses only this turn's exact video and strips unrelated claims from the observation",()=>{
+    const url = low.text.match(/https:\S+/)![0];
+    const postId = url.split("/").at(-1);
+    const card = {platform:"tiktok",postId,firstSecond:"A lid moves.",stats:{views:9472},caption:"private copy",
+      beats:[{atSec:4,what:"A bowl appears.",extra:"secret"}],hook:{secondsToHook:1,guess:3813,spokenLine:9681},
+      craft:{transitions:["Cut to plate",null,{extra:"not evidence"}]}};
+    const watch = {messageId:"same",url:url+"?track=ignored",card};
+    expect(watchForTurn(low.text,"same",watch)).toEqual({
+      firstSecond:card.firstSecond,beats:[{atSec:4,what:"A bowl appears."}],hook:{secondsToHook:1},craft:{transitions:["Cut to plate"]},
+    });
+    for(const wrong of [
+      undefined,{...watch,messageId:"different"},{...watch,url:url.replace(/@[^/]+/,"@other")},
+      {...watch,url:url.replace("/video/","/photo/")},{...watch,url:url+"1"},
+      {...watch,card:{...card,postId:"wrong"}},{...watch,card:{...card,platform:"other"}},
+      {...watch,card:{firstSecond:"unknown",stats:card.stats}},
+    ]) expect(watchForTurn(low.text,"same",wrong)).toBeNull();
+    expect(watchForTurn(low.text+" "+url,"same",watch)).toBeNull();
+    expect(watchForTurn("no link","same",watch)).toBeNull();
+  });
   it("keeps tool results, dates and linked facts despite a long ledger or oversized background field",async()=>{
     const calls = vi.spyOn(model,"callModel").mockResolvedValueOnce(answer(truth)).mockResolvedValueOnce(answer(tone));
     const trace = {costs:[{kind:"ledger".repeat(4000)}],toolResults:[
@@ -153,6 +188,27 @@ describe("judge validity and fallback",()=>{
 });
 
 describe("the isolated scenario snapshot",()=>{
+  it("does not borrow the newest prediction from a different draft or linked post",async()=>{
+    const t=convexTest(schema,modules);
+    const creatorId=await t.run(ctx=>seedCreator(ctx,"draft",{clerkUserId:"eval-run:expert-2:source"}));
+    const store=()=>t.run(ctx=>ctx.storage.store(new Blob(["placeholder"],{type:"video/mp4"})));
+    const fileId=await store(),other=await store();
+    const draftMessageId=await t.mutation(bench.recordDraft,{creatorId,fileId,mime:"video/mp4",body:"how is this?"});
+    const observation=(draftFileId:Id<"_storage">,firstSecond:string,createdAt:number)=>t.run(ctx=>ctx.db.insert("predictions",{
+      creatorId,subject:{draftFileId},createdAt,confidence:"fine",expectedMultiple:1,opinion:{watched:{firstSecond}},
+      produced:{model:"fixture",skillVersion:"test",thresholdsVersion:"test"},
+    }));
+    await observation(fileId,"Old observation",now-1);
+    await observation(fileId,"Future observation",now+50);
+    await observation(other,"Other footage",now);
+    const read=()=>t.query(bench.watchedSince,{creatorId,since:now,draftMessageId});
+    expect(await read()).toBeNull();
+    await observation(fileId,"Rain on the glass",now);
+    expect(await read()).toEqual({firstSecond:"Rain on the glass"});
+    expect(await t.action(bench.groundTruth,{creatorId,text:low.text,since:now})).toMatchObject({whatSheWatchedInTheVideo:null});
+    await t.run(ctx=>ctx.db.patch(draftMessageId,{withdrawnAt:now}));
+    expect(await read()).toBeNull();
+  });
   it("dates the exact linked post, omits disconnected imports and ignores withdrawn memory and future traces",async()=>{
     const t = convexTest(schema,modules);
     const url = "https://www.tiktok.com/@fixture/video/7654321000000000001";
@@ -206,6 +262,87 @@ describe("the isolated scenario snapshot",()=>{
   });
 });
 
+describe("the pilot opinion fallback on a linked video",()=>{
+  const c=example("a1-own-viral");
+  const url=c.text.match(/https:\S+/)![0];
+  const [,handle,postId]=url.match(/@([^/]+)\/video\/(\d+)/)!;
+  const opening="A runner is jogging along a marked path.";
+
+  async function linked(clerkUserId:string,flags:Record<string,unknown>={}) {
+    vi.stubEnv("ENVIRONMENT_NAME","local");
+    vi.stubEnv("EVAL_FAKES","1");
+    vi.stubEnv("SCRAPE_FIXTURES",undefined);
+    vi.stubEnv("MODEL_FAKE","1");
+    for(const key of ["LINQ_API_KEY","CLAW_API_KEY","TELEGRAM_BOT_TOKEN","GEMINI_API_KEY","GOOGLE_API_KEY"])
+      vi.stubEnv(key,"");
+    const calls=vi.spyOn(model,"callModel").mockImplementation(async(_ctx,a)=>{
+      if (a.purpose==="expert_judge") return answer({...truth,askedWhenNeeded:true,falseClaims:["negative control"]});
+      if (a.purpose==="eval_judge") return answer(tone);
+      // Both the writer and its retry fail to provide a grounded opinion.
+      return answer({});
+    });
+    const t=convexTest(schema,modules);
+    const owner=await t.run(async ctx=>{
+      const creatorId=await seedCreator(ctx,"linked",{clerkUserId,handles:{tiktok:handle},...flags});
+      const ownPostId=await ctx.db.insert("ownPosts",{creatorId,postId,url,platform:"tiktok",source:"scrape",
+        contentType:"video",caption:"Fixture clip",hashtags:[],metrics:{views:2145,likes:3,shares:2,comments:1},
+        createTime:now-6*day,metricsAsOf:now});
+      for(let i=0;i<8;i++) await ctx.db.insert("ownPosts",{
+        creatorId,postId:postId+i,url:url+i,platform:"tiktok",source:"scrape",
+        contentType:"video",caption:"Baseline",hashtags:[],metrics:{views:400,likes:1,shares:0,comments:0},
+        createTime:now-(7+i)*day,metricsAsOf:now,
+      });
+      await ctx.db.insert("ownPostReads",{creatorId,ownPostId,depth:"watch",createdAt:now-day,
+        produced:{skillVersion:"watch-1",model:"fixture",thresholdsVersion:"test"},
+        card:{postId,platform:"tiktok",firstSecond:opening,stats:{views:87931},secret:"not-a-source"}});
+      const params={platform:"tiktok",url};
+      await ctx.db.insert("readCache",{kind:"post.info",key:readKey("post.info",params),params,fetchedAt:now,expiresAt:now+day,
+        value:{...params,mediaType:"video",visibility:"public",postId,authorHandle:handle,videoUrl:"https://media.invalid/example",
+          metrics:{viewCount:2145},postedAt:now-6*day}});
+      return creatorId;
+    });
+    return {t,owner,calls};
+  }
+
+  it("passes the exact card to both judges when the phone fallback creates no prediction",async()=>{
+    const {t,calls}=await linked("eval:"+handle);
+    const {runId}=await t.action(bench.start,{ids:[c.id],pilot:true});
+    await t.action(bench.step,{runId,index:0});
+    const score=await t.query(bench.scorecard,{runId});
+    expect(score,JSON.stringify(score)).toMatchObject({harness:3,completed:1,truthPassed:0,
+      cases:[{sources:{watchSupplied:true},reply:expect.stringContaining("mid-stride")}]});
+    const judges=calls.mock.calls.filter(([,a])=>["expert_judge","eval_judge"].includes(a.purpose));
+    expect(judges).toHaveLength(2);
+    for(const [,judge] of judges) {
+      const body=String(judge.messages[1].content);
+      const input=JSON.parse(body);
+      expect(input.reply ?? input.message).toBe(score.cases[0].reply);
+      expect(input.factsSheHad.whatSheWatchedInTheVideo).toEqual({firstSecond:opening});
+      expect(body).not.toMatch(/---|87931|not-a-source|media\.invalid/);
+    }
+    expect(await t.run(ctx=>ctx.db.query("predictions").collect())).toEqual([]);
+    const result=await t.run(ctx=>ctx.db.query("evalRuns").unique());
+    expect(JSON.stringify(result?.trace)).not.toMatch(/firstSecond|not-a-source|87931/);
+  });
+
+  it.each([
+    ["regular member","local","u_member",{}],
+    ["other suite","local","eval-run:other:source",{}],
+    ["a paired clone","local","eval-run:expert-2:source",{channel:{paired:true}}],
+    ["a clone with a phone","local","eval-run:expert-2:source",{phone:"+12025550169"}],
+    ["outside development","staging","eval-run:expert-2:source",{}],
+  ] as const)("does not return a transient observation for %s",async(_case,environment,clerkUserId,flags)=>{
+    const {t,owner,calls}=await linked(clerkUserId,{...flags,beta:{slot:1,joinedAt:now,adultConfirmedAt:now}});
+    vi.stubEnv("ENVIRONMENT_NAME",environment);
+    const {messageId}=await t.mutation(internal.core.messages.recordInbound,{creatorId:owner,surface:"telegram",body:c.text});
+    const result=await t.action(internal.agent.converse.run,{creatorId:owner,messageId});
+    const writer=calls.mock.calls.find(([,a])=>a.purpose==="opinion_retry");
+    expect(writer?.[1].messages[1].content).toContain(opening);
+    expect(result.ok).toBe(true);
+    expect(result).not.toHaveProperty("evalWatch");
+  });
+});
+
 const selected = EXPERT_CASES.filter(c=>c.persona && c.partner).slice(0,9);
 async function startBench(count=selected.length) {
   const t = convexTest(schema,modules);
@@ -254,7 +391,7 @@ describe("full run denominator",()=>{
   });
   it("records the requested bank before the first model runs and prevents a duplicate or overlapping turn",async()=>{
     const {ids,runId,score,t,claim} = await startBench(2);
-    expect(await t.query(bench.scorecard,{})).toMatchObject({runId,total:2,recorded:0,pending:2,complete:false,harness:2,beatMs:60_000,
+    expect(await t.query(bench.scorecard,{})).toMatchObject({runId,total:2,recorded:0,pending:2,complete:false,harness:3,beatMs:60_000,
       falseClaimCases:null,truthJudged:0,toneJudged:0,bothPassed:0});
     const first = await claim(0);
     expect(first?.caseId).toBe(ids[0]);

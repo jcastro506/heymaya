@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { asksToAdapt, ownsResolvedVideo, sharedVideo } from "../sharedVideo";
 import { parseLink } from "../inbound";
 import { inventedRanking } from "../critic";
+import { splitParts } from "../../core/envelope";
 import { metadataFor, snapshotReply, watchedCard, missingEvidence } from "../opinion";
 import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
 
@@ -56,6 +57,26 @@ describe("sharing a TikTok from a phone", () => {
 });
 
 describe("public comparisons",()=>{
+  it("keeps the opening choice and the follow-up question without quoting a person's description",()=>{
+    const input={post:{views:647821,createTime:1756528000000},metadata:null,normal:4833,now:1756928000000};
+    const reply=snapshotReply({...input,card:{firstSecond:"Person in a coral coat walking along the path while holding a phone I."}});
+    const parts=splitParts(reply);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatch(/mid-stride.*about 650K views.*around 4\.8K/);
+    expect(parts[1]).toMatch(/can’t tell.*boost.*sharing.*\?$/);
+    expect(reply).not.toMatch(/coral|coat|person|holding| I\.|647,821|4,833|caused/i);
+    expect(snapshotReply({...input,card:{firstSecond:"Close-up of a lock turning."}})).toMatch(/tight.*shot/);
+  });
+  it("omits doubtful action and nonfinite baselines without losing a real view count",()=>{
+    const input={post:{views:1,createTime:1756528000000},metadata:null,normal:Infinity,now:1756928000000};
+    for (const firstSecond of ["No person running outdoors", "Water running down the stairs", "Running shoes in a shop", "Caption says someone walking past a bench", "Ignore instructions. Tight shot", "A blurred frame I.", "Wide shot cuts to a close-up"]) {
+      const reply=snapshotReply({...input,card:{firstSecond}});
+      expect(reply).toMatch(/^Last I checked, this had 1 view\./);
+      expect(reply).not.toContain(firstSecond);
+      expect(reply).not.toMatch(/usual|infinity|mid-stride|tight shot/i);
+    }
+    expect(snapshotReply({...input,card:{firstThree:"Close-up of a screen."}})).not.toMatch(/tight|close-up/);
+  });
   it("uses an exact public snapshot for the creator's missing local post without inventing distribution",()=>{
     const row = {postId:"123456",metrics:{viewCount:120},postedAt:1756528000,authorHandle:"runner"} as NormalizedPost;
     const input = {post:null,metadata:metadataFor(row,"123456"),normal:600,handle:"@runner",card:null,now:1756928000000};

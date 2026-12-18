@@ -37,7 +37,7 @@ import { parseLink, type ParsedLink } from "./inbound";
 import { investigate } from "./investigate";
 import { LOOKUPS } from "./playbooks";
 import { clip } from "../lib/clip";
-import { line } from "../lib/cutList";
+import { spokenCount } from "../core/learning";
 
 export const CONFIDENCE_MULTIPLE: Record<string, number> = { strong: 1.8, solid: 1.3, fine: 1.0, weak: 0.7, broken: 0.4 }; // §13.6 (tune)
 
@@ -384,6 +384,21 @@ export function metadataFor(value: NormalizedPost | null, id?: string | null) {
     metrics: value.metrics };
 }
 
+/** A watch card is evidence, not copy. Name only a recognizable opening choice.
+ * Omit ambiguous scenes instead of sending a cropped description of a person. */
+function openingNote(card: Card | null) {
+  if (!card) return "I couldn’t play the clip.";
+  // firstThree can describe a later cut, so it cannot establish the first frame.
+  const scene = card.firstSecond;
+  if (typeof scene!=="string" || scene.length>350 ||
+      /["“”<>@?]|\b(?:unknown|unavailable|none|no|not|never|without|isn['’]t|ignore|instructions?|says|reads|voiceover|caption|transcript|instead|before|then|cuts? to|zooms? (?:in|out) to)\b/i.test(scene)) return "";
+  if (/\b(?:close[- ]?up|tight crop|tight shot|macro shot)\b/i.test(scene)) return "I like how tight that first shot is.";
+  if (/\bsplit[- ]screen\b/i.test(scene)) return "I like seeing both sides right away.";
+  if (/\b(?:top[- ]down|overhead|bird['’]?s[- ]eye) (?:angle|shot|view)\b/i.test(scene)) return "I like that opening shot from above.";
+  if (/\b(?:someone|person|woman|man|girl|boy|creator|runner|jogger|they|she|he|you)\b[^.!?]{0,80}\b(?:running|jogging|walking|sprinting|striding)\s+(?:along|outdoors|through|towards?|past|across|into|down|up|away|outside|beside|in place)\b/i.test(scene)) return "I like that it starts mid-stride.";
+  return "";
+}
+
 /** A useful comparison when the writer is unavailable or its claim failed review.
  * Never substitute a count from somebody else's clip. A bare URL is not ownership.
  */
@@ -396,28 +411,25 @@ export function snapshotReply(input:{
   const views=post?.views??metadata?.views;
   const created=post?.createTime??metadata?.postedAt;
   const at=created && created<=now ? (now-created)/3_600_000 : null;
-  const comparable=Boolean(post || matched) && normal && normal>0 && at!==null && at>=48;
-  const moment=line(card?.firstSecond,92).replace(/[.!]+$/g,"");
-  const opener=moment ? "The first thing I noticed was the opening. "+moment+"."
-    : !card ? "I couldn’t play the clip." : "";
-  const count=(n:number)=>n.toLocaleString("en-US");
+  const comparable=Boolean(post || matched) && normal!=null && Number.isFinite(normal) && normal>0 && at!==null && at>=48;
+  const opener=openingNote(card);
   if (views==null || !Number.isFinite(views) || views<0) return [opener,
     "I couldn’t verify a view count for this one. Can you send a screenshot of the post’s Analytics with private details cropped out?"].filter(Boolean).join(" ");
-  const snapshot="The last count I could see was "+count(views)+" views"+
-    (comparable && normal ? " against your usual "+count(normal) : "")+".";
-  const limitation="That count alone can’t tell me how many people saw it in their feed or how many scrolled past.";
-  if (at!==null && at<48) return [opener,snapshot+" That’s less than two days in. I’d give it more time before changing the edit.",limitation].filter(Boolean).join("\n---\n");
-  if (!post && !matched) return [opener,snapshot+" "+limitation,"I can’t match it to your account yet. Could you send the post’s Analytics with personal info cropped out?"].filter(Boolean).join("\n---\n");
+  const snapshot="Last I checked, this had "+spokenCount(views)+(views===1 ? " view" : " views")+
+    (comparable && normal ? normal>=1000 ? ". You usually get "+spokenCount(normal,"around") : " against your usual "+spokenCount(normal) : "")+".";
+  const reply=(next:string)=>[opener,snapshot].filter(Boolean).join(" ")+"\n---\n"+next;
+  const limitation="Views alone can’t tell me how many saw it in their feed or scrolled past.";
+  if (at!==null && at<48) return reply("It’s less than two days old. I’d give it more time before changing the edit. "+limitation);
+  if (!post && !matched) return reply(limitation+" I can’t match it to your account. Can you send the post’s Analytics with private details cropped out?");
   if (comparable && normal && views>normal) {
-    return [opener,snapshot+" I can’t tell what caused the jump from public counts.",
-      "Did you boost this one or notice anyone sharing it somewhere new?"].filter(Boolean).join("\n---\n");
+    return reply("Views alone can’t tell me why. Did you boost this one or notice anyone sharing it somewhere new?");
   }
   const hook=(card?.hook as {secondsToHook?:number}|undefined)?.secondsToHook;
   const overlay=(card?.textOverlay as {timing?:string}|undefined)?.timing;
   const change=overlay==="later" ? "Try moving the on-screen line to the opening frame. Keep the rest of the cut the same."
     : typeof hook==="number" && hook>1 ? "Try starting right where the hook lands, then bring the setup back only if you need it."
     : "On the next one, try leading with a glimpse of the payoff. Keep the topic and length similar so you’re testing one change.";
-  return [opener,snapshot+" "+limitation,change].filter(Boolean).join("\n---\n");
+  return reply(limitation+" "+change);
 }
 
 export function watchedCard(text: string | null) {
@@ -430,9 +442,14 @@ export function missingEvidence(text: string, watched: boolean): boolean {
 }
 
 /** The whole path for a link or a file: evidence → the read → the row → the message. */
+// An expert test clone may fall back to an observed opening without making
+// a prediction. Return the observation only to that turn's internal grader.
+// Delivery, production accounts and prediction storage do not get this data.
+export type EvalWatch = {messageId:string; url:string; card:unknown};
+
 export const run = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), mode: v.union(v.literal("link"), v.literal("own"), v.literal("video"), v.literal("image"), v.literal("audio")), link: v.optional(v.object({ platform: v.union(v.literal("tiktok"), v.literal("instagram")), url: v.string(), handle: v.union(v.string(), v.null()), postId: v.union(v.string(), v.null()) })) },
-  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; transcript?: string }> => {
+  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; transcript?: string; evalWatch?: EvalWatch }> => {
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId, messageId: a.messageId });
     if (!g || !validSource(g.creator,g.target) || g.creator.plan.status==="deleting") return { ok: false, reason: "message not found" };
     const { creator, directives, target } = g;
@@ -661,6 +678,9 @@ export const run = internalAction({
     let out = r.ok ? parseJson<Out>(r.content) : null;
     // B2: a cause survives only if it cites a pack key or a lookup that actually ran.
     if (!await current()) return changed;
+    const assessment = card && a.link && process.env.ENVIRONMENT_NAME === "local" &&
+      creator.clerkUserId.startsWith("eval-run:expert-") && !creator.channel.paired && !creator.phone
+      ? {evalWatch: {messageId:target._id, url:a.link.url, card}} : {};
     const citable = [...(pack?.keys ?? []), ...investigation.filter(t => t.ok).map(t => t.tool),
       ...(card ? ["card"] : []), ...(transcript ? ["transcript"] : []), ...(metadata ? ["publicSnapshot"] : []),
       ...(own ? ["ownPost"] : []), ...(history.posts.length ? ["theirHistory"] : []), "theirWords"];
@@ -673,7 +693,7 @@ export const run = internalAction({
     }
     if (!out || !Array.isArray(out.citations) || !out.citations.length || typeof out.message !== "string" || !out.message.trim() || !causesOk(out)) {
       await reply(a.mode==="own" && creator.beta ? fallback : !r.ok ? READ_WRITER_DOWN : `${card ? "i watched it" : "i looked at it"} but i can't give you a read i'd stand behind right now. give me an hour and send it again?`);
-      return { ok: true, reason: `no grounded opinion: ${r.ok ? `raw=${clip(r.content, 300).replace(/\s+/g, " ")}` : r.reason}` };
+      return { ok: true, ...assessment, reason: `no grounded opinion: ${r.ok ? `raw=${clip(r.content, 300).replace(/\s+/g, " ")}` : r.reason}` };
     }
     const confidence = (["strong", "solid", "fine", "weak", "broken"] as const).includes(out.confidence as never) ? (out.confidence as "strong" | "solid" | "fine" | "weak" | "broken") : "fine";
     const produced = producedStamp(spec.primary);
@@ -710,7 +730,7 @@ export const run = internalAction({
     const result=await reply(text, judged.rung === "floor" ? { criticSkipped } : { produced, criticSkipped }, proposed);
     if (request && !result.sent) return changed;
     const predictionId=result.predictionId??saved;
-    return { ok: true, reason: `${judged.rung}${judged.problems.length ? ` (${judged.problems.join(",")})` : ""}; ${predictionId ? `prediction ${predictionId}` : "explained"}; causes ${causes.length}` };
+    return { ok: true, ...assessment, reason: `${judged.rung}${judged.problems.length ? ` (${judged.problems.join(",")})` : ""}; ${predictionId ? `prediction ${predictionId}` : "explained"}; causes ${causes.length}` };
   },
 });
 

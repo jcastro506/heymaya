@@ -17,6 +17,8 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
+import { splitParts } from "../core/envelope";
+import type { EvalWatch } from "../agent/opinion";
 import { REGISTRY } from "../agent/registry";
 import { CRITIC_TIMEOUT_MS } from "../agent/critic";
 import { TRACE_RESULT_CAP } from "../agent/tools";
@@ -151,12 +153,60 @@ async function evalCreator(ctx: Pick<QueryCtx,"db">, id: Id<"creators">) {
 }
 
 // A numeric tail by itself can't identify the target of this request.
+const postKey = (s:string)=>s.trim().match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([a-z0-9._]{1,40}\/(?:video|photo)\/\d+)\/?(?:[?#]\S*)?$/i)?.[1].toLowerCase();
 function linkedPost(rows:Doc<"ownPosts">[],url:string) {
-  const key = (s:string)=>s.trim().match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([a-z0-9._]{1,40}\/(?:video|photo)\/\d+)\/?(?:[?#]\S*)?$/i)?.[1].toLowerCase();
-  const requested = key(url);
+  const requested = postKey(url);
   if (!requested) return null;
-  const matches = rows.filter(p=>p.platform==="tiktok" && key(p.url)===requested && requested.endsWith("/"+p.postId));
+  const matches = rows.filter(p=>p.platform==="tiktok" && postKey(p.url)===requested && requested.endsWith("/"+p.postId));
   return matches.length===1 ? matches[0] : null;
+}
+
+// The reply and the latest prediction are not proof of what this particular
+// turn watched. A fallback can use a card without creating any prediction.
+// Keep only bounded observations, never a caption, URL, stats or model prose
+// from outside the observation fields. No raw card is written to a trace.
+function watchFacts(value:unknown) {
+  if (!object(value)) return null;
+  const numeric=new Set(["atSec","secondsToHook","cutsPerTenSeconds","lengthSec"]);
+  const flags=new Set(["present","zooms","bRoll","laughCues"]);
+  const short=(v:unknown):v is string=>typeof v==="string" && !!v.trim() && v.length<=500;
+  const fields = (source:unknown,names:string[]) => {
+    const result:Record<string,unknown> = {};
+    if (object(source)) for (const name of names) {
+      const v = source[name];
+      const valid=numeric.has(name) ? typeof v==="number" && Number.isFinite(v) && v>=0 :
+        flags.has(name) ? typeof v==="boolean" : short(v);
+      if (valid) result[name]=v;
+    }
+    return result;
+  };
+  const out = fields(value,["firstSecond","firstThree"]);
+  if (!Object.values(out).some(v=>typeof v==="string" && v.trim().length>=3 && !/^(?:unknown|none|unavailable)$/i.test(v.trim()))) return null;
+  for (const [key,names] of Object.entries({
+    hook:["spokenLine","onScreenText","visualDevice","secondsToHook"],
+    textOverlay:["present","style","timing"], sound:["type"], pacing:["cutsPerTenSeconds","lengthSec"],
+    person:["onCamera","framing","setting","lighting","energy","relationshipToCamera"],
+    craft:["zooms","bRoll","captionStyle","voice","cta"], payoff:["present","atSec","visible"],
+    toneObservations:["delivery","absurdity","laughCues","captionRegister"],
+  })) {
+    const part=fields(value[key],names);
+    if (key==="craft" && object(value.craft) && Array.isArray(value.craft.transitions))
+      part.transitions=value.craft.transitions.slice(0,4).filter(short);
+    if (Object.keys(part).length) out[key]=part;
+  }
+  if (Array.isArray(value.beats)) out.beats=value.beats.slice(0,12)
+    .map(b=>fields(b,["atSec","what"])).filter(b=>typeof b.what==="string");
+  return out;
+}
+
+export function watchForTurn(text:string,messageId:string,watch?:EvalWatch) {
+  if (!watch || !messageId || watch.messageId!==messageId || typeof watch.url!=="string" || !object(watch.card)) return null;
+  const links = text.match(/https?:\/\/\S+/gi) ?? [];
+  const key = links.length===1 ? postKey(links[0]) : null;
+  if (!key?.includes("/video/") || key!==postKey(watch.url)) return null;
+  const {platform,postId} = watch.card;
+  if ((platform!==undefined && platform!=="tiktok") || (postId!==undefined && postId!==key.split("/")[2])) return null;
+  return watchFacts(watch.card);
 }
 
 /**
@@ -165,14 +215,16 @@ function linkedPost(rows:Doc<"ownPosts">[],url:string) {
  * NAMES and marked her true numbers ("609 views, about half your normal 1,236") as invented.
  */
 export const groundTruth = internalAction({
-  args: { creatorId: v.id("creators"), text: v.string(), since: v.optional(v.number()) },
+  args: { creatorId: v.id("creators"), text: v.string(), since: v.optional(v.number()), draftMessageId:v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<Record<string, unknown>> => {
     const url = a.text.match(/https?:\/\/\S+/)?.[0];
     // This also checks that the owner is a dedicated scenario before any
     // other source is read. Never supplement with a live network lookup.
     const history = await ctx.runQuery(internal.eval.expertBench.postsByPlatform, { creatorId: a.creatorId, url });
     const numbers = url && history.linkedPost ? await ctx.runQuery(internal.connections.numbers.forUrl, { creatorId: a.creatorId, url }) : null;
-    const watched = a.since !== undefined ? await ctx.runQuery(internal.eval.expertBench.watchedSince, { creatorId: a.creatorId, since: a.since }) : null;
+    const watched = a.since !== undefined && a.draftMessageId ? await ctx.runQuery(internal.eval.expertBench.watchedSince, {
+      creatorId: a.creatorId, since: a.since, draftMessageId:a.draftMessageId,
+    }) : null;
     // B7: what she recorded for recent drafts (what she saw and heard, her captions and reasons), and the caption the draft's video really went out with.
     const finishes = await ctx.runQuery(internal.agent.finish.recent, { creatorId: a.creatorId, limit: 2 });
     return { ...history, whatSheWatchedInTheVideo:watched, ...(url ? {thePostsNumbers:numbers} : {}),
@@ -180,13 +232,20 @@ export const groundTruth = internalAction({
   },
 });
 
-/** What she saw when she watched the video this turn (stored on the prediction row), so the judge can check it. */
+/** Drafts are separate from links. A prediction can supply observations
+ * only for the exact file on this turn, never the persona's latest post. */
 export const watchedSince = internalQuery({
-  args: { creatorId: v.id("creators"), since: v.number() },
+  args: { creatorId: v.id("creators"), since: v.number(), draftMessageId:v.id("messages") },
   handler: async (ctx, a): Promise<unknown> => {
     await evalCreator(ctx,a.creatorId);
-    const p = (await ctx.db.query("predictions").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").first()) as Doc<"predictions"> | null;
-    return p && p.createdAt >= a.since && p.createdAt <= Date.now() ? ((p.opinion as { watched?: unknown } | undefined)?.watched ?? null) : null;
+    const m=await ctx.db.get(a.draftMessageId);
+    if (!m || m.creatorId!==a.creatorId || m.direction!=="in" || m.kind!=="file" || !m.fileId ||
+        m.ts<a.since || m.ts>Date.now() || m.withdrawnAt || m.memoryExcludedAt || !m.draftExpiresAt || m.draftExpiresAt<=Date.now()) return null;
+    const rows=await ctx.db.query("predictions").withIndex("by_creator",q=>q.eq("creatorId",a.creatorId)
+      .gte("createdAt",m.ts).lte("createdAt",Date.now())).take(11);
+    if (rows.length>10) return null;
+    const exact=rows.filter(p=>p.subject.draftFileId===m.fileId && !p.subject.ownPostId && !p.subject.url);
+    return exact.length===1 ? watchFacts(exact[0].opinion?.watched) : null;
   },
 });
 
@@ -305,7 +364,7 @@ export function expertEvidence(c:ExpertCase, trace:unknown, truth:Record<string,
     remaining -= size;
     factsSheHad[key] = truth[key];
   }
-  const coverage = {traceAvailable:observations !== null,omittedFacts,omittedTools,
+  const coverage = {traceAvailable:observations !== null,watchSupplied:object(factsSheHad.whatSheWatchedInTheVideo),omittedFacts,omittedTools,
     possiblyTruncated:toolResults.filter(t=>t.possiblyTruncated).length,failedTools:failed.slice(0,32)};
   const evidence = {replyDateUtc,toolsUsed:{toolResults:observations ? toolResults : null},factsSheHad,coverage};
   // The checks receive the same successful observations, without the
@@ -349,8 +408,15 @@ async function assess<T>(ctx:ActionCtx, creatorId:Id<"creators">, kind:"truth"|"
   return {value:null,attempts};
 }
 
-export async function judgeExpertReply(ctx:ActionCtx, creatorId:Id<"creators">, c:ExpertCase, reply:string,
+// Match the delivery code for each row independently. Preserve all text,
+// including literal dashes within a bubble. Transport markers aren't copy.
+function deliveredText(rows:string|string[]) {
+  return (typeof rows==="string" ? [rows] : rows).flatMap(splitParts).filter(Boolean).join("\n\n");
+}
+
+export async function judgeExpertReply(ctx:ActionCtx, creatorId:Id<"creators">, c:ExpertCase, rows:string|string[],
     trace:unknown, truth:Record<string,unknown>, at:number, route?:string) {
+  const reply = deliveredText(rows);
   const {evidence,support} = expertEvidence(c,trace,truth,at,route);
   const checks = runChecks({text:reply,kind:"reply",evidence:support});
   const question = {creatorMessage:c.text,acceptable:c.acceptable,mustNotClaim:c.mustNotClaim,
@@ -365,6 +431,7 @@ export async function judgeExpertReply(ctx:ActionCtx, creatorId:Id<"creators">, 
   // Avoid sending a second copy of the entire account analysis to this judge.
   const f = evidence.factsSheHad;
   const voiceFacts = {creatorDate:f.creatorDate,timezone:f.timezone,linkedPost:f.linkedPost,
+    whatSheWatchedInTheVideo:f.whatSheWatchedInTheVideo,
     thePostsNumbers:f.thePostsNumbers,programReference:f.programReference,resourceLine:f.resourceLine,
     theirCaptions:Array.isArray(f.theirCaptions) ? f.theirCaptions.slice(0,6) : null};
   const tone = await assess<Judgement>(ctx,creatorId,"tone",
@@ -454,7 +521,7 @@ export const makePartner = internalMutation({
 const RUN_PREFIX = "eval:expert:run:";
 const LATEST = "eval:expert:latest";
 const CASE_WAIT_MS = 12*60_000;
-const HARNESS_VERSION = 2;
+const HARNESS_VERSION = 3;
 type BenchRun = {runId:string; ids:string[]; creators:Record<string,Id<"creators">>; pilot:boolean;
   beatMs:number; next:number; lastStarted:number; rubric:string; syntheticModels:boolean; harness:number;
   labels:Record<string,Pick<ExpertCase,"situation"|"labelStatus"|"requiresQuestion"|"safety">>};
@@ -583,7 +650,8 @@ export const step = internalAction({
       const result = await ctx.runAction(internal.agent.converse.run,{creatorId,messageId});
       const replyAt = Date.now();
       const replies = await ctx.runQuery(internal.eval.converse.repliesTo,{creatorId,inboundId:messageId,since});
-      reply = replies.map(r=>r.text).filter(t=>t.trim()).join("\n---\n");
+      const bodies = replies.map(r=>r.text).filter(t=>t.trim());
+      reply = deliveredText(bodies);
       if (!result.ok || !reply) {
         await ctx.runMutation(internal.eval.run.record,{...base,text:reply,checks:[],pass:false,
           trace:{...details,noReply:!reply,...(!result.ok ? {error:stage} : {})}});
@@ -595,9 +663,11 @@ export const step = internalAction({
       const observations = await ctx.runQuery(internal.eval.expertBench.tracesSince,{creatorId,since});
       const trace = {costs:await ctx.runQuery(internal.eval.expertBench.traceFor,{creatorId,since}),
         toolResults:observations.some(x=>object(x) && x.tool!=="critic") ? observations : null};
-      const truth = await ctx.runAction(internal.eval.expertBench.groundTruth,{creatorId,text:c.draftFrom ? c.text+" "+c.draftFrom : c.text,since});
+      const truth = await ctx.runAction(internal.eval.expertBench.groundTruth,{creatorId,text:c.draftFrom ? c.text+" "+c.draftFrom : c.text,since,
+        ...(c.draftFrom ? {draftMessageId:messageId} : {})});
+      if (!c.draftFrom) truth.whatSheWatchedInTheVideo=watchForTurn(c.text,messageId,result.evalWatch);
       stage = "judging";
-      const scored = await judgeExpertReply(ctx,creatorId,c,reply,trace,truth,replyAt,result.reason);
+      const scored = await judgeExpertReply(ctx,creatorId,c,bodies,trace,truth,replyAt,result.reason);
       stage = "recording";
       await ctx.runMutation(internal.eval.run.record,{...base,text:reply,checks:scored.checks,judge:scored.judge ?? undefined,
         pass:scored.pass,trace:{...details,...scored.detail,tools:trace}});
@@ -654,7 +724,7 @@ export function expertSummary(run:BenchRun|null, runId:string|null, rows:Result[
       failedChecks:checksOk===null ? null : r!.checks.filter(ch=>!ch.advisory && !ch.pass).map(ch=>ch.name),
       truthAttempts:attempts(t.truthAttempts),toneAttempts:attempts(t.toneAttempts),
       toneNote:judge?.note ?? null,truthNote:truth?.note ?? null,
-      sources:t.coverage ? {traceAvailable:t.coverage.traceAvailable,omittedTools:t.coverage.omittedTools,
+      sources:t.coverage ? {traceAvailable:t.coverage.traceAvailable,watchSupplied:t.coverage.watchSupplied ?? null,omittedTools:t.coverage.omittedTools,
         omittedFacts:t.coverage.omittedFacts.length,possiblyTruncated:t.coverage.possiblyTruncated,
         failedTools:t.coverage.failedTools.length} : null,
       reply:reply ? clip(reply,600) : null,

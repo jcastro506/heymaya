@@ -19,3 +19,13 @@ Use a development environment with dedicated scenario personas. Each run creates
 Check the target permalink, metric, observation date and reply date. A historical source's review date does not establish current eligibility. Successful tool results reach both judges. The truth judge receives the fuller account context. Failed lookups, ledger entries and a critic's drafts supply no factual support.
 
 Read each case's `sources` and judge attempts before assigning blame. An absent trace leaves tool use unknown. A trace may contain a shorter excerpt than the writer saw. Oversized evidence fields are omitted as whole fields. The judge can abstain when missing evidence blocks a decision. A successful numeric check alone cannot establish that the number describes the right metric or creator.
+
+## Harness 3
+
+Harness 2 looked for a video observation in the latest prediction. Maya can use an observed opening in a fallback without predicting performance. A missing observation in an older scorecard can therefore reflect missing judge input. Compare results within a harness version and rerun the same cases on version 3 before attributing a change to the product. The rubric, failure gates and retry rules are unchanged.
+
+For an unpaired local expert clone, the link handler can return the card used for this reply directly to the bench. The bench checks the inbound message ID, author and video ID, then supplies bounded observation fields to both judges. The trace keeps no new copy of the raw card. A historical watch alone cannot establish that this answer used it. A draft prediction must match the actual attached file and turn.
+
+Read `sources.watchSupplied` as whether both judges received a video observation. A true value can include a reused watch. It says nothing about whether the observation is accurate or when the clip was downloaded. A false value means the observation field was empty or omitted. Older runs have no such signal. Draft edit notes and successful tool results remain separate evidence.
+
+Each reply row goes through the same bubble splitter as phone delivery. The judges, checks and displayed reply see the texts in order, separated by blank lines. Literal dashes within a text stay intact. The scorecard still limits its reply preview to 600 characters.

@@ -70,19 +70,28 @@ export function reachConcern(text:string) {
   return /\b(?:shadow[ -]?bann?(?:ed|ing)?|(?:tiktok|the algorithm) (?:hiding|suppressing|burying|punishing|blocking) (?:my|me)|am i (?:being )?suppressed)\b/i.test(text);
 }
 
+/** Display only. Keep the underlying counts exact for every comparison. */
+export function spokenCount(n:number, qualifier = "about") {
+  if (n < 1000) return n.toLocaleString("en-US");
+  const rounded = Number(n.toPrecision(2));
+  const unit = rounded >= 1e9 ? 1e9 : rounded >= 1e6 ? 1e6 : 1e3;
+  const label = String(rounded / unit) + (unit === 1e9 ? "B" : unit === 1e6 ? "M" : "K");
+  if (n < unit) return "just under " + label;
+  return rounded === n ? label : qualifier + " " + label;
+}
+
 export function concernReply(posts:Post[],now:number) {
   const pool=eligibleVideos(posts,now).filter(p=>p.metricsAsOf<=now+60_000 && now-p.metricsAsOf<7*DAY_MS);
   const recent=pool.find(p=>now-p.createTime<=7*DAY_MS);
   const history=recent ? pool.filter(p=>p.createTime<recent.createTime && p.metricsAsOf>=p.createTime+2*DAY_MS) : [];
   const usual=normalViews(history,"tiktok",now);
-  const count=(n:number)=>n.toLocaleString("en-US");
-  const comparison=recent ? "At my last check, your latest video had "+count(recent.metrics.views)+" views"+
-    (usual && settled(recent,recent.metricsAsOf) ? ". Your previous "+usual.n+" settled videos had a median of "+count(usual.value)
+  const comparison=recent ? "Last I checked, your latest had "+spokenCount(recent.metrics.views)+
+    (recent.metrics.views===1 ? " view" : " views")+
+    (usual && settled(recent,recent.metricsAsOf) ? ". The median for your previous "+usual.n+" settled videos was "+spokenCount(usual.value, "around")
       : settled(recent,recent.metricsAsOf) ? "" : " and was still under two days old")+"." : "";
   return [
-    "A drop can feel awful. I can’t tell whether your account is restricted from view counts alone.",
-    comparison,
-    "Check More insights or Analytics on the post. Is there a notice saying it’s ineligible for the For You feed? If so, you can review the reason and appeal there.",
+    ["Views alone can’t tell me if TikTok restricted your account.", comparison].filter(Boolean).join(" "),
+    "In the post’s Analytics or More insights, is there a notice saying it’s ineligible for the For You feed? If so, tap it to see why and appeal.",
   ].filter(Boolean).join("\n---\n");
 }
 

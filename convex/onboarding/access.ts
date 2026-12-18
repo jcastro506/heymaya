@@ -6,7 +6,11 @@ export const CAPACITY = 50;
 
 export async function enrollment(ctx: QueryCtx): Promise<"off" | "open" | "closed"> {
   const row = await ctx.db.query("syncState").withIndex("by_key", q => q.eq("key", ENROLLMENT_KEY)).unique();
-  if (!row || row.value === "off") return "off"; // legacy paid signup
+  // First deploy on the shared test site must never expose a purchase or
+  // create a complimentary account just because the enrollment row is new.
+  // Existing plans are handled separately by needsInvite.
+  if (!row) return process.env.ENVIRONMENT_NAME === "staging" ? "closed" : "off";
+  if (row.value === "off") return "off"; // explicitly selected legacy signup
   return row.value === "open" ? "open" : "closed";
 }
 

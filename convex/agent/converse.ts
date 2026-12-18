@@ -236,7 +236,7 @@ export async function repairReply(
 
 export const run = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), rerouted: v.optional(v.boolean()), handledNote: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
+  handler: async (ctx, args): Promise<{ ok: boolean; reason?: string; evalWatch?: import("./opinion").EvalWatch }> => {
     const gathered = await ctx.runQuery(internal.agent.context.gather, { creatorId: args.creatorId, messageId: args.messageId });
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives, recent, target } = gathered;
@@ -350,7 +350,7 @@ export const run = internalAction({
       const mine = link.platform === "tiktok" ? ownsResolvedVideo(link,creator.handles.tiktok)
         : route.own || (link.postId ? Boolean(await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId })) : false);
       const r = await ctx.runAction(internal.agent.opinion.run, { creatorId: creator._id, messageId: target._id, mode: mine ? "own" : "link", link });
-      return { ok: r.ok, reason: r.reason };
+      return { ok: r.ok, reason: r.reason, ...(r.evalWatch ? {evalWatch:r.evalWatch} : {}) };
     }
     // Videos in the burst are drafts to finish together, and their words around them are the question
     // ("which sound", "this is for halloween"). The videos are watched side by side and answered once.

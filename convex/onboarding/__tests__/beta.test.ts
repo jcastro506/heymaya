@@ -22,6 +22,29 @@ async function account(t: ReturnType<typeof convexTest>, subject: string) {
 }
 
 describe("private invitation and first shoot", () => {
+  it("starts an unconfigured staging deployment paused and keeps the paid path closed for a new account", async () => {
+    vi.stubEnv("ENVIRONMENT_NAME", "staging");
+    const t = convexTest(schema, modules);
+    const newcomer = await account(t, "first-release");
+    expect(await newcomer.query(start.progress, {})).toMatchObject({ enrollment: "closed", beta: false });
+    expect(await t.action(ops.issue, {})).toBeNull();
+    expect((await newcomer.mutation(api.core.pairing.createPairingLink, {})).ok).toBe(false);
+    expect((await newcomer.action(api.billing.checkout.createCheckout, { tier: "solo", interval: "monthly" })).ok).toBe(false);
+    await t.mutation(ops.configure, { mode: "open" });
+    const pass = await t.action(ops.issue, {});
+    expect((await newcomer.mutation(redeem, { code: pass!.code, adult: true })).ok).toBe(true);
+    await t.mutation(ops.configure, { mode: "closed" });
+    expect(await newcomer.query(start.progress, {})).toMatchObject({ enrollment: "closed", beta: true, planStatus: "comped" });
+  });
+
+  it("leaves existing deployment selection unchanged outside staging", async () => {
+    vi.stubEnv("ENVIRONMENT_NAME", "production");
+    const t = convexTest(schema, modules);
+    const visitor = await account(t, "existing-site");
+    expect(await visitor.query(start.progress, {})).toMatchObject({ enrollment: "off" });
+    await t.mutation(ops.configure, {mode:"closed"});
+    expect(await visitor.query(start.progress, {})).toMatchObject({ enrollment: "closed" });
+  });
   it("starts disabled, denies invalid, unconfirmed and reused passes, closes without charging or disrupting members", async () => {
     const t = convexTest(schema, modules);
     const a = await account(t, "a"), b = await account(t, "b");

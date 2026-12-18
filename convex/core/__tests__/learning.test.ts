@@ -5,7 +5,7 @@ import { api, internal } from "../../_generated/api";
 import type { Doc,Id } from "../../_generated/dataModel";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { concernReply, disclosedBoost, experiment, reachConcern } from "../learning";
+import { concernReply, disclosedBoost, experiment, reachConcern, spokenCount } from "../learning";
 import { normalReach } from "../../connections/sync";
 import { DAY_MS } from "../../lib/cutList";
 
@@ -59,12 +59,18 @@ describe("a small experiment, not a diagnosis",()=>{
       expect(experiment([{...samples[0],...extra} as Doc<"ownPosts">,...samples.slice(1)],now)).toBeNull();
     expect(normalReach([{connected:{reach:2}},{connected:{reach:4}},{connected:{reach:900},promotedAt:1}])).toBeNull();
   });
+  it("labels estimates without announcing an unreached milestone",()=>{
+    expect([0,999,1000,5608,998900,1000000,7305988].map(n=>spokenCount(n))).toEqual([
+      "0","999","1K","about 5.6K","just under 1M","1M","about 7.3M",
+    ]);
+  });
   it("does not turn a dip into a claim about moderation, distribution, or an algorithm",()=>{
     for (const s of ["my views died this week. am i shadowbanned?", "am i shadow banned", "Is TikTok suppressing me?"]) expect(reachConcern(s)).toBe(true);
     const r=concernReply(rows(),now);
     expect(r).toMatch(/400 views[\s\S]*5 settled[\s\S]*205/);
     expect(r).toMatch(/notice/);
-    expect(r).not.toMatch(/resetting|variance|certainly|algorithm|punish|definitely/);
+    expect(r).not.toMatch(/awful|a drop|resetting|variance|certainly|algorithm|punish|definitely/);
+    expect(r.split("\n---\n")).toHaveLength(2);
     expect(concernReply([],now)).not.toMatch(/\d/);
     expect(concernReply(rows(),now+10*DAY_MS)).not.toMatch(/\d/);
   });
