@@ -97,7 +97,7 @@ struct TodayView: View {
     .alert("Couldn’t open Messages", isPresented: $chatUnavailable) {
       Button("OK", role: .cancel) {}
     } message: {
-      Text("Open Messages and text Maya about this video.")
+      Text("Try again or open your conversation with Maya in Messages.")
     }
     .task(id: retry) { await today.run() }
     .task(id: retry) { await ideas.run() }
@@ -148,18 +148,29 @@ struct TodayView: View {
       switch focus {
       case .work(let idea):
         video(idea, active: true)
-        if today.paired { ask(idea) }
+        if today.canOpenMessages { ask(idea) }
       case .suggestion(let idea):
         video(idea, active: false)
         ownClips
       case .start:
         TodayPaper {
           FirstShootStrip()
-          Text("Got ten minutes?").font(.system(.title, design: .rounded).bold())
-          Text("Tell me what’s in front of you. I’ll turn it into three shots.")
-            .font(MayaFont.body)
+          if today.canOpenMessages {
+            Text("What could you film?").font(.system(.title, design: .rounded).bold())
+            Text("Text Maya one idea. Your three shots will appear here.")
+              .font(MayaFont.body)
+            ResumeConversation(unavailable: $chatUnavailable)
+          } else {
+            Text("Got ten minutes?").font(.system(.title, design: .rounded).bold())
+            Button { firstShoot = true } label: {
+              VideoActionLabel(title: "Plan a quick shoot")
+            }
+            .buttonStyle(PressableStyle()).accessibilityIdentifier("today.start")
+          }
+        }
+        if today.canOpenMessages {
           Button { firstShoot = true } label: {
-            VideoActionLabel(title: today.week.isEmpty ? "Plan my first shoot" : "Plan a quick shoot")
+            TodayRow(icon: "list.number", title: "Plan a shoot here", detail: "Choose a subject and a style.")
           }
           .buttonStyle(PressableStyle()).accessibilityIdentifier("today.start")
         }
@@ -281,7 +292,7 @@ struct TodayView: View {
             .accessibilityLabel("\(Format.day(g.firstStart)), \(g.title), \(g.when), \(g.waiting ? "suggested time" : "booked")")
             .accessibilityIdentifier(g.waiting ? "today.proposed" : "today.booked")
           }
-          if today.paired && upcoming.contains(where: { $0.status == "proposed" }) {
+          if today.canOpenMessages && upcoming.contains(where: { $0.status == "proposed" }) {
             Text("Tell Maya in Messages which time works for you.")
               .font(MayaFont.callout).foregroundStyle(Palette.muted)
           }
@@ -330,6 +341,50 @@ struct CalendarAsk: View {
     }
     .buttonStyle(PressableStyle())
     .sheet(isPresented: $choosing) { CalendarChooser() }
+  }
+}
+
+/// Only a current, foreground tap can open the conversation. Changing tabs,
+/// locking the phone or receiving a new project cancels a pending handoff.
+private struct ResumeConversation: View {
+  @Binding var unavailable: Bool
+  @Environment(\.openURL) private var openURL
+  @Environment(\.scenePhase) private var phase
+  @State private var attempt = DraftAttempt()
+  @State private var preparing: Task<Void, Never>?
+
+  var body: some View {
+    Button {
+      guard phase == .active, let id = attempt.begin() else { return }
+      Haptics.tap()
+      preparing = Task { @MainActor in
+        let url = await Actions.conversation()
+        guard attempt.end(id), !Task.isCancelled, phase == .active else { return }
+        guard let url else { unavailable = true; return }
+        openURL(url) { if !$0 { unavailable = true } }
+      }
+    } label: {
+      VideoActionLabel(title: "Text Maya", icon: "message.fill", saving: attempt.active != nil)
+    }
+    .buttonStyle(PressableStyle())
+    .disabled(attempt.active != nil)
+    .accessibilityIdentifier("today.messages")
+    .accessibilityHint("Opens Messages. You choose what to send.")
+    .onChange(of: phase) { _, state in if state != .active { cancel() } }
+    .onDisappear { cancel() }
+    .task(id: attempt.active) {
+      guard let id = attempt.active else { return }
+      do { try await Task.sleep(for: .seconds(10)) } catch { return }
+      guard attempt.end(id) else { return }
+      preparing?.cancel()
+      unavailable = true
+    }
+  }
+
+  private func cancel() {
+    attempt.cancel()
+    preparing?.cancel()
+    preparing = nil
   }
 }
 

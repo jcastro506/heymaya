@@ -17,19 +17,39 @@ export function validSource(c: Creator, m: Doc<"messages"> | null): m is Doc<"me
     m.memoryExcludedAt === undefined && (m.surface !== "imessage" || (m.contactEpoch ?? 0) === (c.contactEpoch ?? 0));
 }
 
-/** One connection lookup per snapshot. Never accept another creator's row or
- * learn from an imported account while its rows are being purged. */
-export async function visiblePost(ctx: Pick<QueryCtx, "db">, creator: Creator) {
-  const conn = await connectionFor(ctx, creator._id);
+/** One connection lookup per snapshot. When reading account totals too, pass
+ * the connection read in the same transaction. Never reuse a previous grant. */
+export async function visiblePost(
+  ctx: Pick<QueryCtx, "db">, creator: Creator, current?: Doc<"connections"> | null,
+) {
+  const conn = current === undefined ? await connectionFor(ctx, creator._id) : current;
   const grant = granted(conn, creator);
+  const handle = handleOf(creator.handles.tiktok);
+  const now = Date.now();
   return (row: Post | null): Post | null => {
-    if (!row || row.creatorId !== creator._id || removedPost(conn, row.postId)) return null;
+    if (!row || row.creatorId !== creator._id || (conn && conn.creatorId !== creator._id) ||
+        removedPost(conn, row.postId, now)) return null;
     const post = postForGrant(row, grant, !!conn?.zernioCleanupPending);
-    if (creator.beta && post?.source === "scrape") {
-      const owner = handleOf(post.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([^/]+)\//i)?.[1]);
-      if (!owner || owner !== handleOf(creator.handles.tiktok)) return null;
-    }
-    return post;
+    if (!post || !creator.beta) return post;
+    if (creator.plan.status === "deleting" || !(post.createTime <= post.metricsAsOf && post.metricsAsOf <= now)) return null;
+
+    // Covers are keyed by the URL's post ID. Validate both parts before
+    // serving a cover, a caption, or using the row as a comparison.
+    const url = post.url.split(/[?#]/, 1)[0];
+    const link = url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([a-z0-9._]{1,40})\/(?:video|photo)\/(\d+)\/?$/i);
+    if (!link || link[2] !== post.postId) return null;
+    const imported = post.source === "scrape" || post.source === "zernio";
+    if ((imported || handle) && handleOf(link[1]) !== handle) return null;
+
+    // A matching public link can stand on its own during account repair.
+    // Only a report tied to this verified account can add a private reading.
+    const report = post.connected;
+    const bound = grant?.username && report && report.accountId === grant.accountId && report.syncStatus === "synced" &&
+      report.asOf !== null && report.asOf >= post.createTime && report.asOf <= now;
+    if (!bound && post.source === "zernio") return null;
+    if (!bound && (report || post.reachMultiple !== undefined))
+      return { ...post, url, connected: undefined, reachMultiple: undefined, history: undefined };
+    return url === post.url ? post : { ...post, url };
   };
 }
 

@@ -20,6 +20,12 @@ enum MessagesDraft {
     return URL(string: link, encodingInvalidCharacters: false)
   }
 
+  /// Return to the existing conversation. There is no prewritten text.
+  static func conversation(_ line: String?) -> URL? {
+    guard let line, line.wholeMatch(of: #/\+[1-9][0-9]{7,14}/#) != nil else { return nil }
+    return URL(string: "sms:\(line)", encodingInvalidCharacters: false)
+  }
+
   static func pairing(_ link: String?, kind: String?, number: String?, token: String?) -> URL? {
     guard kind == "imessage", let number, let token else { return nil }
     let text: String

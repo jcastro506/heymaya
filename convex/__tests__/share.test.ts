@@ -7,7 +7,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import schema from "../schema";
-import { api, internal } from "../_generated/api";
+import { api } from "../_generated/api";
 import { modules } from "../../tests/_modules";
 import { seedCreator } from "../../tests/lib/creatorRow";
 import { conversationLink, nextAwake, shareTarget, SHARES_PER_DAY } from "../share";
@@ -106,6 +106,32 @@ describe("Send to Maya", () => {
 });
 
 describe("Ask Maya", () => {
+  it("reopens only the signed-in creator’s live line without a draft or activity", async () => {
+    const s = await setup();
+    const open = () => s.t.withIdentity({ subject: "user_a" }).mutation(api.share.conversation, {});
+    const active = { kind:"imessage" as const, paired:true, line:"+15550100001" };
+    vi.stubEnv("LINQ_LINE_NUMBER", "+15550100000,+15550100001");
+    await s.t.run(ctx => ctx.db.patch(s.a, {channel: active, phone: "+12025550133"}));
+    expect(await s.t.mutation(api.share.conversation,{})).toEqual({});
+    expect(await s.t.withIdentity({subject:"nobody"}).mutation(api.share.conversation,{})).toEqual({});
+    expect(await open()).toEqual({number:active.line});
+    expect(await s.t.withIdentity({subject:"user_b"}).mutation(api.share.conversation,{})).toEqual({number:"+15550100000"});
+    vi.stubEnv("LINQ_LINE_NUMBER", "+15550100000");
+    expect(await open()).toEqual({number:"+15550100000"});
+    expect((await s.t.run(ctx=>ctx.db.get(s.a)))?.channel.line).toBe("+15550100000");
+    for (const channel of [{...active, paired:false}, {...active,kind:"telegram" as const}, {...active, optedOutAt: Date.now()}]) {
+      await s.t.run(ctx => ctx.db.patch(s.a,{channel}));
+      expect(await open()).toEqual({});
+    }
+    await s.t.run(ctx => ctx.db.patch(s.a,{channel:active}));
+    for (const bad of ["", "sms:+15550100000", "+15550100000;123", "+15550100000&body=hello", "+012345678"]) {
+      vi.stubEnv("LINQ_LINE_NUMBER",bad);
+      expect(await open()).toEqual({});
+    }
+    expect(await s.t.run(ctx=>ctx.db.query("userActions").collect())).toHaveLength(0);
+    expect(await s.t.run(ctx=>ctx.db.query("messages").collect())).toHaveLength(0);
+  });
+
   it("requires a live Messages pairing and a valid line before writing any conversation context", async () => {
     const s = await setup();
     const a = s.t.withIdentity({ subject: "user_a" });

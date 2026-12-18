@@ -10,7 +10,8 @@ import { v } from "convex/values";
 import { internalQuery, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { countryName } from "./accountInsights";
-import { granted, grantFor, postsForGrant } from "./access";
+import { connectionFor, granted } from "./access";
+import { visiblePost } from "../taste/evidence";
 
 export interface AccountFacts {
   platform: "tiktok" | "instagram";
@@ -138,9 +139,11 @@ export async function accountFactsFor(ctx: Pick<QueryCtx, "db">, creatorId: Id<"
 /** Their recent connected TikTok posts' viewer countries, view-weighted (last 90 days, up to 60 posts). Shared by her tool and the kit. */
 export async function tiktokViewerCountries(ctx: Pick<QueryCtx, "db">, creatorId: Id<"creators">, now: number): Promise<ViewerCountries | null> {
   const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).gte("createTime", now - 90 * 86_400_000)).order("desc").take(60)) as Doc<"ownPosts">[];
-  const grant = await grantFor(ctx,creatorId);
-  if (!grant) return null;
-  return viewerCountriesAcross(postsForGrant(posts,grant).filter(p => p.promotedAt === undefined && p.connected?.syncStatus === "synced" &&
+  const creator = await ctx.db.get(creatorId);
+  const conn = await connectionFor(ctx, creatorId);
+  if (!creator || !granted(conn,creator)) return null;
+  const allowed = await visiblePost(ctx, creator, conn);
+  return viewerCountriesAcross(posts.map(allowed).filter((p): p is Doc<"ownPosts"> => !!p && p.promotedAt === undefined && p.connected?.syncStatus === "synced" &&
     p.connected.asOf !== null && p.connected.asOf <= now && p.connected.asOf >= now-48*3_600_000).map((p) => ({ views: p.connected!.views, viewerCountries: p.connected!.viewerCountries ?? null, asOf: p.connected!.asOf })));
 }
 

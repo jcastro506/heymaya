@@ -8,7 +8,7 @@
 import { v } from "convex/values";
 import { internalQuery, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { connectionFor, granted, grantFor, postForGrant, postsForGrant } from "./access";
+import { visiblePost } from "../taste/evidence";
 import { derive, derivePublic, postIdFromUrl, type Connected, type Derived } from "./analytics";
 import { normalReach } from "./sync";
 import { shapeEvidence, shapeOf, type Shape } from "../core/normal";
@@ -138,10 +138,11 @@ export async function numbersForPost(ctx: QueryCtx, ownPostId: Id<"ownPosts">, n
   const p = (await ctx.db.get(ownPostId)) as Doc<"ownPosts"> | null;
   if (!p) return null;
   const siblings = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", p.creatorId)).order("desc").take(40)) as Doc<"ownPosts">[];
-  const conn = await connectionFor(ctx, p.creatorId);
-  const grant = granted(conn, await ctx.db.get(p.creatorId));
-  const visible = postForGrant(p, grant, conn?.zernioCleanupPending);
-  return visible ? numbersFor(visible, postsForGrant(siblings, grant, conn?.zernioCleanupPending), now) : null;
+  const creator = await ctx.db.get(p.creatorId);
+  if (!creator) return null;
+  const allowed = await visiblePost(ctx, creator);
+  const visible = allowed(p);
+  return visible ? numbersFor(visible, siblings.map(allowed).filter((row): row is Doc<"ownPosts"> => row !== null), now) : null;
 }
 
 export const forPost = internalQuery({
@@ -153,9 +154,11 @@ export const forPost = internalQuery({
 export const forUrl = internalQuery({
   args: { creatorId: v.id("creators"), url: v.string(), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<PostNumbers | null> => {
-    const conn = await connectionFor(ctx, a.creatorId);
-    const rows = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q => q.eq("creatorId",a.creatorId)).order("desc").take(120),
-      granted(conn, await ctx.db.get(a.creatorId)), conn?.zernioCleanupPending);
+    const creator = await ctx.db.get(a.creatorId);
+    if (!creator) return null;
+    const allowed = await visiblePost(ctx, creator);
+    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId",a.creatorId))
+      .order("desc").take(120)).map(allowed).filter((row): row is Doc<"ownPosts"> => row !== null);
     const norm = (u: string) => u.replace(/\?.*$/, "").replace(/\/$/, "").toLowerCase();
     const id = postIdFromUrl(a.url);
     const p = rows.find((r) => norm(r.url) === norm(a.url)) ?? (id ? rows.find((r) => r.postId === id || postIdFromUrl(r.url) === id) : undefined) ?? null;
@@ -167,8 +170,12 @@ export const forUrl = internalQuery({
 export const normals = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ reach: number | null; connectedPosts: number }> => {
-    const rows = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator", q=>q.eq("creatorId",a.creatorId))
-      .order("desc").take(40), await grantFor(ctx,a.creatorId)).filter(p => freshConnected(connectedFrom(p),Date.now()));
+    const creator = await ctx.db.get(a.creatorId);
+    if (!creator) return { reach: null, connectedPosts: 0 };
+    const allowed = await visiblePost(ctx, creator);
+    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", q=>q.eq("creatorId",a.creatorId))
+      .order("desc").take(40)).map(allowed)
+      .filter((p): p is Doc<"ownPosts"> => !!p && freshConnected(connectedFrom(p), Date.now()));
     return { reach: normalReach(rows), connectedPosts: rows.filter((r) => r.connected).length };
   },
 });

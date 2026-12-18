@@ -144,6 +144,14 @@ function world() {
   return {t,app,statuses,setup,settle,link};
 }
 
+// Verify the phone transcript inside the isolated database. The pilot app
+// should receive only workspace data, even though delivery was successful.
+async function phoneLog(t:ReturnType<typeof world>["t"]) {
+  return t.run(async ctx => (await ctx.db.query("messages").order("desc").collect())
+    .filter(m => m.direction === "out")
+    .map(m => ({kind:m.kind,body:m.body,delivered:m.deliveredAt !== undefined})));
+}
+
 describe("signed phone rehearsal through a generated Convex backend", () => {
   it("pairs without a name or project, processes one signed answer, records filming from the app and honors STOP", async () => {
     const { t, app, setup, statuses, settle, link } = world();
@@ -170,7 +178,10 @@ describe("signed phone rehearsal through a generated Convex backend", () => {
     });
     expect(statuses.filter(s=>s===202)).toHaveLength(1);
     const initial = await app.query(api.ui.today,{});
-    expect(initial).toMatchObject({paired:true,starter:false,linked:false,sentToday:[{kind:"hello",body:FIRST_INVITE,delivered:true}]});
+    expect(initial).toMatchObject({paired:true,canText:true,starter:false,linked:false,sentToday:[]});
+    expect(await phoneLog(t)).toEqual([{kind:"hello",body:FIRST_INVITE,delivered:true}]);
+    expect((await app.mutation(api.share.conversation,{})).number).toMatch(/^\+[1-9]\d{7,14}$/);
+    expect(statuses.filter(s=>s===202)).toHaveLength(1);
     await expect(t.action(qa.stop,{run})).rejects.toThrow();
     await expect(app.action(qa.reply,{run})).rejects.toThrow();
     await expect(t.action(qa.reply,{run:"other"})).rejects.toThrow();
@@ -186,7 +197,8 @@ describe("signed phone rehearsal through a generated Convex backend", () => {
     const idea = projects![0];
     expect(idea.shotList?.split("\n").slice(0,3)).toEqual(expected.shots);
     expect(idea.project?.stage).toBe("planned");
-    expect((await app.query(api.ui.today,{}))?.sentToday).toMatchObject([
+    expect(await app.query(api.ui.today,{})).toMatchObject({starter:true,sentToday:[]});
+    expect(await phoneLog(t)).toMatchObject([
       {kind:"reply",body:expected.shots[0]+" I saved all three shots in Today.",delivered:true},
       {kind:"hello",body:FIRST_INVITE,delivered:true},
     ]);
@@ -206,6 +218,8 @@ describe("signed phone rehearsal through a generated Convex backend", () => {
     expect(resumed).toMatchObject([{id:idea.id,project:{stage:"filmed"},shotList:idea.shotList}]);
     expect((await returned.query(api.onboarding.start.progress,{}))?.paired).toBe(true);
     expect(await t.action(qa.stop,{run})).toEqual({refusedAfterStop:true});
+    expect(await app.mutation(api.share.conversation,{})).toEqual({});
+    expect(await app.query(api.ui.today,{})).toMatchObject({canText:false,sentToday:[]});
     await settle();
     const report = await t.action(qa.status,{run});
     expect(report).toMatchObject({paired:true,delivered:true,replied:true,threeShots:true,filmed:true,stopped:true});
@@ -227,7 +241,8 @@ describe("signed phone rehearsal through a generated Convex backend", () => {
     const state = await t.action(qa.status,{run});
     expect(state).toMatchObject({named:true,paired:true,delivered:true,invited:false,started:true,threeShots:true,replied:false});
     expect(statuses.filter(s=>s===202)).toHaveLength(1);
-    expect((await app.query(api.ui.today,{}))?.sentToday).toMatchObject([{kind:"hello",body:expect.stringContaining("blue mug")}]);
+    expect(await app.query(api.ui.today,{})).toMatchObject({starter:true,sentToday:[]});
+    expect(await phoneLog(t)).toMatchObject([{kind:"hello",body:expect.stringContaining("blue mug")}]);
     await expect(t.action(qa.reply,{run})).rejects.toThrow();
     expect(await app.query(api.ui.ideas,{})).toMatchObject([{id:prior.ideaId}]);
     expect(await t.action(qa.stop,{run})).toEqual({refusedAfterStop:true});

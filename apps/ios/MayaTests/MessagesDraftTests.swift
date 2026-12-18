@@ -7,6 +7,16 @@ final class MessagesDraftTests: XCTestCase {
   private let link = "sms:+12025550121&body=about%20my%20%22salt%20%26%20lime%22%3A%20%F0%9F%8D%8B"
   private let text = "about my \"salt & lime\": 🍋"
 
+  func testBackToMessagesUsesOneRecipientWithoutAnyBodyOrCode() {
+    XCTAssertEqual(MessagesDraft.conversation(number)?.absoluteString, "sms:\(number)")
+    XCTAssertNil(MessagesDraft.conversation(nil))
+    for bad in ["", "sms:\(number)", "\(number)&body=hi", "\(number),\(number)",
+                "\(number);123", "\(number)%20", " \(number)", "\(number)\n",
+                "+0123456789", "+1234567", "+1234567890123456", "+١٢٣٤٥٦٧٨٩"] {
+      XCTAssertNil(MessagesDraft.conversation(bad))
+    }
+  }
+
   func testOneExactPairingMatchesServerCodeAndLine() {
     XCTAssertEqual(MessagesDraft.pairing(pair, kind: "imessage", number: number, token: "K7P29X")?.absoluteString, pair)
     let old = "0123456789abcdef0123456789abcdef"

@@ -33,6 +33,8 @@ The screener handles possible memories and private post suggestions. The writer 
 
 App undo removes corresponding votes and saved search copies. Forgetting a source excludes matching messages and replies from recall, invalidates linked records and clears derived profile text. This leaves operational records such as calendar bookings intact. In-flight writes recheck the source or memory generation. Marking a boost retracts its organic result. Deleting a connected post or disconnecting TikTok removes corresponding links and performance evidence while preserving the creator's work and own choices. Connected data requires the current grant. Public profile evidence for a beta creator requires a matching handle.
 
+For pilot creators, Today, Results, Analytics, post detail and new app links check the TikTok handle and video or photo ID before showing an imported post or its cover. New experiments and reach comparisons exclude removed posts. During account repair, matching public counts can remain visible. Private reports require the verified account ID. Disconnecting hides imports immediately and keeps the creator’s saved screenshots. [Owner visibility tests](../../tests/beta/ownerVisibility.test.ts) replay these changes across the app.
+
 These checks do not prove a model will always interpret ambiguous language correctly. Old records lacking a traceable source and summaries created before the beta warrant inspection before importing historic accounts. Aggregate rebuilding on a correction reads that creator's ledger. A very long history will need a paged replay before a large rollout. A connected post remains unscored if no usable measurement arrives.
 
 ## Local verification
@@ -40,7 +42,9 @@ These checks do not prove a model will always interpret ambiguous language corre
 Run from the repository root.
 
 ```sh
-node_modules/.bin/vitest run --minWorkers 1 --maxWorkers 1 --testTimeout 30000 tests/beta/learningWeeks.test.ts tests/beta/learningEvidence.test.ts convex/taste/__tests__ convex/scout/__tests__/matchPost.test.ts
+node_modules/.bin/vitest run --minWorkers 1 --maxWorkers 1 --testTimeout 30000 tests/beta/learningWeeks.test.ts tests/beta/learningEvidence.test.ts tests/beta/ownerVisibility.test.ts convex/taste/__tests__ convex/scout/__tests__/matchPost.test.ts
 ```
 
 [Learning over weeks](../../tests/beta/learningWeeks.test.ts) exercises authenticated app actions, Messages intake and menu delivery records, conflicting feedback over six weeks, late jobs, changed accounts and a 50-creator scheduling run. [Evidence removal](../../tests/beta/learningEvidence.test.ts) exercises scoped deletion and disconnect. These tests run actual Convex functions locally with simulated time and provider transport. They establish state transitions and prompt contents. They do not measure live provider reliability or the quality of real model replies.
+
+The owner checks also run before assembling a post-specific Messages draft, computing a normal for a phone reply, gathering audience countries and saving a delayed transcript. A change of account, loss of the report grant, an unmatched video ID or a removal can withdraw that evidence between a tap and a retry. Reopening a paired Messages conversation uses a separate number-only handoff and attaches no saved content.

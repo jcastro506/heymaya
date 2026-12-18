@@ -60,7 +60,7 @@ export function granted(conn: Connection | null, creator: Pick<Doc<"creators">, 
   Partial<Pick<Doc<"creators">, "clerkUserId" | "beta" | "ownership">> | null): Grant | null {
   if (!conn || !creator || simulated(creator) || (creator.beta && creator.ownership !== "verified")) return null;
   const grant = readableAccounts(conn, creator.plan)[0];
-  if (!grant || (grant.username ? grant.username !== handleOf(creator.handles.tiktok) : creator.ownership !== "verified")) return null;
+  if (!grant || (creator.beta && !grant.username) || (grant.username ? grant.username !== handleOf(creator.handles.tiktok) : creator.ownership !== "verified")) return null;
   return grant;
 }
 

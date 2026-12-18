@@ -6,7 +6,8 @@
  */
 
 import { normalizeHandle } from "../reads/key";
-import { connectionFor, granted, handleOf, postForGrant, removedPost } from "../connections/access";
+import { connectionFor, handleOf, removedPost } from "../connections/access";
+import { visiblePost } from "../taste/evidence";
 import { freshConnected } from "../connections/numbers";
 import { EXPERT_READ, evidenceOf } from "./evidence";
 import { enabledPlatforms } from "../config/platforms";
@@ -150,15 +151,11 @@ export const upsertOwnPosts = internalMutation({
 async function catalogueRows(ctx: Pick<QueryCtx,"db">, creatorId: Id<"creators">, now: number) {
   const creator = await ctx.db.get(creatorId);
   if (!creator || creator.plan.status === "deleting") return [];
-  const conn = await connectionFor(ctx, creatorId);
-  const grant = granted(conn, creator);
+  const allowed = await visiblePost(ctx, creator);
   const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", creatorId)).order("desc").collect();
   return rows.flatMap(row => {
-    if (row.platform !== "tiktok") return [];
-    const post = postForGrant(row, grant, conn?.zernioCleanupPending);
-    if (!post || removedPost(conn, row.postId, now)) return [];
-    if (post.source === "zernio" && (!post.connected || !freshConnected(post.connected, now))) return [];
-    if (creator.beta && post.source === "scrape" && handleOf(post.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([^/]+)\//i)?.[1]) !== handleOf(creator.handles.tiktok)) return [];
+    const post = allowed(row);
+    if (!post || (post.source === "zernio" && (!post.connected || !freshConnected(post.connected, now)))) return [];
     return [post];
   });
 }
@@ -196,9 +193,8 @@ export const storeTranscript = internalMutation({
   handler: async (ctx, a): Promise<null> => {
     const post = await ctx.db.get(a.ownPostId);
     if (!post) return null;
-    const conn = await connectionFor(ctx, post.creatorId);
-    if (!postForGrant(post,granted(conn,await ctx.db.get(post.creatorId)),conn?.zernioCleanupPending) ||
-        removedPost(conn,post.postId)) return null;
+    const creator = await ctx.db.get(post.creatorId);
+    if (!creator || !(await visiblePost(ctx, creator))(post)) return null;
     await ctx.db.patch(a.ownPostId, { transcript: a.transcript, sample: a.sample });
     return null;
   },

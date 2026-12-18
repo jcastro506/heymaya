@@ -19,6 +19,8 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { creatorForIdentity } from "./core/identity";
 import { configuredLines, herLine } from "./core/imessage";
+import { visiblePost } from "./taste/evidence";
+import { canReopen } from "./lib/contact";
 import { recordAction } from "./core/act";
 import { writeInbound } from "./core/messages";
 import { parseLink } from "./agent/inbound";
@@ -196,11 +198,27 @@ export function conversationLink(channel: string | undefined, draft: string, env
   catch { return null; }
 }
 
+/** Resume without sending an invented question, replaying the pairing code
+ * or attaching context. Only Maya’s active service number may leave here. */
+export const conversation = mutation({
+  args: {},
+  returns: v.object({ number: v.optional(v.string()) }),
+  handler: async (ctx): Promise<{ number?: string }> => {
+    const c = await creatorForIdentity(ctx);
+    if (!c || !canReopen(c)) return {};
+    const lines = configuredLines();
+    const { line, stale } = herLine(c.channel.line, lines);
+    if (!line || !lines.includes(line) || !/^\+[1-9]\d{7,14}$/.test(line)) return {};
+    if (stale) await ctx.db.patch(c._id, { channel: { ...c.channel, line }, updatedAt: Date.now() });
+    return { number: line };
+  },
+});
+
 export const askMaya = mutation({
   args: { kind: v.union(v.literal("idea"), v.literal("post")), id: v.string() },
   handler: async (ctx, a): Promise<{ ok: boolean; url?: string | null; draft?: string }> => {
     const c = await creatorForIdentity(ctx);
-    if (!available(c) || !c.channel.paired || c.channel.kind !== "imessage" || c.channel.optedOutAt !== undefined) {
+    if (!c || !canReopen(c)) {
       return { ok: false };
     }
     let label = "", next = "";
@@ -217,7 +235,7 @@ export const askMaya = mutation({
     } else {
       const id = ctx.db.normalizeId("ownPosts", a.id);
       const p = id ? ((await ctx.db.get(id)) as Doc<"ownPosts"> | null) : null;
-      if (!p || p.creatorId !== c._id) return { ok: false };
+      if (!p || p.creatorId !== c._id || (c.beta && !(await visiblePost(ctx, c))(p))) return { ok: false };
       label = `your ${p.platform === "instagram" ? "reel" : "tiktok"} "${p.caption.split("\n")[0].slice(0, 50)}"`;
     }
     const draft = `about ${label.replace(/^your /, "my ")}: ${next}`.replace(/\s+/gu, " ");

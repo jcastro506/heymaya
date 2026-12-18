@@ -21,6 +21,17 @@ enum Actions {
     _ = try? await convex.mutation("ui:markIdeasSeen", with: ["ids": ids.map { $0 as ConvexEncodable? }]) as R
   }
 
+  /// Resolve just the current service number on tap. Never reuse a prior
+  /// account’s destination or let a late result open the system composer.
+  static func conversation() async -> URL? {
+    guard !Fixtures.enabled, OnboardingPreview.step == nil,
+          let session = MayaAuthProvider.confirmedSession else { return nil }
+    struct Reply: Decodable { let number: String? }
+    guard let r: Reply = try? await convex.mutation("share:conversation", with: [:]),
+          !Task.isCancelled, session == MayaAuthProvider.confirmedSession else { return nil }
+    return MessagesDraft.conversation(r.number)
+  }
+
   /// Ask Maya (§7.4): she'll know what they tapped for ten minutes; Messages opens with a draft.
   @discardableResult
   static func askMaya(kind: String, id: String) async -> Bool {

@@ -42,7 +42,8 @@ final class VideoJourneyTests: XCTestCase {
 
   func testFirstShootOrExistingClips() {
     open("new")
-    button("today.start")
+    XCTAssertTrue(button("today.messages").isHittable)
+    XCTAssertLessThan(button("today.messages").frame.minY, button("today.start").frame.minY)
     XCTAssertFalse(app.buttons["today.video"].exists)
     capture("new")
     tap("today.clips")
@@ -53,6 +54,17 @@ final class VideoJourneyTests: XCTestCase {
     tap("today.start")
     button("Go back")
     capture("starter")
+  }
+
+  func testReopenMessagesIsOptionalAndFailureDoesNotInventAProject() {
+    open("new", largeText: true)
+    tap("today.messages")
+    XCTAssertTrue(app.alerts["Couldn’t open Messages"].waitForExistence(timeout: 6))
+    app.alerts.buttons["OK"].tap()
+    capture("new-large")
+    XCTAssertFalse(app.buttons["today.video"].exists)
+    tap("today.start")
+    button("Go back")
   }
 
   func testAdvanceFromPlanToConfirmedPost() {

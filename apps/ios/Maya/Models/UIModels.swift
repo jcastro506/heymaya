@@ -9,6 +9,8 @@ struct Today: Decodable, Equatable {
   var starter: Bool? = nil
   var linked: Bool? = nil
   let paired: Bool
+  var canText: Bool? = nil
+  var canOpenMessages: Bool { paired && canText != false }
   let dossier: Bool
   let sentToday: [SentMessage]
   let nextBlock: NextBlock?

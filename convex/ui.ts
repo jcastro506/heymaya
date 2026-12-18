@@ -8,7 +8,7 @@ import { revokeMemoryRule } from "./agent/personalHistory";
 import { refreshMemory } from "./agent/refreshMemory";
 import { experiment } from "./core/learning";
 import { v } from "convex/values";
-import { attentionPace } from "./lib/contact";
+import { attentionPace, canReopen } from "./lib/contact";
 import { choosePace, paceOf, validHours } from "./core/attention";
 import { pausedByThem } from "./core/paused";
 import { setupAdvice } from "./account/setup";
@@ -33,7 +33,7 @@ import { mutation } from "./lib/functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { summarize, type Affinity } from "./taste/affinities";
-import { recentOrganic } from "./taste/evidence";
+import { recentOrganic, visiblePost } from "./taste/evidence";
 import { pilotWeeklyReceipt } from "./review/weekly";
 import { computeRung, engagement } from "./review/rung";
 import { laneBenchmarkFor } from "./scout/benchmarks";
@@ -55,18 +55,25 @@ export const today = query({
     if (!c) return null;
     const now = Date.now();
     const dayAgo = now - 24 * 3600 * 1000;
-    const messages = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"messages">[];
+    // iPhone Today needs the current project. Never send a transcript to a
+    // pilot workspace or subscribe it to job and watchlist churn.
+    const messages = c.beta ? [] : (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"messages">[];
     const sentToday = messages.filter((m) => m.direction === "out" && !m.withdrawnAt && m.ts >= dayAgo).map((m) => ({ id: m._id, kind: m.kind ?? "reply", body: m.body, links: m.links ?? [], ts: m.ts, delivered: Boolean(m.deliveredAt), error: m.deliveryError ?? null }));
-    const jobs = (await ctx.db.query("jobs").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"jobs">[];
+    const jobs = c.beta ? [] : (await ctx.db.query("jobs").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"jobs">[];
     const running = jobs.filter((j) => j.status === "running" || j.status === "queued").map((j) => j.kind);
-    const tracked = (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[];
+    const tracked = c.beta ? [] : (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[];
     const active = tracked.filter((t) => t.status === "active");
     const lastSample = active.reduce((m, t) => Math.max(m, t.lastSampledAt ?? 0), 0);
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(7)) as Doc<"ownPosts">[];
+    const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q =>
+      q.eq("creatorId", c._id).lte("createTime", now)).order("desc").take(c.beta ? 28 : 7);
+    const visible = c.beta && rows.length ? await visiblePost(ctx, c) : null;
+    const posts = visible ? rows.map(visible).filter((p): p is Doc<"ownPosts"> =>
+      !!p && p.metricsAsOf >= p.createTime && p.metricsAsOf <= now).slice(0, 7) : rows;
     const blocks = await liveBlocks(ctx, c._id, (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", c._id).gte("start", now)).take(10)) as Doc<"calendarBlocks">[]);
     const block = blocks.find((b) => b.status === "confirmed" || b.status === "moved") ?? blocks.find((b) => b.status === "proposed") ?? null;
     const statusLine = !c.channel.paired
       ? "Not connected to Messages yet. Tap Text Maya in setup to finish."
+      : c.beta ? ""
       : !posts.length
         ? "You can start a video before you have any posts."
       : !c.dossier
@@ -77,6 +84,7 @@ export const today = query({
       starter: Boolean(c.starterIdea),
       linked: Boolean(c.handles.tiktok),
       paired: c.channel.paired,
+      canText: canReopen(c),
       dossier: Boolean(c.dossier),
       sentToday,
       nextBlock: block ? { kind: block.kind, start: block.start, end: block.end, title: block.title, status: block.status } : null,
@@ -620,6 +628,24 @@ function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: n
   };
 }
 
+/** The detail, its comparison set and the overview must all see the same
+ * posts. Check identity before resolving a shared cover or computing a read. */
+async function appPosts(ctx: QueryCtx, c: Doc<"creators">) {
+  const conn = await connectionFor(ctx, c._id);
+  const grant = granted(conn, c);
+  const visible = c.beta ? await visiblePost(ctx, c, conn) : null;
+  return {
+    conn, grant,
+    one: (row: Doc<"ownPosts">) => visible ? visible(row) : postForGrant(row, grant, conn?.zernioCleanupPending),
+    recent: async () => {
+      const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", c._id))
+        .order("desc").take(40);
+      return visible ? rows.map(visible).filter((p): p is Doc<"ownPosts"> => !!p)
+        : postsForGrant(rows, grant, conn?.zernioCleanupPending);
+    },
+  };
+}
+
 /**
  * Analytics overview for the app: each platform's account (connected or public-only,
  * followers now and ~30 days ago from Zernio's daily snapshots) and the recent posts with
@@ -630,12 +656,10 @@ export const analytics = query({
   args: {},
   handler: async (ctx) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || (c.beta && c.plan.status === "deleting")) return null;
     const now = Date.now();
-    const conn = await connectionFor(ctx,c._id);
-    const grant = granted(conn,c);
-    const posts = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q => q.eq("creatorId",c._id))
-      .order("desc").take(40), grant, conn?.zernioCleanupPending);
+    const { conn, grant, recent } = await appPosts(ctx, c);
+    const posts = await recent();
     const snaps = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", c._id)).order("desc").take(400)) as Doc<"followerSnapshots">[];
     const platforms = enabledPlatforms().filter(pl => c.handles[pl] || grant?.platform===pl || posts.some(p => p.platform === pl));
     const monthAgo = now - 30 * 86_400_000;
@@ -682,13 +706,11 @@ export const post = query({
     if (!c) return null;
     const p = (await ctx.db.get(a.id)) as Doc<"ownPosts"> | null;
     if (!p || p.creatorId !== c._id) return null; // another creator's post is not found, not forbidden
-    const conn = await connectionFor(ctx,c._id);
-    const grant = granted(conn,c);
-    const visible = postForGrant(p,grant,conn?.zernioCleanupPending);
+    const { one, recent } = await appPosts(ctx, c);
+    const visible = one(p);
     if (!visible) return null;
-    const siblings = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q=>q.eq("creatorId",c._id))
-      .order("desc").take(40),grant,conn?.zernioCleanupPending);
-    return postNumbersView(visible, siblings, Date.now(), await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
+    const cover = await mediaUrl(ctx, visible.platform, "cover", coverKey(visible.platform, visible.url, visible.postId));
+    return postNumbersView(visible, await recent(), Date.now(), cover);
   },
 });
 
@@ -696,11 +718,15 @@ export const post = query({
 export const ownsObject = internalQuery({
   args: { creatorId: v.id("creators"), kind: v.union(v.literal("idea"), v.literal("post")), id: v.string() },
   handler: async (ctx, a): Promise<boolean> => {
-    const table = a.kind === "idea" ? "ideas" : "ownPosts";
-    const id = ctx.db.normalizeId(table, a.id);
-    if (!id) return false;
-    const row = (await ctx.db.get(id)) as { creatorId?: Id<"creators"> } | null;
-    return row?.creatorId === a.creatorId;
+    if (a.kind === "idea") {
+      const id = ctx.db.normalizeId("ideas", a.id);
+      return !!id && (await ctx.db.get(id))?.creatorId === a.creatorId;
+    }
+    const id = ctx.db.normalizeId("ownPosts", a.id);
+    const post = id ? await ctx.db.get(id) : null;
+    if (post?.creatorId !== a.creatorId) return false;
+    const c = await ctx.db.get(a.creatorId);
+    return !!c && (!c.beta || !!(await visiblePost(ctx, c))(post));
   },
 });
 
