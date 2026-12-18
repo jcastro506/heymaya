@@ -34,8 +34,10 @@ private struct TrendRow: View {
       VStack(alignment: .leading, spacing: 8) {
         Text(trend.hook).font(MayaFont.headline).foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
-        Text(trend.what).font(MayaFont.callout).foregroundStyle(Palette.muted)
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+        if let preview = trend.preview {
+          Text(preview).font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+        }
         Label(trend.solo ? "Film solo" : "Film with a friend", systemImage: trend.solo ? "person" : "person.2")
           .font(.subheadline.weight(.medium)).foregroundStyle(Palette.purple)
       }
@@ -47,6 +49,21 @@ private struct TrendRow: View {
     .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
     .accessibilityElement(children: .combine)
+  }
+}
+
+extension Trend {
+  var shots: [String] {
+    beats.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+  }
+
+  var preview: String? {
+    (shots + [what]).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != hook }
+  }
+
+  var formatText: String? {
+    let text = what.trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty || text == hook || text == onScreenText || shots.contains(text) ? nil : text
   }
 }
 
@@ -64,40 +81,36 @@ struct TrendDetailView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
-        VStack(alignment: .leading, spacing: 10) {
-          SectionHeader(text: "Your version")
-          Text(trend.hook).font(.system(.title, design: .rounded).bold()).foregroundStyle(Palette.ink)
-            .fixedSize(horizontal: false, vertical: true)
-          if let text = trend.onScreenText, !text.isEmpty, text != trend.hook {
-            Label(text, systemImage: "textformat").font(MayaFont.body)
-          }
-          if let seconds = trend.lengthSec, seconds > 0, seconds <= 86_400 {
-            Label("\(Int(seconds)) seconds", systemImage: "timer").font(MayaFont.callout)
-          }
-          Label(trend.solo ? "Film solo" : "Film with a friend", systemImage: trend.solo ? "person" : "person.2")
+        VStack(alignment: .leading, spacing: 9) {
+          Text(trend.hook).font(MayaFont.title).foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+          let people = trend.solo ? "Film solo" : "Film with a friend"
+          let length = BriefExtras.durationLabel(trend.lengthSec)
+          Label([people, length].compactMap { $0 }.joined(separator: " · "),
+                systemImage: trend.solo ? "person" : "person.2")
             .font(MayaFont.callout).foregroundStyle(Palette.muted)
         }
-        VStack(alignment: .leading, spacing: 12) {
-          SectionHeader(text: "The format")
-          Text(trend.what).font(MayaFont.body)
-          if !trend.sound.isEmpty {
-            Label(trend.sound, systemImage: "music.note").font(MayaFont.callout)
-          }
-          if let example = trend.trendText, !example.isEmpty, example != trend.onScreenText {
-            Text("Example text from the trend").font(MayaFont.callout.weight(.semibold))
-            Text(example).font(MayaFont.callout).foregroundStyle(Palette.muted)
+        if !trend.shots.isEmpty {
+          VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(text: "How to film it")
+            VideoShotList(shots: trend.shots, kind: "trend")
           }
         }
-        .padding(17).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-        if !trend.beats.isEmpty {
-          SectionHeader(text: "How to film it")
-          ForEach(Array(trend.beats.enumerated()), id: \.offset) { i, beat in
-            HStack(alignment: .top, spacing: 12) {
-              Text("\(i + 1)").font(MayaFont.headline).foregroundStyle(Palette.purple)
-              Text(beat).font(MayaFont.body).fixedSize(horizontal: false, vertical: true)
-            }.accessibilityElement(children: .combine)
+        VStack(alignment: .leading, spacing: 12) {
+          if let format = trend.formatText { Text(format).font(MayaFont.body) }
+          if let text = trend.onScreenText, !text.isEmpty, text != trend.hook {
+            Label(text, systemImage: "textformat").font(MayaFont.body).textSelection(.enabled)
+          }
+          if !trend.sound.isEmpty {
+            Label(trend.sound, systemImage: "music.note").font(MayaFont.callout).foregroundStyle(Palette.muted)
+          }
+          if let example = trend.trendText, !example.isEmpty, example != trend.onScreenText,
+             example != trend.hook, example != trend.what {
+            DisclosureGroup("Example text") {
+              Text(example).font(MayaFont.callout).foregroundStyle(Palette.muted)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+            }
+            .font(MayaFont.headline).frame(minHeight: 44)
           }
         }
         ForEach(Array(trend.examples.enumerated()), id: \.offset) { _, example in

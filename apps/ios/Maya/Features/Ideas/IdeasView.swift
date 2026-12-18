@@ -14,6 +14,7 @@ struct IdeasView: View {
   @State private var receipt: String?
   @State private var failed = false
   @State private var retry = 0
+  @State private var showAllWork = false
   @Environment(Router.self) private var router
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -73,6 +74,7 @@ struct IdeasView: View {
     }
     .onChange(of: section) { _, _ in
       practical = .all
+      showAllWork = false
       receipt = nil
       failed = false
     }
@@ -100,26 +102,37 @@ struct IdeasView: View {
   private func content(_ library: IdeaLibrary) -> some View {
     switch section {
     case .current:
-      if library.work.isEmpty && !library.hasOptions && practical == .all {
+      if library.lead.isEmpty && !library.hasOptions && practical == .all {
         start
       } else {
         VStack(alignment: .leading, spacing: 12) {
-          filter(title: library.work.isEmpty ? "Suggestions" : "In progress")
-          if !library.work.isEmpty { rows(library.work) }
+          filter(title: library.leadTitle)
+          if !library.lead.isEmpty {
+            rows(Array(library.lead.prefix(2)))
+            if library.lead.count > 2 {
+              DisclosureGroup("More in progress (\(library.lead.count - 2))", isExpanded: $showAllWork) {
+                rows(Array(library.lead.dropFirst(2))).padding(.top, 10)
+              }
+              .font(MayaFont.callout.weight(.semibold))
+              .frame(minHeight: 44)
+              .accessibilityIdentifier("ideas.moreWork")
+            }
+          }
           if let idea = library.suggestions.first {
-            if !library.work.isEmpty { SectionHeader(text: "A new idea").padding(.top, 14) }
-            QuickIdea(idea: idea, open: { selected = idea }, decide: { decide(idea, save: $0) })
+            if !library.lead.isEmpty { SectionHeader(text: "A new idea").padding(.top, 14) }
+            QuickIdea(idea: idea, secondary: !library.lead.isEmpty,
+                      open: { selected = idea }, decide: { decide(idea, save: $0) })
               .id(idea.id)
               .disabled(deciding)
               .onScrollVisibilityChange(threshold: 0.2) { visible in markVisible(idea, visible) }
-          } else if library.work.isEmpty {
+          } else if library.lead.isEmpty {
             noMatches
           }
         }
       }
     case .saved:
       if library.saved.isEmpty && practical == .all {
-        EmptyNote(text: "Tap Save on an idea to come back to it. Videos you set aside also live here.")
+        EmptyNote(text: "Save an idea or set a video aside to find it here.")
       } else {
         VStack(alignment: .leading, spacing: 12) {
           filter(title: "For later")
@@ -130,7 +143,7 @@ struct IdeasView: View {
       if !library.posted.isEmpty { group(title: "Posted", items: library.posted) }
       if !library.passed.isEmpty { group(title: "Passed or expired", items: library.passed) }
       if library.passed.isEmpty && library.posted.isEmpty {
-        EmptyNote(text: "Videos you mark as posted and ideas you pass on will appear here.")
+        EmptyNote(text: "Posted videos and past ideas will appear here.")
       }
     case .trends: EmptyView()
     }
@@ -147,6 +160,7 @@ struct IdeasView: View {
         ForEach(PracticalFilter.allCases) { choice in
           Button {
             practical = choice
+            showAllWork = false
             receipt = nil
           } label: {
             if practical == choice { Label(choice.rawValue, systemImage: "checkmark") }
@@ -173,14 +187,14 @@ struct IdeasView: View {
   private var start: some View {
     VStack(alignment: .leading, spacing: 16) {
       MayaMark(size: 38)
-      Text("Have a few clips?").font(.system(.title, design: .rounded).bold())
-      Text("Give the video a working title. We can pick an opening together.").font(MayaFont.body)
+      Text("Already filmed something?").font(MayaFont.title)
+      Text("Give it a working title and pick up where you left off.").font(MayaFont.callout).foregroundStyle(Palette.muted)
       Button { addVideo = .filmed } label: {
         VideoActionLabel(title: "Start with my clips")
       }
       .buttonStyle(PressableStyle()).accessibilityIdentifier("ideas.clips")
       Button { router.tab = .today } label: {
-        Label("Find a starting point on Today", systemImage: "arrow.right")
+        Label("Plan a shoot on Today", systemImage: "arrow.right")
           .labelStyle(TrailingIcon()).font(MayaFont.callout.weight(.semibold))
           .foregroundStyle(Palette.purple).frame(minHeight: 44)
       }
@@ -194,7 +208,7 @@ struct IdeasView: View {
   private func retryNote(_ message: String) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       ErrorNote(message: message)
-      Button("Try again") { retry += 1 }.accessibilityIdentifier("ideas.retry")
+      Button("Try again") { retry += 1 }.frame(minHeight: 44).accessibilityIdentifier("ideas.retry")
     }
   }
 
@@ -235,7 +249,7 @@ struct IdeasView: View {
       if case .value(let rows?) = ideas.state, rows.contains(where: { $0.id == idea.id && IdeaFilter.new.includes($0) }) {
         awaitingSnapshot.insert(idea.id)
       }
-      if section == .current { receipt = save ? "Saved" : "Passed. You can bring it back in History." }
+      if section == .current { receipt = save ? "Saved" : "Passed. Restore in History." }
     }
   }
 }
@@ -268,6 +282,19 @@ struct IdeaLibrary {
   let passed: [Idea]
   let hasOptions: Bool
 
+  /// When the active queue is empty, show a bookmark before offering a new idea.
+  /// A video set aside stays in Saved until the creator chooses to resume.
+  var lead: [Idea] {
+    if !work.isEmpty { return work }
+    if let bookmark = saved.first(where: { $0.project == nil }) { return [bookmark] }
+    return []
+  }
+
+  var leadTitle: String {
+    if !work.isEmpty { return "In progress" }
+    return lead.isEmpty ? "Suggestions" : "Saved"
+  }
+
   init(rows: [Idea], practical: PracticalFilter, awaiting: Set<String> = []) {
     let candidates = rows.filter { IdeaFilter.new.includes($0) && !awaiting.contains($0.id) }
     hasOptions = !candidates.isEmpty
@@ -293,31 +320,44 @@ private struct IdeaRow: View {
           .frame(width: 57, height: 82).accessibilityHidden(true)
       }
       VStack(alignment: .leading, spacing: 8) {
-        if let phase = idea.project?.step { ProjectPhase(stage: phase) }
-        Text(idea.videoTitle).font(MayaFont.headline).foregroundStyle(Palette.ink)
+        if idea.isOpen, let phase = idea.project?.step { ProjectPhase(stage: phase) }
+        Text(idea.videoTitle).font(idea.inProgress ? MayaFont.title : MayaFont.headline).foregroundStyle(Palette.ink)
           .lineLimit(typeSize.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
-        if let obstacle = idea.project?.obstacle {
-          Text(obstacle.label).font(.subheadline).foregroundStyle(Palette.muted)
-        } else if let effort = idea.effort, idea.isOpen, idea.project == nil || idea.project?.step == .planned {
-          Text(effort.summary).font(.subheadline).foregroundStyle(Palette.muted)
+        if let detail = idea.libraryDetail {
+          Text(detail).font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
         } else if let posted = idea.postedAt, idea.status == "posted" {
-          Text(Date(timeIntervalSince1970: posted / 1000), style: .date).font(.subheadline).foregroundStyle(Palette.muted)
+          Text(Date(timeIntervalSince1970: posted / 1000), style: .date).font(MayaFont.callout).foregroundStyle(Palette.muted)
         }
       }
       Spacer(minLength: 0)
       Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Palette.muted)
         .accessibilityHidden(true)
     }
-    .multilineTextAlignment(.leading).padding(17)
+    .multilineTextAlignment(.leading).padding(16)
     .background(idea.inProgress ? Palette.wash : Palette.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Palette.line))
+    .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(idea.inProgress ? .clear : Palette.line))
     .contentShape(Rectangle())
+  }
+}
+
+extension Idea {
+  /// History can retain a project record. An old stage is no longer the next task.
+  var libraryDetail: String? {
+    guard isOpen, project?.step != .parked else { return nil }
+    if let obstacle = project?.obstacle { return obstacle.label }
+    if project == nil || project?.step == .planned {
+      if let shot = shoot.shots.first, shot != videoTitle { return shot }
+      return effort?.summary
+    }
+    return nil
   }
 }
 
 /// Only the visible suggestion reads its reference cover or receives a seen event.
 private struct QuickIdea: View {
   let idea: Idea
+  let secondary: Bool
   let open: () -> Void
   let decide: (Bool) -> Void
   @GestureState private var offset: CGFloat = 0
@@ -326,7 +366,7 @@ private struct QuickIdea: View {
 
   var body: some View {
     VStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 15) {
+      VStack(alignment: .leading, spacing: 13) {
         let layout = typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
           : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
@@ -335,7 +375,7 @@ private struct QuickIdea: View {
             if let handle = idea.evidenceLinks.first.flatMap(PostPreview.handle(of:)) {
               Text("Inspired by \(handle)").font(.subheadline).foregroundStyle(Palette.muted)
             }
-            Text(idea.videoTitle).font(.system(.title2, design: .rounded).bold())
+            Text(idea.videoTitle).font(secondary ? MayaFont.headline : MayaFont.title)
               .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
             if let effort = idea.effort {
               Label(effort.summary, systemImage: "clock").font(.subheadline).foregroundStyle(Palette.muted)
@@ -347,10 +387,19 @@ private struct QuickIdea: View {
           }
         }
         Divider()
-        Text(idea.cueLabel).font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.ink)
-        Text(idea.nextAction).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-        Label("Open the idea", systemImage: "arrow.right")
-          .labelStyle(TrailingIcon()).font(MayaFont.headline).foregroundStyle(Palette.purple)
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text(idea.nextAction == idea.videoTitle ? "Open the idea" : idea.cueLabel)
+              .font(MayaFont.callout.weight(.semibold))
+            Spacer()
+            Image(systemName: "arrow.right").accessibilityHidden(true)
+          }
+          .foregroundStyle(Palette.purple)
+          if idea.nextAction != idea.videoTitle {
+            Text(idea.nextAction).font(MayaFont.body).foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
       }
       .padding(19)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,13 +431,19 @@ private struct QuickIdea: View {
         Button { decide(false) } label: {
           Label("Pass", systemImage: "xmark").frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(.bordered).accessibilityIdentifier("ideas.pass")
-        Button { decide(true) } label: {
-          Label("Save", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.borderedProminent).accessibilityIdentifier("ideas.save")
+        if secondary { save.buttonStyle(.bordered) }
+        else { save.buttonStyle(.borderedProminent) }
       }
       .font(MayaFont.headline)
       .buttonBorderShape(.roundedRectangle(radius: 16))
     }
+  }
+
+  private var save: some View {
+    Button { decide(true) } label: {
+      Label("Save", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 44)
+    }
+    .accessibilityIdentifier("ideas.save")
   }
 
   private var swipe: some Gesture {

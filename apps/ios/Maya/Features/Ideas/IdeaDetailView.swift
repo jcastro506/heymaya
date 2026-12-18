@@ -37,43 +37,44 @@ struct IdeaDetailView: View {
   }
   private var linked: EditRecord? { notes.first { $0.ideaId == idea.id } }
   private var editing: Bool { [.filmed, .editing].contains(stage) }
+  private var hasOpenShots: Bool {
+    editable && (stage == nil || stage == .planned) && !idea.shoot.shots.isEmpty
+  }
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 24) {
+      VStack(alignment: .leading, spacing: 20) {
         heading
-        if editable {
+        if editable, stage != .parked {
           if let obstacle = idea.project?.obstacle {
             prompt(label: obstacle.label, tip: obstacle.tip)
+          } else if !hasOpenShots && !(editing && linked != nil) {
+            prompt(label: idea.cueLabel, tip: idea.nextAction)
           }
-          if stage != .parked {
-            let hasShots = (stage == nil || stage == .planned) && !idea.shoot.shots.isEmpty
-            if idea.project?.obstacle == nil && !hasShots && !(editing && linked != nil) {
-              prompt(label: idea.cueLabel, tip: idea.nextAction)
-            }
-            if stage == .ready {
-              Label("Check for names, addresses and anything you’d rather keep private.", systemImage: "eye")
-                .font(MayaFont.callout).foregroundStyle(Palette.ink)
-            }
+          if stage == .ready {
+            Label("Check for names, addresses and anything private.", systemImage: "eye")
+              .font(MayaFont.callout).foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("project.privacy")
           }
         }
+        if hasOpenShots { shotList }
         if idea.project != nil, linked != nil || (editing && !notes.isEmpty) {
           ProjectEditsLink(idea: idea, record: linked)
         }
-        if editable && (editing || stage == .ready) { ask }
-        if !idea.shoot.shots.isEmpty { shotList }
-        if let text = idea.version?.onScreenText, !text.isEmpty, text != idea.hook { onScreen(text) }
-        if editable && (stage == nil || stage == .planned) { ask }
+        if editable && editing, case .failed = edits.state {
+          NavigationLink { EditsView() } label: {
+            Label("Couldn’t load edits. Try again", systemImage: "arrow.clockwise")
+              .font(MayaFont.callout).frame(minHeight: 44)
+          }
+          .accessibilityIdentifier("project.edits.retry")
+        }
+        if editable && stage != .parked { ask }
+        if !hasOpenShots && !idea.shoot.shots.isEmpty { shotList }
+        if !idea.briefExtras.isEmpty { extraNotes }
         references
         if !Fixtures.enabled {
           PilotBrief(idea: idea.id, posted: outcome == .posted || idea.status == "posted")
-        }
-        if let message = idea.creatorMessage {
-          DisclosureGroup("Notes", isExpanded: $showingMessage) {
-            BriefNotes(text: message).padding(.top, 12)
-          }
-          .font(MayaFont.headline)
-          .accessibilityIdentifier("project.message")
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,31 +107,28 @@ struct IdeaDetailView: View {
   }
 
   private var heading: some View {
-    VStack(alignment: .leading, spacing: 11) {
+    VStack(alignment: .leading, spacing: 8) {
       if editable, let project = idea.project {
         ProjectControls(project: project, update: update)
           .disabled(busy)
       }
-      if idea.effort != nil, stage == .planned || stage == nil, idea.version?.from != "creator",
+      if editable, idea.effort != nil, stage == nil, idea.version?.from != "creator",
          let hook = idea.hook, !hook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         SectionHeader(text: "Opening line")
       }
       Text(idea.videoTitle)
-        .font(.system(.title, design: .rounded).bold())
+        .font(MayaFont.title)
         .foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
         .fixedSize(horizontal: false, vertical: true)
-      if let effort = idea.effort, stage == .planned || stage == nil {
-        Label(effort.summary, systemImage: "clock").font(.subheadline).foregroundStyle(Palette.muted)
+      if editable, let effort = idea.effort, stage == .planned || stage == nil {
+        Label(effort.summary, systemImage: "clock").font(MayaFont.callout).foregroundStyle(Palette.muted)
       }
     }
   }
 
   private func prompt(label: String, tip: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 7) {
-        MayaMark(size: 24)
-        Text(label).font(MayaFont.headline)
-      }
+      Text(label).font(MayaFont.headline).foregroundStyle(Palette.purple)
       Text(tip).font(MayaFont.body).fixedSize(horizontal: false, vertical: true)
     }
     .foregroundStyle(Palette.ink)
@@ -155,10 +153,11 @@ struct IdeaDetailView: View {
             .font(MayaFont.headline)
           Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
         }.foregroundStyle(Palette.purple)
-        Text([.filmed, .editing, .ready].contains(stage)
-          ? "Attach a rough cut or up to four clips in Messages. You choose what to send."
-          : "Open Messages to talk through this shoot.")
-          .font(.subheadline).foregroundStyle(Palette.muted)
+        if editing && linked == nil {
+          Text("Choose up to four clips to send in Messages.")
+            .font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
       .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
       .multilineTextAlignment(.leading).contentShape(Rectangle())
@@ -168,30 +167,44 @@ struct IdeaDetailView: View {
 
   @ViewBuilder
   private var shotList: some View {
-    if stage == .planned || stage == nil {
+    if hasOpenShots {
       VStack(alignment: .leading, spacing: 13) {
         SectionHeader(text: "Shot list")
-        VideoShotList(plan: idea.shoot)
+        VideoShotList(shots: idea.shoot.shots)
       }
     } else {
       DisclosureGroup("Shot list", isExpanded: $showingShots) {
-        VideoShotList(plan: idea.shoot).padding(.top, 12)
+        VideoShotList(shots: idea.shoot.shots).padding(.top, 12)
       }
-      .font(MayaFont.headline).accessibilityIdentifier("project.shots")
+      .font(MayaFont.headline).frame(minHeight: 44).accessibilityIdentifier("project.shots")
     }
   }
 
-  private func onScreen(_ text: String) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionHeader(text: "On screen")
-      Text(text).font(MayaFont.headline).foregroundStyle(Palette.ink).textSelection(.enabled)
-      if let len = idea.version?.lengthSec, len > 0, len <= 86_400 {
-        Label("\(Int(len)) seconds", systemImage: "timer").font(MayaFont.callout).foregroundStyle(Palette.muted)
+  private var extraNotes: some View {
+    let details = idea.briefExtras
+    return DisclosureGroup("Notes", isExpanded: $showingMessage) {
+      VStack(alignment: .leading, spacing: 12) {
+        if let words = details.onScreen {
+          SectionHeader(text: "On screen")
+          Text(words).font(MayaFont.headline).foregroundStyle(Palette.ink).textSelection(.enabled)
+        }
+        if let length = details.duration {
+          Label(length, systemImage: "timer").font(MayaFont.callout).foregroundStyle(Palette.muted)
+        }
+        if let sound = details.sound {
+          Label(sound, systemImage: "music.note").font(MayaFont.callout).foregroundStyle(Palette.muted)
+        }
+        ForEach(Array(details.notes.enumerated()), id: \.offset) { _, line in
+          Text(line).font(MayaFont.body).foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
       }
-      if let sound = idea.version?.sound, !sound.isEmpty {
-        Label(sound, systemImage: "music.note").font(MayaFont.callout).foregroundStyle(Palette.muted)
-      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.top, 10)
     }
+    .font(MayaFont.headline)
+    .frame(minHeight: 44)
+    .accessibilityIdentifier("project.message")
   }
 
   @ViewBuilder
@@ -327,28 +340,25 @@ struct IdeaDetailView: View {
   }
 }
 
-private struct VideoShotList: View {
-  let plan: VideoPlan
+struct VideoShotList: View {
+  let shots: [String]
+  var kind = "project"
   @ScaledMetric(relativeTo: .body) private var numberWidth = 31
 
   var body: some View {
     VStack(alignment: .leading, spacing: 15) {
-      ForEach(Array(plan.shots.enumerated()), id: \.offset) { index, shot in
+      ForEach(Array(shots.enumerated()), id: \.offset) { index, shot in
         HStack(alignment: .top, spacing: 13) {
-          Text(String(index + 1)).font(MayaFont.headline).foregroundStyle(Palette.ink)
+          Text(String(index + 1)).font(MayaFont.headline)
+            .foregroundStyle(index == 0 ? Color.white : Palette.purple)
             .frame(width: numberWidth, height: numberWidth)
-            .background(Palette.wash, in: Circle())
-          Text(shot).font(MayaFont.body).foregroundStyle(Palette.ink)
+            .background(index == 0 ? Palette.purple : Palette.wash, in: Circle())
+          Text(shot).font(index == 0 ? MayaFont.headline : MayaFont.body).foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Shot \(index + 1). \(shot)")
-        .accessibilityIdentifier("project.shot.\(index + 1)")
-      }
-      if !plan.notes.isEmpty {
-        Divider()
-        Text(plan.notes.joined(separator: " ")).font(MayaFont.callout)
-          .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("\(kind).shot.\(index + 1)")
       }
     }
     .padding(17).frame(maxWidth: .infinity, alignment: .leading)
@@ -374,5 +384,39 @@ enum EvidenceLabel {
   static func text(_ link: String) -> String {
     if let handle = PostPreview.handle(of: link) { return "\(handle) on TikTok" }
     return "The post"
+  }
+}
+
+struct BriefExtras: Equatable {
+  let onScreen: String?
+  let duration: String?
+  let sound: String?
+  let notes: [String]
+
+  var isEmpty: Bool { onScreen == nil && duration == nil && sound == nil && notes.isEmpty }
+
+  /// Keep short fractional durations. Rounding a sub-second cut to zero is misleading.
+  static func durationLabel(_ seconds: Double?) -> String? {
+    guard let seconds, seconds >= 0.1, seconds <= 86_400 else { return nil }
+    let value = seconds.formatted(.number.precision(.fractionLength(0...2)))
+    return value + (seconds == 1 ? " second" : " seconds")
+  }
+}
+
+extension Idea {
+  /// Supplemental copy comes from the stored brief. Do not reconstruct it from the scorer.
+  var briefExtras: BriefExtras {
+    let plan = shoot
+    func clean(_ text: String?) -> String? {
+      guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+      return text
+    }
+    let onScreen = clean(version?.onScreenText).flatMap { $0 == videoTitle ? nil : $0 }
+    let sound = clean(version?.sound)
+    var shown = Set([videoTitle, onScreen, sound].compactMap { $0 } + plan.shots)
+    let paragraphs = creatorMessage.map(MessageText.bubbles) ?? []
+    let notes = (plan.notes + paragraphs).compactMap(clean).filter { shown.insert($0).inserted }
+    return BriefExtras(onScreen: onScreen, duration: BriefExtras.durationLabel(version?.lengthSec),
+                       sound: sound, notes: notes)
   }
 }

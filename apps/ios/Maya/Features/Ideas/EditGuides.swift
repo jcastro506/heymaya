@@ -29,8 +29,16 @@ struct EditRecord: Decodable, Identifiable, Equatable {
       var notes = [String]()
       if omitted > 0 { notes.append("Maya used the last four files. Send earlier ones separately.") }
       if !unavailable.isEmpty {
-        let numbers = unavailable.map { String(Int($0)) }.joined(separator: ", ")
-        notes.append("Couldn’t open \(unavailable.count == 1 ? "clip" : "clips") \(numbers). Try sending \(unavailable.count == 1 ? "it" : "them") again.")
+        let numbers = unavailable.compactMap { n -> String? in
+          guard n > 0, n <= sourceCount, let index = Int(exactly: n) else { return nil }
+          return String(index)
+        }
+        if numbers.count == unavailable.count {
+          let list = numbers.joined(separator: ", ")
+          notes.append("Couldn’t open \(numbers.count == 1 ? "clip" : "clips") \(list). Resend in Messages.")
+        } else {
+          notes.append("Some clips couldn’t open. Resend them in Messages.")
+        }
       }
       return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
@@ -43,6 +51,18 @@ struct EditRecord: Decodable, Identifiable, Equatable {
     let start: Double?
     let end: Double?
 
+    /// Source numbering comes from the upload, independently of the proposed cut order.
+    func sourceLabel(count: Double) -> String? {
+      let number: String?
+      if count > 1, count <= 4, clip >= 1, clip <= count, let index = Int(exactly: clip) {
+        number = "Clip \(index)"
+      } else {
+        number = nil
+      }
+      let text = [number, range].compactMap { $0 }.joined(separator: " · ")
+      return text.isEmpty ? nil : text
+    }
+
     var range: String? {
       guard let start, let end, start >= 0, end > start, end <= 3600 else { return nil }
       func clock(_ seconds: Double) -> String {
@@ -50,6 +70,7 @@ struct EditRecord: Decodable, Identifiable, Equatable {
         let decimal = ticks % 10 != 0 ? ".\(ticks % 10)" : ""
         return String(format: "%d:%02d", ticks / 600, ticks / 10 % 60) + decimal
       }
+      guard clock(start) != clock(end) else { return nil }
       return "Around \(clock(start))–\(clock(end))"
     }
   }
@@ -84,13 +105,14 @@ struct ProjectEditsLink: View {
       if let own = record, own.ideaId == idea.id {
         NavigationLink { EditsView(idea: idea) } label: {
           HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "scissors").font(.title3).foregroundStyle(Palette.purple)
-            VStack(alignment: .leading, spacing: 4) {
-              Text("Edit notes").font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
-              Text(own.guide.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
+            VStack(alignment: .leading, spacing: 7) {
+              Label("Edit notes", systemImage: "scissors")
+                .font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
+              let first = own.guide.steps.first
+              Text(first?.scene ?? own.guide.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
-              if let first = own.guide.steps.first, !first.why.isEmpty, first.why != own.guide.title {
-                Text(first.why).font(MayaFont.callout).foregroundStyle(Palette.muted)
+              if let timing = first?.sourceLabel(count: own.guide.sourceCount) {
+                Text(timing).font(MayaFont.callout.monospacedDigit()).foregroundStyle(Palette.muted)
                   .fixedSize(horizontal: false, vertical: true)
               }
             }
@@ -98,8 +120,7 @@ struct ProjectEditsLink: View {
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
           }
           .padding(16).multilineTextAlignment(.leading)
-          .background(Palette.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Palette.line))
+          .background(Palette.wash, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
           .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -122,40 +143,53 @@ struct EditsView: View {
   @State private var removed: Set<String> = []
   @State private var refresh = 0
 
-  private var rows: [Idea] {
-    if case .value(let all?) = ideas.state { return all }
-    return []
+  private var records: [EditRecord] {
+    guard case .value(let all?) = edits.state else { return [] }
+    return all.filter { !removed.contains($0.id) && (idea == nil || $0.ideaId == idea?.id) }
+  }
+
+  private var rows: [Idea]? {
+    if case .value(let all) = ideas.state { return all }
+    return nil
+  }
+
+  private func retry(_ message: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ErrorNote(message: message)
+      Button("Try again") { refresh += 1 }
+        .frame(minHeight: 44).accessibilityIdentifier("edits.retry")
+    }
   }
 
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 22) {
-        if let title = idea?.hook { Text(title).font(MayaFont.headline) }
         switch edits.state {
         case .loading: SkeletonRows(count: 2)
-        case .failed(let message): ErrorNote(message: message)
+        case .failed(let message): retry(message)
         case .value(nil): NoAccountNote()
-        case .value(let all?):
-          let records = all.filter { !removed.contains($0.id) && (idea == nil || $0.ideaId == idea?.id) }
+        case .value(.some):
           if records.isEmpty {
             if idea != nil {
-              EmptyNote(text: "No edits linked to this video. Open Edits in Ideas to link a guide.")
+              EmptyNote(text: "No linked edits. Open Edits in Ideas to link a guide.")
             } else {
               VStack(alignment: .leading, spacing: 14) {
                 Image(systemName: "scissors").font(.title).foregroundStyle(Palette.purple)
                 Text("Stuck on a rough cut?").font(MayaFont.title)
-                Text("Text Maya up to four video files together and ask for a cut order. Your edit notes will appear here.")
+                Text("Text Maya up to four clips in Messages. Ask which shot to use first.")
                   .font(MayaFont.body)
               }.padding(.vertical, 10)
             }
           } else {
+            if case .failed = ideas.state { retry("Couldn’t load your videos to link these notes.") }
             ForEach(records) { record in
               EditCard(record: record, ideas: rows) { removed.insert(record.id) }
             }
           }
         }
-        Text("Maya sends clips to a service that analyzes video and sound automatically. Maya schedules draft files for deletion after 7 days and guides after 30 days. Your texts are separate.")
+        Text("Maya sends clips to a service for automated video and audio analysis. Deletion is scheduled after 7 days for clips and 30 days for guides. Texts are separate.")
           .font(MayaFont.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("edits.privacy")
       }
       .padding(20).padding(.bottom, 100)
     }
@@ -163,27 +197,34 @@ struct EditsView: View {
     .navigationTitle("Edits")
     .navigationBarTitleDisplayMode(.inline)
     .task(id: refresh) { await edits.run() }
-    .task(id: refresh) { await ideas.run() }
+    .task(id: records.isEmpty ? nil : refresh) {
+      if !records.isEmpty { await ideas.run() }
+    }
     .refreshable { refresh += 1 }
   }
 }
 
 private struct EditCard: View {
   let record: EditRecord
-  let ideas: [Idea]
+  let ideas: [Idea]?
   let removed: () -> Void
   @State private var deleting = false
   @State private var saving = false
   @State private var problem: String?
   @State private var linkedPreview: String?
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @ScaledMetric(relativeTo: .body) private var numberWidth = 30
   private var guide: EditRecord.Guide { record.guide }
   private var current: String? { Fixtures.enabled ? linkedPreview : record.ideaId }
 
   var body: some View {
     Card(padding: 18) {
-      HStack {
+      let layout = typeSize >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        : AnyLayout(HStackLayout(spacing: 8))
+      layout {
         SectionHeader(text: guide.label)
-        Spacer()
+        if typeSize < .xxLarge { Spacer(minLength: 0) }
         Text(Date(timeIntervalSince1970: record.createdAt / 1000), style: .date)
           .font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
@@ -193,42 +234,48 @@ private struct EditCard: View {
         HStack(alignment: .top, spacing: 12) {
           if guide.steps.count > 1 {
             Text("\(i + 1)").font(MayaFont.headline).foregroundStyle(Palette.purple)
-              .frame(width: 30, height: 30).background(Palette.wash, in: Circle())
+              .frame(width: numberWidth, height: numberWidth).background(Palette.wash, in: Circle())
               .accessibilityLabel("Cut \(i + 1)")
           }
           VStack(alignment: .leading, spacing: 5) {
-            if guide.sourceCount > 1 || step.range != nil {
-              let clip = guide.sourceCount > 1 ? "Clip \(Int(step.clip))" : nil
-              Text([clip, step.range].compactMap { $0 }.joined(separator: " · "))
-                .font(MayaFont.caption.weight(.semibold)).foregroundStyle(Palette.purple)
+            if let source = step.sourceLabel(count: guide.sourceCount) {
+              Text(source).font(MayaFont.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Palette.purple)
             }
             Text(step.scene).font(MayaFont.headline).foregroundStyle(Palette.ink)
-            Text(step.why).font(MayaFont.body).foregroundStyle(Palette.muted)
+            if !step.why.isEmpty, step.why != step.scene {
+              Text(step.why).font(MayaFont.callout).foregroundStyle(Palette.muted)
+            }
           }
-        }.padding(.vertical, 6).accessibilityElement(children: .combine)
+        }.fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 6).accessibilityElement(children: .combine)
+          .accessibilityIdentifier("edits.cut.\(i + 1)")
       }
       Divider()
       HStack {
-        let active = Idea.working(ideas)
+        let active = Idea.working(ideas ?? [])
         if !active.isEmpty || current != nil {
           Menu {
             ForEach(active) { row in
-              Button(row.hook ?? "Your video") { link(row.id) }
+              Button(row.videoTitle) { link(row.id) }
             }
-            if current != nil { Button("Unlink from video") { link(nil) } }
+            if current != nil {
+              Button("Unlink from video") { link(nil) }.accessibilityIdentifier("edits.unlink")
+            }
           } label: {
-            Label(current == nil ? "Link to a video" : ideas.first(where: { $0.id == current })?.hook ?? "Linked video",
+            Label(current == nil ? "Link to a video" : ideas?.first(where: { $0.id == current })?.videoTitle ?? "Linked video",
                   systemImage: "link")
-              .font(MayaFont.callout.weight(.medium)).lineLimit(2)
+              .font(MayaFont.callout.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+              .frame(minHeight: 44)
           }
-        } else {
+          .accessibilityIdentifier("edits.link")
+        } else if ideas != nil {
           Text("Add a video in Ideas to link these notes.").font(MayaFont.caption).foregroundStyle(Palette.muted)
         }
         Spacer()
         if saving { ProgressView() }
         Button(role: .destructive) { deleting = true } label: {
           Image(systemName: "trash").frame(width: 44, height: 44)
-        }.accessibilityLabel("Delete edit guide")
+        }.accessibilityLabel("Delete edit guide").accessibilityIdentifier("edits.delete")
       }.disabled(saving)
       if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
     }
@@ -241,7 +288,8 @@ private struct EditCard: View {
           if await Actions.deleteEdit(record) { Haptics.success(); removed() }
           else { problem = "Couldn’t delete this guide. Try again." }
         }
-      }
+      }.accessibilityIdentifier("edits.confirmDelete")
+      Button("Cancel", role: .cancel) {}.accessibilityIdentifier("edits.cancelDelete")
     } message: {
       Text("This removes the guide. The original file and your conversation are separate.")
     }

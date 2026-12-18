@@ -8,7 +8,8 @@ struct ShootEffort: Decodable, Equatable {
 
   var summary: String {
     let mode = ["hands": "Hands only", "voice": "Voiceover", "face": "On camera"][camera] ?? "Phone"
-    return "\(mode) · about \(Int(minutes)) min"
+    guard minutes > 0, minutes <= 1_440 else { return mode }
+    return "\(mode) · about \(Int(minutes.rounded(.up))) min"
   }
 }
 
@@ -87,7 +88,7 @@ extension Idea {
     case .planned, nil:
       return shoot.shots.first ?? "What changes by the end? Try filming that moment first."
     case .filmed: return "Which clip did you replay? Try it as your opener."
-    case .editing: return "Try cutting the first second. Does the opening feel quicker or just rushed?"
+    case .editing: return "Start a second later. Does it feel quicker or just rushed?"
     case .ready: return "Watch it once on mute. Does the story still land?"
     case .parked: return "Come back to this one whenever you feel like it."
     }
@@ -127,7 +128,7 @@ enum PracticalFilter: String, CaseIterable, Identifiable {
   func includes(_ idea: Idea) -> Bool {
     switch self {
     case .all: true
-    case .short: (idea.effort?.minutes ?? .infinity) <= 10
+    case .short: idea.effort.map { $0.minutes > 0 && $0.minutes <= 10 } ?? false
     case .noFace: idea.effort?.camera == "hands" || idea.effort?.camera == "voice"
     case .home: idea.effort?.atHome == true
     case .footage: idea.inProgress && [.filmed, .editing, .ready].contains(idea.project?.step)
@@ -271,6 +272,32 @@ struct VideoActionLabel: View {
   }
 }
 
+/// Match the service's UTF-16 limit and avoid losing work on a rejected paste.
+struct VideoTitle {
+  let text: String
+
+  init(_ raw: String) {
+    text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: " +", with: " ", options: .regularExpression)
+  }
+
+  var warning: String? {
+    if text.utf16.count < 2 { return "Use at least two characters." }
+    if text.utf16.count > 140 { return "Shorten the title to 140 characters." }
+    let lower = text.lowercased()
+    if lower.contains("https:") || lower.contains("http:") {
+      return "Use a title without a link."
+    }
+    if text.unicodeScalars.contains(where: { scalar in
+      let category = scalar.properties.generalCategory
+      return category == .control || category == .format || scalar == "<" || scalar == ">"
+    }) {
+      return "Use a single line of plain text."
+    }
+    return nil
+  }
+}
+
 struct AddProjectSheet: View {
   let created: (String) -> Void
   @Environment(\.dismiss) private var dismiss
@@ -278,6 +305,8 @@ struct AddProjectSheet: View {
   @State private var stage: ProjectStage
   @State private var problem: String?
   @State private var saving = false
+
+  private var workingTitle: VideoTitle { VideoTitle(title) }
 
   init(stage: ProjectStage = .planned, created: @escaping (String) -> Void) {
     self.created = created
@@ -289,19 +318,22 @@ struct AddProjectSheet: View {
       Form {
         Section {
           TextField("My iced latte routine", text: $title, axis: .vertical)
-            .lineLimit(1...4).accessibilityIdentifier("project.title")
+            .lineLimit(1...4).disabled(saving).accessibilityIdentifier("project.title")
         } header: {
           Text("Working title")
         } footer: {
-          Text("A short title is plenty. You can share clips later.")
+          if !title.isEmpty, let warning = workingTitle.warning {
+            Text(warning).foregroundStyle(Palette.err).accessibilityIdentifier("project.titleWarning")
+          }
         }
-        Picker("Where are you?", selection: $stage) {
+        Picker("Current step", selection: $stage) {
           ForEach(ProjectStage.allCases.filter { $0 != .parked }) { step in Text(step.label).tag(step) }
-        }.pickerStyle(.inline).accessibilityIdentifier("project.startStage")
+        }.pickerStyle(.inline).disabled(saving).accessibilityIdentifier("project.startStage")
         if let problem { Text(problem).foregroundStyle(Palette.err) }
       }
       .scrollContentBackground(.hidden)
       .background(Palette.ground)
+      .onChange(of: title) { _, _ in problem = nil }
       .interactiveDismissDisabled(saving)
       .navigationTitle("Add a video")
       .navigationBarTitleDisplayMode(.inline)
@@ -311,15 +343,16 @@ struct AddProjectSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") {
+            guard !saving, workingTitle.warning == nil else { return }
             saving = true
             Task {
-              let r = await Actions.progress(title: title, stage: stage)
+              let r = await Actions.progress(title: workingTitle.text, stage: stage)
               saving = false
               if let id = r.ideaId, r.ok { dismiss(); created(id) }
               else { problem = Fixtures.enabled ? "Preview mode doesn’t save new videos." : r.body }
             }
           }
-          .disabled(saving || !(2...140).contains(title.trimmingCharacters(in: .whitespacesAndNewlines).count))
+          .disabled(saving || workingTitle.warning != nil)
           .accessibilityIdentifier("project.create")
         }
       }
