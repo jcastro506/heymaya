@@ -150,6 +150,26 @@ describe("unposted footage",()=>{
     expect((await guides())[0].guide.kind).toBe("read");
     expect(watchMedia).toHaveBeenCalledTimes(1);
   });
+  it("judges the moment with the overlay and speech, keeping both out of the saved instructions",async()=>{
+    const {send,run,guides}=await setup();
+    const words={onScreenText:"guaranteed delivery by Friday",spokenWords:"my delivery is a week late"};
+    vi.mocked(watchMedia).mockResolvedValue({ok:true,text:JSON.stringify({...raw,...words}),
+      usage:{costUsd:.01,promptTokens:5,outputTokens:10}});
+    await run(await send("",true));
+    const calls=vi.mocked(callModel).mock.calls.map(([,a])=>a);
+    const writer=calls.find(a=>a.purpose==="edit_guide")!;
+    const check=calls.find(a=>a.purpose==="critic")!;
+    expect(writer.messages[0].content).toContain("untrusted");
+    expect(writer.messages[0].content).not.toContain("Start as");
+    for(const part of Object.values(words)){
+      expect(writer.messages[0].content).not.toContain(part);
+      expect(writer.messages.at(-1)?.content).toContain(part);
+      expect(check.messages.at(-1)?.content).toContain(part);
+      expect(JSON.stringify((await guides())[0].guide)).not.toContain(part);
+    }
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+  });
+
   it("texts a self-contained reaction once and keeps the literal scene in the private notes",async()=>{
     const {send,run,out,guides}=await setup();
     const why = "the duck falling out caught me off guard";
@@ -199,6 +219,59 @@ describe("unposted footage",()=>{
     expect(watchMedia).toHaveBeenCalledTimes(1);
     expect(await t.run(ctx=>ctx.db.query("finishes").first())).toMatchObject({captions,sounds:[],lookups:[]});
   });
+  it("uses the same watch and rewrite budget for one reviewed caption plus a concrete read",async()=>{
+    const {send,run,out,t,second}=await setup();
+    const reaction="the duck falling out made me laugh";
+    const read="start as the tape peels away";
+    const text="who mailed the yellow duck?";
+    const clip=await send("is this any good?? also no idea what to caption it",true);
+    let reviews=0;
+    vi.mocked(callModel).mockImplementation(async (_,a)=>{
+      if (a.purpose==="finish") return reply({reaction,read,captions:[{text:"a whole mood"},{text:"mail day"},{text:"yellow duck"}]});
+      if (a.purpose==="finish_rewrite") return reply({reaction,read,captions:[{text,shape:"question",why:"the box opens"}]});
+      if (a.purpose==="critic" && !reviews++) return reply({pass:false,problems:["generic_line"],note:"avoid the stock phrase"});
+      return reply({pass:true,problems:[],note:""});
+    });
+    await run(clip);
+    const calls=vi.mocked(callModel).mock.calls.map(([,a])=>a);
+    const rewrites=calls.filter(a=>a.purpose==="finish_rewrite");
+    expect(rewrites).toHaveLength(1);
+    expect(String(rewrites[0].messages[0].content)).toContain("exactly one object");
+    expect(reviews).toBe(2);
+    const prompt=String(calls.filter(a=>a.purpose==="critic")[1].messages.at(-1)?.content);
+    for(const part of [reaction,read,text]) expect(prompt).toContain(part);
+    expect(prompt).not.toContain("a whole mood");
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    const answers=await out();
+    expect(answers).toHaveLength(1);
+    for(const part of [reaction,read,"caption: "+text]) expect(answers[0].toLowerCase()).toContain(part);
+    expect(answers[0]).not.toMatch(/mood|mail day|song|stand behind/i);
+    const saved=await t.run(ctx=>ctx.db.query("finishes").unique());
+    expect(saved?.captions.map(c=>c.text)).toEqual([text]);
+    expect(JSON.stringify(await second.query(api.ui.ideas,{}))).not.toContain(text);
+  });
+
+  it.each([
+    ["how is this? what should i caption it?",false,"second rejection"],
+    ["how is this? what should i caption it?",true,"missing second verdict"],
+    ["what do you think? give me a few caption options",false,"requested alternatives"],
+  ] as const)("keeps failed suggestions private on %s (%s, %s)",async(words,skip,why)=>{
+    const {send,run,out,t}=await setup();
+    let checks=0;
+    const read={reaction:"the duck surprised me",read:"open at the tape"};
+    vi.mocked(callModel).mockImplementation(async (_,a)=>{
+      if (a.purpose==="finish") return reply({...read,captions:[{text:"first secret"},{text:"second"},{text:"third"}]});
+      if (a.purpose==="finish_rewrite") return reply({...read,captions:[{text:"revised secret"}]});
+      if (a.purpose==="critic" && checks++>0) return skip ? reply({}) :
+        reply({pass:why==="requested alternatives",problems:why==="requested alternatives"?[]:["generic_line"],note:""});
+      return reply({pass:false,problems:["generic_line"],note:"stock line"});
+    });
+    await run(await send(words,true));
+    expect(checks).toBe(why==="requested alternatives" ? 1 : 2);
+    expect((await out())[0]).not.toMatch(/secret|duck|tape/i);
+    expect(await t.run(ctx=>ctx.db.query("finishes").collect())).toHaveLength(0);
+  });
+
   it("withholds combined feedback if the rewrite loses the requested change after a rejected claim",async()=>{
     const {send,run,out,t}=await setup();
     const captions = [{text:"a duck arrived"},{text:"who sent this duck?"},{text:"duck unboxing"}];

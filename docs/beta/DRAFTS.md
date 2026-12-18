@@ -91,3 +91,16 @@ A second live exercise exposed an imagined bounce and music on a silent file. Sm
 After that change the live watch picked up the marble going across and back and both directions of the doors. One grading flag was a missing synonym for concealment. Another run failed to give a single choice when the second proposal was held. A plain follow-up can now reuse the reviewed opener only while its original approval, sources, creator, instructions, permissions and expiry still agree. A changed request goes through normal review. Replaying an already answered request cannot buy another model call.
 
 **Final live run.** Three original synthetic clips and an intentionally missing attachment, signed inbound replay, a request for a loop and a single-clip follow-up. All ten transport, cache, ledger and grounding checks passed. No unresolved flags on the automatic rubric. Maya led with the opening doors in clip 3 and kept the missing clip out. Six calls cost about $0.01633 combined using reported and estimated rates. The album took 24.73 seconds and the follow-up 1.51 seconds. An earlier generated follow-up took 6.79 seconds. These are individual samples. A real creator’s cut, speech and pacing still need human review. No physical phone sent or received a message in this exercise.
+
+## First reaction and a caption request · December 18
+
+A clip sent alone gets one viewer reaction. [The writer](../../convex/agent/draftGuide.ts) sees the selected clip’s numbered beats, a bounded excerpt of on-screen words and any available speech. These are untrusted observations. The reaction has its own instructions, separate from directions for choosing a shot or suggesting a cut. A file known to lack an audio track supplies no spoken line. The notes store the chosen scene and response. They do not add a transcript field.
+
+When asked for both feedback and caption help, [Maya](../../convex/agent/finish.ts) first tries a reaction, one change and three options. If a complete set fails review and the creator asked for a single caption, the existing rewrite can focus on one. It must pass a fresh check with the reaction and the suggestion. An explicit request for alternatives keeps the set. The retry uses the existing watch. A second rejection or missing verdict on the retry keeps the proposal out of both Messages and the saved finish.
+
+For a human read, try the following two cases in order. Preserve failures in the [benchmark](EXPERT.md). The current draft grader asks for three captions and sound even on an upload without a message. Its completeness check can also flag a caption that ends without punctuation.
+
+| Send | Look for | Reject |
+| --- | --- | --- |
+| A silent upload with a visual reveal and words on screen | One natural reaction to the moment. The words matter when they change the joke. | A description of the setting alone, generic praise, an invented sound or unsolicited work. |
+| A different clip with “Is this any good? What do I caption it?” | A specific viewer reaction, one suggestion the creator can apply and usable wording connected to this second clip. | A response about the previous clip, advice with no caption, unsupported claims or promises to edit. |
