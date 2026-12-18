@@ -186,6 +186,10 @@ export const DEFAULTS = {
   topicCount: 0,
   classifierFactor: 1,
   writerFactor: 2,
+  // Sensitivity only. Try replacing a fraction of direct text work.
+  textModel: "glm",
+  textShare: 0,
+  textRedo: 0.20,
   retry: 0.05,
   cadence: "current",
   // Reserves are editable planning inputs, never quotes or booked charges.

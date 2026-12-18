@@ -12,6 +12,11 @@ import {
   watchCost,
 } from "./units.mjs";
 
+const TEXT_MODELS = {
+  glm: "z-ai/glm-5.3-flash",
+  deepseek: "deepseek/deepseek-v4-flash",
+  gptoss: "openai/gpt-oss-120b",
+};
 const DAY_MS = 86_400_000;
 const sum = (parts) => Object.values(parts).reduce((a, b) => a + b, 0);
 
@@ -44,6 +49,9 @@ export function scenario(options = {}) {
   check(Object.hasOwn(MIX, c.profile), "Unknown demand mix");
   check(["current", "conserve"].includes(c.cadence), "Invalid cadence");
   inRange(c.writerFactor, 0.5, 5, "writerFactor");
+  check(Object.hasOwn(TEXT_MODELS, c.textModel), "Unknown text model");
+  inRange(c.textShare, 0, 1, "textShare");
+  inRange(c.textRedo, 0, 1, "textRedo");
   inRange(c.infraFactor, 0.1, 10, "infraFactor");
   inRange(c.peakFactor, 1, 30, "peakFactor");
   inRange(c.tavilyIncluded, 0, 1000, "allocated free search credits", true);
@@ -114,7 +122,13 @@ function demand(c, p, population, newcomers, date) {
 
   // Prompt + completion estimates per model call. Include reasoning in output.
   const writer = (input, output) => tokenPrice("google/gemini-3.7-flash", input, output) * c.writerFactor;
-  const answer = text * (writer(10500, 500) + (213 / 661) * writer(9000, 500) + 0.15 * writer(8000, 200));
+  // The alternative pays for a full pass, even if quality review sends it
+  // back to Gemini. Ordinary supplier retries remain in openRouterExtra.
+  const direct = price => text * (price(10500, 500) + (213 / 661) * price(9000, 500) + 0.15 * price(8000, 200));
+  const original = direct(writer);
+  const alternative = direct((input, output) => tokenPrice(TEXT_MODELS[c.textModel], input, output)) * c.textShare;
+  const redo = original * c.textShare * c.textRedo;
+  const answer = original * (1 - c.textShare) + alternative + redo;
   // Pilot pitch templates and public-page verification use no text model.
   const creative = (links + edits) * writer(4800, 700);
   const scheduled = scout * writer(18000, 600) + reviews * writer(14000, 1200) + contact * writer(4500, 350);
@@ -180,7 +194,11 @@ function demand(c, p, population, newcomers, date) {
     messagesIn,
     messagesOut,
     parts: messagesIn + messagesOut,
-    writerCalls: writerCalls + shots,
+    writerCalls: writerCalls + shots + text * (1 + 213 / 661 + 0.15) * c.textShare * c.textRedo,
+    // Subsets of openRouterWriter, never add these to the invoice twice.
+    textAlternativeUsd: alternative,
+    textRedoUsd: redo,
+    textOriginalUsd: original,
     smallCalls: smallCalls + choices,
     embedTokens,
     openRouterWriter: writerUsd,

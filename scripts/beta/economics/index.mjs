@@ -41,6 +41,7 @@ export function run(args) {
       "Channel options include apple15, apple30, stripe, pilot. Use --phoneQuote for the full monthly phone bill.",
       "Overlap options are high, low, none. Quiet options are steady, recent, active. Cadence is current or conserve.",
       "Profile options are mixed, light, typical, heavy, spike, tail. Credit packs are retail or bulk.",
+      "Test text-only routing with --textModel=glm|gptoss|deepseek --textShare=0.25 --textRedo=0.2. No live changes.",
       "Paid scenario defaults",
       JSON.stringify(DEFAULTS, null, 2),
     ].join("\n");

@@ -236,3 +236,52 @@ Before relying on the forecast, complete the following review with aggregate dat
 1. Reconcile unpriced, reported and table-estimated events separately against actual account statements. Count failed work, distinct provider keys and every funded credit purchase. A provider-reported zero is different from missing usage. Escalate any persistent unknown rate or unaccounted paid operation.
 2. Measure distinct shared reads once, separately from subscriber coverage and private operations. Record aggregate active accounts, connected accounts, billed contacts, messages, clips, seconds, upload bytes, stored GB, failed work and peak capacity. Compare typical and upper-tail workloads. Keep development, staged tests, pilot and paid populations separate.
 3. Replace the named inputs and rerun with complete quotes. Compare remaining balance, projected cash, break-even payer count and next month’s recurring service costs. Keep the ranges visible when a contract is still unknown. Exclude addresses, identifiers, raw text, handles, uploaded content and individual usage trails from the calculator.
+
+## Which model should write the texts?
+
+**Decision on December 18.** Keep Gemini for the conversation and video review. Keep the lower-cost GLM route for classification, screening and critique. Do not substitute the cheapest writer when a reply is late. A working fallback must also understand the request, protect private details and respect a correction. Continue using the creator’s own judgment for sending a pitch and making an edit.
+
+The [writer trial](../../tests/beta/writers.live.ts) used six fictional conversations split into two sets. Each writer received the same scenarios, with its own earlier answers in the conversation. They covered a lost draft, an ingredient correction, filming directions, keeping another person off camera, a replacement caption and exact copy. The comparison used the real prompt and delivery code, a simulated phone and controlled responses for other model roles. We read the actual delivered texts. No customer inputs, automatic judge, uploads, model training or self-hosted servers were involved.
+
+| Served writer | Completed threads | Successful calls / attempts | Median successful call | Reported charges |
+| --- | ---: | ---: | ---: | ---: |
+| [Gemini 3.7 Flash](https://openrouter.ai/google/gemini-3.7-flash) | 6 / 6 | 14 / 14 | 4.32 s | $0.104110 |
+| [GPT-OSS 120B](https://openrouter.ai/openai/gpt-oss-120b) | 6 / 6 | 14 / 14 | 1.79 s | $0.002744 |
+| [GLM 5.3 Flash](https://openrouter.ai/z-ai/glm-5.3-flash) | 5 / 6 | 13 / 14 | 2.82 s | $0.004466 plus one unknown |
+| [DeepSeek V4 Flash](https://openrouter.ai/deepseek/deepseek-v4-flash) | 5 / 6 | 11 / 12 | 4.29 s | $0.006692 plus one unknown |
+
+A twenty-second timeout stopped each incomplete set. Missing charges stay unknown. Medians exclude those timeouts. These are individual model calls with observed supplier charges, before funding fees, routing overhead, other model roles and delivery. The samples are small, and model and host behavior can change.
+
+- Gemini produced usable, concrete shots and respected the no-reply ending. It also repeated an opening from the saved project and promised a flawless result. The revised prompt favors visible action and paste-ready words. A repeat of the first set improved the opening but still overstated the outcome once. Check this with new examples.
+- GPT-OSS was fast but repeated the same reassurance, mentioned an address after a request to remove it and returned four headings without the requested shots. It is worth testing on bounded structured tasks with verifiable outputs.
+- GLM was economical and often warm. It falsely assured a creator that faces only appear in wide shots, then added framing and a question when asked for a caption alone. It cannot take over the writer role based on this sample.
+- DeepSeek handled the correction and a difficult moment well. It sometimes gave extra instructions or markup when the creator needed a single line.
+
+Every comparison used [OpenRouter provider controls](https://openrouter.ai/docs/guides/routing/provider-selection) with collection denied and [ZDR routing](https://openrouter.ai/docs/guides/features/zdr). Review account-level safety retention, upstream terms, caching and direct Google usage separately. These flags do not promise universal zero storage. Use fictional cases for future comparisons, even when a member has joined the optional study.
+
+### What price could a switch support?
+
+Only direct text work changes in this sensitivity test. Media, initial plans, reviews, research, the existing retry allowance and other model roles stay fixed. Selected turns pay for a full alternative pass. The model also pays a full original writer pass on the share needing a redo. The 20% redo rate is a planning assumption. Differences in actual prompt sizes, failures and support could erase the savings.
+
+| Direct text work shifted to GLM | Projected staged free month | Per paid seat at 1,000 | Contribution at $24.99 and 15% commission |
+| --- | ---: | ---: | ---: |
+| None | $706.70 | $6.94 | 57.24% |
+| 25% | $693.30 | $6.61 | 58.54% |
+| 50% | $679.89 | $6.29 | 59.84% |
+| 60% | $674.53 | $6.16 | 60.36% |
+
+On the conservative rate card, the 25% option would save **$13.40 for the pilot**. Even a 50% shift falls short of the target at $24.99. At the listed promotional writer rate alone, the original mix models $5.68 per paid seat and 62.25% at $24.99. Keep the lower price under consideration until promotion timing and real costs are known. For the MVP, start with duplicate public research, idle accounts and unnecessary retries. No price or routing change is activated by these calculations.
+
+```sh
+node scripts/beta/economics/index.mjs --channel=pilot --textModel=glm --textShare=0.25 --textRedo=0.20
+node scripts/beta/economics/index.mjs --people=1000 --price=24.99 --channel=apple15 --pack=bulk --textModel=glm --textShare=0.5
+```
+
+The two commands above are offline. To rerun paid trials separately, select one of `current`, `glm`, `gptoss` and `deepseek` with a test key. Each command allows at most one dollar in reserved charges and three fixed fictional threads. Treat search, video and review as separate experiments. Use fresh scenarios for the next release decision.
+
+```sh
+MAYA_WRITER_TRIAL=current npx vitest run --config tests/beta/live.config.ts tests/beta/writers.live.ts
+MAYA_WRITER_SET=second MAYA_WRITER_TRIAL=current npx vitest run --config tests/beta/live.config.ts tests/beta/writers.live.ts
+```
+
+Review the [operator report](USAGE.md) weekly. It can show counts, cost coverage and scheduled shared reads while withholding small groups. It cannot score the quality of a private conversation. Use voluntary feedback and controlled trials to assess that.

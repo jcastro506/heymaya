@@ -29,7 +29,8 @@ The website is static at build time. Rebuild the appropriate site after changing
 
 | Setting | Result |
 | --- | --- |
-| Neither public Apple URL configured | The invitation page explains how to use the private installation link and recover a missing one. No redirect, checkout or QR. |
+| Neither public Apple URL configured | The staging branch defaults to paused. Other branches explain private installation. No redirect, checkout or QR. |
+| `MAYA_BETA_INSTALL_STATE=private` | Allows private installation instructions on staging without a public link. This does not admit anyone on the backend. |
 | `NEXT_PUBLIC_TESTFLIGHT_URL` | A public group link on `testflight.apple.com/join/` opens only after a deliberate action. Never configure personal links or a private invitation code here. |
 | `NEXT_PUBLIC_APP_STORE_URL` | A listing on `apps.apple.com` takes precedence. An optional `NEXT_PUBLIC_APP_STORE_ID` must agree with the listing. A valid TestFlight group is the fallback. |
 | `MAYA_BETA_INSTALL_STATE=paused` | Displays the pause and removes installation links, QR and new-account steps. Pause admissions on the backend as well. |
