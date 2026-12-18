@@ -41,8 +41,8 @@ export function freeWindows(input: { now: number; timeZone: string; busy: Busy[]
     const dayName = d === 0 ? "today" : d === 1 ? "tomorrow" : new Intl.DateTimeFormat("en-US", { timeZone: input.timeZone, weekday: "long" }).format(slot.start).toLowerCase();
     const t = new Intl.DateTimeFormat("en-US", { timeZone: input.timeZone, hour: "numeric", minute: "2-digit" }).format(slot.start).toLowerCase().replace(":00", "");
     // Honest about the source: a stated hour is theirs; the planner's default is a default.
-    const usual = input.filmHour !== null ? "their usual filming hour" : "the default filming hour until they name theirs";
-    const why = slotHour === preferHour ? usual : d === 0 ? `the next free hour today` : `the nearest free slot to ${input.filmHour !== null ? "their usual" : "the default"} ${preferHour > 12 ? preferHour - 12 + "pm" : preferHour + "am"}`;
+    const usual = input.filmHour !== null ? "your usual filming hour" : "a default time you can change";
+    const why = slotHour === preferHour ? usual : d === 0 ? "a later option today" : `the closest option to ${input.filmHour !== null ? "your usual" : "the default"} ${preferHour > 12 ? preferHour - 12 + "pm" : preferHour + "am"}`;
     out.push({ start: slot.start, end: slot.end, label: `${dayName} ${t}`, why });
   }
   return out;
@@ -56,10 +56,13 @@ export function bestHoursLine(model: PostTimeModel, timeZone: string): string {
   return `${top.join(" and ")} from their own posts (${model.confidence} read)`;
 }
 
-/** The prefix block: what is free, and why those hours; read on every turn. */
+/** A planner can suggest a time even when the creator has shared no calendar. */
 export function availabilitySection(windows: Window[], bestHours: string): string {
-  const lines = windows.length ? windows.map((w) => `- ${w.label} (${w.why})`) : ["- nothing free in the next few days before quiet hours; ask them"];
-  return `# Their free filming windows, from now (their clock; "next open slot" means the FIRST of these)\n${lines.join("\n")}\nBest posting hours: ${bestHours}\nRules: a question about when gets the FIRST window as an answer, never a question back; "a default until they name theirs" is still an answer: offer it and let them move it. Today counts if it is on this list. Say why you picked a time in one clause, from this list, never a guess about "the evening scroll window".`;
+  const lines = windows.map(w => `- ${w.label} (${w.why})`);
+  const guidance = windows.length
+    ? "If asked when to film, offer the FIRST suggestion with its reason, even if it’s today or a default. Keep it conditional, like “if that works for you”. Never infer calendar access, free time or a booking from a suggestion."
+    : "No suggestions before quiet hours. If asked when to film, ask what time works for them.";
+  return ["# Suggested filming times on their clock", ...lines, guidance, `Best posting hours: ${bestHours}`].join("\n");
 }
 
 export async function availabilityFor(ctx: QueryCtx, creator: Doc<"creators">, now: number, days?: number): Promise<{ windows: Window[]; bestHours: string }> {

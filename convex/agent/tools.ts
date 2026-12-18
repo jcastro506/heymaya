@@ -20,6 +20,7 @@ import { PARTNERSHIP_TOOLS, runPartnershipTool } from "../partnerships/tools";
 import { KIT_TOOLS, KIT_TOOL_NAMES, runKitTool } from "../partnerships/kitTools";
 import { appObjectUrl, MISSION_CONTROL_TABS, type MissionControlTab } from "./missionControl";
 import { clip } from "../lib/clip";
+import { availabilitySection } from "../calendar/availability";
 
 export const SUMMARY_CAP = 1800; // characters of tool result the model sees, per call
 
@@ -97,7 +98,7 @@ export const TOOLS: OpenRouterTool[] = [
   { type: "function", function: { name: "idea_status", description: "Save, unsave, pass on, bring back (restore), or mark posted one idea, exactly as the app does. For posted, include postUrl when they gave a link. Free.", parameters: { type: "object", properties: { ideaId: str, act: { type: "string", enum: ["save", "unsave", "pass", "restore", "posted"] }, postUrl: str, why: str }, required: ["ideaId", "act", "why"] } } },
   { type: "function", function: { name: "idea_plan", description: "Put one idea on their plan as a filming block: whenLocal YYYY-MM-DDTHH:MM on their clock, minutes. Booked at once because they asked; the calendar event carries the idea. Free.", parameters: { type: "object", properties: { ideaId: str, whenLocal: str, minutes: { type: "number" }, why: str }, required: ["ideaId", "whenLocal", "why"] } } },
   // Sprint 4e — THEIR OWN post, with the owner-only numbers where an account is connected. Free.
-  { type: "function", function: { name: "calendar_free", description: "Their free filming windows from now, on their clock, for the next few days, each with why that hour (their usual hour, the next free hour today), plus their best posting hours from their own numbers. Free. Read this before proposing any time; \"next open slot\" is the first window.", parameters: { type: "object", properties: { days: { type: "number" }, why: str }, required: ["why"] } } },
+  { type: "function", function: { name: "calendar_free", description: "Filming time suggestions on their clock for the next few days, with reasons and posting hours. Read this before proposing a time. Even without a connected calendar the planner can suggest times. Never assume they’re free. Costs no credits.", parameters: { type: "object", properties: { days: { type: "number" }, why: str }, required: ["why"] } } },
   { type: "function", function: { name: "growth_plan", description: "Their growth plan: read it, set it (lane, keywords, formats, posts a week, one-line hypothesis), or drop it. Free. Set it when they confirm a lane or ask you to plan their growth; the week plan follows its cadence and the Sunday review scores it.", parameters: { type: "object", properties: { action: { type: "string", enum: ["read", "set", "drop"] }, lane: str, keywords: { type: "array", items: str }, formats: { type: "array", items: str }, postsPerWeek: { type: "number" }, hypothesis: str, why: str }, required: ["action", "why"] } } },
   { type: "function", function: { name: "own_post_numbers", description: "One of THE CREATOR'S OWN posts by url: reach, impressions, views per person, average watch time and the share who finished (connected TikTok), how its views arrived day by day, each labelled connected or public with how old the read is, plus what this platform cannot tell you. Free. Use this, not post_info, for their own posts.", parameters: { type: "object", properties: { url: str, why: str }, required: ["url", "why"] } } },
   { type: "function", function: { name: "audience", description: "THEIR OWN TikTok, from what their connected account reports: followers and the last 30 days of follows and unfollows, this week against last, and where their viewers are across recent posts when TikTok reports it. Every number labelled connected with how old it is, plus what TikTok doesn't give. Free. Use for 'who follows me', 'am I growing', or when their audience explains a post.", parameters: { type: "object", properties: { why: str }, required: ["why"] } } },
@@ -320,7 +321,7 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
       const a = await ctx.runQuery(internal.calendar.availability.forCreator, { creatorId, days: typeof call.args.days === "number" ? call.args.days : undefined });
       record(Boolean(a), 0, a ? undefined : "creator not found");
       if (!a) return "refused: creator not found";
-      return cap(`${a.windows.map((w) => `- ${w.label} (${w.why})`).join("\n") || "- nothing free before quiet hours in the next few days"}\nbest posting hours: ${a.bestHours}`);
+      return cap(availabilitySection(a.windows, a.bestHours));
     }
     if (call.name === "growth_plan") {
       const action = String(call.args.action ?? "read");

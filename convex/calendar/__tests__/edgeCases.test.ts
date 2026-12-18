@@ -61,7 +61,7 @@ describe("urgency picks the window and the offer says why", () => {
   it("a stale-in-days idea leads with it; an evergreen one does not", () => {
     const now = atLocalHour(Date.UTC(2026, 8, 7, 12, 0), 10, TZ);
     const today5 = atLocalHour(now, 17, TZ);
-    expect(offerText(today5, TZ, "the tier list", { urgency: "now", why: "the default filming hour until they name theirs", now })).toBe('this one goes stale in a few days, so today 5 pm is free for "the tier list" (the default filming hour until they name theirs). block it and i\'ll remind you before?');
-    expect(offerText(today5 + 3 * 86_400_000, TZ, "the tier list", { urgency: "any", now })).toMatch(/^thursday 5 pm is free/);
+    expect(offerText(today5, TZ, "the tier list", { urgency: "now", why: "a default time you can change", now })).toBe('this one goes stale in a few days, so could you film "the tier list" today at 5 pm (a default time you can change)? i can block it and remind you.');
+    expect(offerText(today5 + 3 * 86_400_000, TZ, "the tier list", { urgency: "any", now })).toMatch(/^could you film "the tier list" thursday at 5 pm\?/);
   });
 });
