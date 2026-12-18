@@ -73,6 +73,8 @@ struct AccountExportDocument: FileDocument {
 /// Keep the export in memory until Files saves to a user-chosen location.
 /// There is no reusable download URL or app-owned file left on the device.
 struct AccountExportSection: View {
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var confirmExport = false
   @State private var exporting = false
   @State private var choosing = false
   @State private var document: AccountExportDocument?
@@ -82,23 +84,32 @@ struct AccountExportSection: View {
   var body: some View {
     Section {
       if exporting {
-        HStack(spacing: 12) {
-          ProgressView()
-          Text(pages > 0 ? "Preparing your copy…" : "Starting export…")
-          Spacer()
+        let layout = typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+          : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+          ProgressView(pages > 0 ? "Preparing your copy…" : "Starting export…")
+            .frame(maxWidth: .infinity, alignment: .leading)
           Button("Cancel") { clear() }.buttonStyle(.borderless)
         }
       } else {
-        Button { issue = nil; exporting = true } label: {
+        Button { confirmExport = true } label: {
           Label("Save a copy of my data", systemImage: "square.and.arrow.down")
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
         }
         .accessibilityIdentifier("account.export")
         .disabled(choosing)
       }
-      if let issue { Text(issue).font(MayaFont.caption).foregroundStyle(Palette.err) }
+      if let issue { Text(issue).font(MayaFont.callout).foregroundStyle(Palette.err) }
     } header: {
-      Text("Your data")
-    } footer: {
+      SectionHeader(text: "Your data")
+    }
+    .confirmationDialog("Save a copy of your data?", isPresented: $confirmExport, titleVisibility: .visible) {
+      Button("Prepare my copy") { issue = nil; exporting = true }
+      Button("Cancel", role: .cancel) {}
+    } message: {
       Text("Save a JSON file with your profile, ideas, available messages, project notes and settings. It can contain private details. It leaves out video files and sign-in information.")
     }
     .task(id: exporting) {
@@ -116,6 +127,7 @@ struct AccountExportSection: View {
   }
 
   private func clear() {
+    confirmExport = false
     exporting = false
     choosing = false
     document = nil

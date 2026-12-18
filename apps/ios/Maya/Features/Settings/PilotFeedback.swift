@@ -60,7 +60,7 @@ struct PilotFeedbackLink: View {
       } else if setup {
         Text("Optional · Help improve Maya").font(MayaFont.callout)
       } else {
-        Label("Help improve Maya", systemImage: "bubble.left.and.text.bubble.right")
+        SettingsRow("Help improve Maya", icon: "hand.thumbsup", value: "Optional", accessory: "chevron.right")
       }
     }
     .accessibilityIdentifier("study.open")
@@ -91,8 +91,7 @@ private struct PilotFeedbackView: View {
           Text(error).foregroundStyle(Palette.err).accessibilityIdentifier("study.error")
         }
       }
-      .navigationTitle("Help improve Maya")
-      .navigationBarTitleDisplayMode(.inline)
+      .settingsPage("Help improve Maya")
       .interactiveDismissDisabled(working)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {

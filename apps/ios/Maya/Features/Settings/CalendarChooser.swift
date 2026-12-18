@@ -27,8 +27,9 @@ struct CalendarChooser: View {
         VStack(alignment: .leading, spacing: 18) {
           Image(systemName: "calendar.badge.clock").font(.largeTitle).foregroundStyle(Palette.purple)
             .accessibilityHidden(true)
-          Text("Which calendar works for you?").font(MayaFont.title)
+          Text("Choose one calendar").font(MayaFont.title).accessibilityAddTraits(.isHeader)
           Text("Maya uses the next 21 days of busy times on one calendar to find spaces to film. Your other event titles, notes and locations stay on your phone.")
+            .accessibilityIdentifier("calendar.choice.scope")
           Text("She adds the sessions you book here, including their titles and notes. If you use Google Calendar through Maya, she adds sessions there instead.")
             .foregroundStyle(Palette.muted)
           if choices.isEmpty {
@@ -42,6 +43,8 @@ struct CalendarChooser: View {
                 .font(MayaFont.caption).foregroundStyle(Palette.muted)
               Button("Choose a calendar") { Task { await loadChoices() } }
                 .buttonStyle(.borderedProminent).disabled(saving)
+                .controlSize(.large)
+                .accessibilityIdentifier("calendar.choice.request")
             }
           } else {
             VStack(spacing: 10) {
@@ -51,10 +54,13 @@ struct CalendarChooser: View {
                 } label: {
                   HStack(spacing: 12) {
                     Image(systemName: selection == choice.id ? "checkmark.circle.fill" : "circle")
+                      .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                       Text(choice.title).font(MayaFont.headline)
                       Text(choice.account).font(MayaFont.caption).foregroundStyle(Palette.muted)
                     }
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                   }
                   .padding(14)
@@ -77,6 +83,8 @@ struct CalendarChooser: View {
               }
             }
             .buttonStyle(.borderedProminent).disabled(saving || selection == nil)
+            .controlSize(.large)
+            .accessibilityIdentifier("calendar.choice.confirm")
           }
           if let error { Text(error).foregroundStyle(Palette.err) }
           if saving { ProgressView().accessibilityLabel("Connecting calendar") }

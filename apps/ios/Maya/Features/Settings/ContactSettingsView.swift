@@ -14,7 +14,7 @@ enum ContactPace: String, CaseIterable, Identifiable {
   }
   var detail: String {
     switch self {
-    case .asked: "No surprises. Replies and reminders you ask for still come through."
+    case .asked: "Replies and requested reminders only."
     case .best: "At most once in seven days."
     case .few: "Up to three in seven days, at least two days apart."
     case .daily: "Up to one a day when there’s something useful."
@@ -44,49 +44,64 @@ struct ContactSettingsView: View {
   var body: some View {
     List {
       Section {
-        ForEach(ContactPace.allCases) { option in
-          Button { save(pace: option) } label: {
-            HStack(spacing: 14) {
-              VStack(alignment: .leading, spacing: 5) {
-                Text(option.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
-                Text(option.detail).font(MayaFont.callout).foregroundStyle(Palette.muted)
-              }
-              Spacer(minLength: 4)
-              if option == settings.pace {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.purple)
-              }
-            }.padding(.vertical, 4)
-          }
-          .accessibilityAddTraits(settings.pace == option ? .isSelected : [])
-          .disabled(saving)
-        }
-      } header: {
-        Text("When Maya texts first")
-      } footer: {
-        Text("This includes ideas, plans, reviews and updates about posts. Replies, setup and reminders you request are separate. If two check-ins go unanswered, Maya waits for you to write.")
-      }
-      Section {
         Button { editHours = true } label: {
-          LabeledContent("Quiet hours", value: settings.quietHours.start + " – " + settings.quietHours.end)
-        }.disabled(saving)
+          SettingsRow("Quiet hours", icon: "moon", value: settings.quietHoursLabel, accessory: "pencil")
+        }
+        .accessibilityIdentifier("messages.quietHours")
+        .disabled(saving)
         if settings.optedOut == true {
           Label("Texts paused", systemImage: "moon.fill")
           Text("Send RESUME to Maya from your paired phone to restart. Asking a question won’t turn check-ins back on.")
             .font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .accessibilityIdentifier("messages.optedOut")
         } else {
           Button(settings.paused == true ? "Resume check-ins and reminders" : "Pause check-ins and reminders") {
             save(paused: settings.paused != true)
-          }.disabled(saving)
+          }
+          .accessibilityIdentifier("messages.pause")
+          .disabled(saving)
         }
         if saving { ProgressView("Saving…") }
         if let error { Text(error).font(MayaFont.callout).foregroundStyle(Palette.err) }
         if case .failed(let problem) = live.state { ErrorNote(message: problem) }
       } footer: {
-        Text("Times use \(settings.timezone.replacingOccurrences(of: "_", with: " ")). While paused, Maya can still answer you.")
+        Text("Quiet hours use \(QuietClock.zoneName(settings.timezone)). While paused, Maya can still answer you.")
+          .foregroundStyle(Palette.muted)
+      }
+      Section {
+        ForEach(ContactPace.allCases) { option in
+          Button { save(pace: option) } label: {
+            HStack(spacing: 10) {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(option.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
+                Text(option.detail).font(.subheadline).foregroundStyle(Palette.muted)
+              }
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+              Spacer(minLength: 4)
+              if option == settings.pace {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.purple)
+                  .accessibilityHidden(true)
+              }
+            }.padding(.vertical, 2).contentShape(Rectangle())
+          }
+          .accessibilityIdentifier("messages.pace.\(option.rawValue)")
+          .accessibilityAddTraits(settings.pace == option ? .isSelected : [])
+          .disabled(saving)
+        }
+      } header: {
+        SectionHeader(text: "When Maya texts first")
+      }
+      Section {
+        DisclosureGroup("How check-ins work") {
+          Text("This pace covers ideas, plans, reviews and post updates. Replies, setup and reminders you request are separate. After two unanswered check-ins, Maya waits for you to write.")
+            .font(MayaFont.callout).foregroundStyle(Palette.muted)
+          SettingsRow("Tone", icon: "waveform", value: settings.tone.capitalized)
+          SettingsRow("Time zone", icon: "globe", value: settings.timezone.replacingOccurrences(of: "_", with: " "))
+        }
       }
     }
-    .navigationTitle("Messages")
-    .navigationBarTitleDisplayMode(.inline)
+    .settingsPage("Messages")
     .task { await live.run() }
     .sheet(isPresented: $editHours) {
       QuietHoursEditor(settings: settings)
@@ -119,6 +134,11 @@ struct ContactSettingsView: View {
 /// Treat the wall times as clock readings. A fixed zone avoids converting 8am into another hour on a DST day.
 struct QuietClock {
   static let zone = TimeZone(secondsFromGMT: 0)!
+  static func zoneName(_ id: String) -> String {
+    TimeZone(identifier: id)?.localizedName(for: .generic, locale: .current)
+      ?? id.replacingOccurrences(of: "_", with: " ")
+  }
+
   static func date(_ value: String) -> Date {
     let parts = value.split(separator: ":").compactMap { Int($0) }
     guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return Date(timeIntervalSince1970: 0) }
@@ -157,14 +177,14 @@ private struct QuietHoursEditor: View {
           }
         } footer: {
           let zone = usePhoneZone ? TimeZone.current.identifier : settings.timezone
-          Text("Times use \(zone.replacingOccurrences(of: "_", with: " ")). Your check-ins and reminders stay quiet. You can still ask Maya a question.")
+          Text("Quiet hours use \(QuietClock.zoneName(zone)). Check-ins and reminders stay quiet. You can still ask Maya a question.")
+            .foregroundStyle(Palette.muted)
         }
         if QuietClock.display(start) == QuietClock.display(end) { Text("Choose different start and end times. To pause all day, use Pause in Messages.") }
         if let error { Text(error).foregroundStyle(Palette.err) }
       }
       .environment(\.timeZone, QuietClock.zone)
-      .navigationTitle("Quiet hours")
-      .navigationBarTitleDisplayMode(.inline)
+      .settingsPage("Quiet hours")
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {

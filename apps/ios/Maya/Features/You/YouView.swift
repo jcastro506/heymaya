@@ -41,30 +41,31 @@ struct YouView: View {
   }
 
   private func controls(_ s: CreatorSettings) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
+    VStack(spacing: 0) {
       NavigationLink { ContactSettingsView(initial: s) } label: {
         PreferenceRow(icon: "message", title: "Messages", choice: s.messageChoice,
-                      detail: s.messageDetail)
+                      detail: s.optedOut == true || !s.paired || s.paused == true ? s.messageDetail : nil)
       }
       .accessibilityIdentifier("you.messages")
-      Divider().padding(.leading, 18)
+      .accessibilityHint("Set your pace and quiet hours for texts.")
+      Divider().padding(.horizontal, 16)
       NavigationLink { CreativeSettingsView() } label: {
-        PreferenceRow(icon: "camera.aperture", title: "Filming & memory", choice: s.filming?.summary,
-                      detail: "Set your filming style and review what Maya remembers.")
+        PreferenceRow(icon: "camera.aperture", title: "Filming & memory",
+                      choice: s.filming?.summary ?? "Camera, time and saved notes")
       }
       .accessibilityIdentifier("you.filming")
+      .accessibilityHint("Review your filming preferences and saved instructions.")
       if s.linkedHandle == nil {
-        Divider().padding(.leading, 18)
-        NavigationLink { SettingsView(settings: s) } label: {
-          PreferenceRow(icon: "link", title: "TikTok", choice: nil,
-                        detail: "Connect in Settings if you’d like Maya to review your posts.")
+        Divider().padding(.horizontal, 16)
+        NavigationLink { TikTokSettingsView() } label: {
+          PreferenceRow(icon: "music.note", title: "TikTok", choice: "Connect or check access to your posts")
         }
         .accessibilityIdentifier("you.tiktok")
       }
     }
     .buttonStyle(.plain)
-    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Palette.line))
+    .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
   }
 
   @ViewBuilder
@@ -87,10 +88,11 @@ struct YouView: View {
           }
           if canText {
             Text(accounts.isEmpty
-                 ? "Like someone’s videos? Text Maya their TikTok handle and ask her to watch for ideas."
-                 : "Text Maya to add or stop watching an account.")
+                 ? "For ideas from a creator you like, text Maya “watch” followed by their TikTok @handle."
+                 : "Text Maya “watch” or “stop watching” followed by a TikTok @handle.")
               .font(MayaFont.callout).foregroundStyle(Palette.muted)
               .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("you.watchTip")
           }
         }
       }
@@ -114,15 +116,17 @@ extension CreatorSettings {
     if optedOut == true { return "Text RESUME to Maya from your paired phone to restart." }
     if !paired { return "Choose a pace and quiet hours for later." }
     if paused == true { return "Check-ins and reminders are paused." }
+    let zone = timezone.replacingOccurrences(of: "_", with: " ")
+    return "Quiet hours \(quietHoursLabel)" + (timezone == TimeZone.current.identifier || zone.isEmpty ? "" : " · \(zone)")
+  }
+
+  var quietHoursLabel: String {
     let style = Date.FormatStyle(time: .shortened, timeZone: QuietClock.zone)
     func clock(_ value: String) -> String {
       let date = QuietClock.date(value)
       return QuietClock.display(date) == value ? date.formatted(style) : value
     }
-    let start = clock(quietHours.start)
-    let end = clock(quietHours.end)
-    let zone = timezone.replacingOccurrences(of: "_", with: " ")
-    return "Quiet hours \(start) – \(end)" + (timezone == TimeZone.current.identifier || zone.isEmpty ? "" : " · \(zone)")
+    return "\(clock(quietHours.start)) – \(clock(quietHours.end))"
   }
 }
 
@@ -138,31 +142,29 @@ extension FilmingDefaults {
 private struct PreferenceRow: View {
   let icon: String
   let title: String
-  let choice: String?
-  let detail: String
+  let choice: String
+  var detail: String? = nil
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    HStack(alignment: .top, spacing: 12) {
+    HStack(spacing: 12) {
       if !typeSize.isAccessibilitySize {
         Image(systemName: icon)
-          .font(.title3.weight(.medium)).foregroundStyle(Palette.purple)
-          .frame(width: 40, height: 40)
+          .font(.body.weight(.medium)).foregroundStyle(Palette.purple)
+          .frame(width: 38, height: 38)
           .background(Palette.wash, in: Circle()).accessibilityHidden(true)
       }
-      VStack(alignment: .leading, spacing: 5) {
+      VStack(alignment: .leading, spacing: 3) {
         Text(title).font(MayaFont.headline).foregroundStyle(Palette.ink)
-        if let choice {
-          Text(choice).font(MayaFont.callout.weight(.medium)).foregroundStyle(Palette.ink)
-        }
-        Text(detail).font(.subheadline).foregroundStyle(Palette.muted)
+        Text(choice).font(.subheadline).foregroundStyle(Palette.muted)
+        if let detail { Text(detail).font(.subheadline).foregroundStyle(Palette.muted) }
       }
       .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
       Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-        .foregroundStyle(Palette.muted).padding(.top, 5).accessibilityHidden(true)
+        .foregroundStyle(Palette.muted).accessibilityHidden(true)
     }
-    .padding(18).multilineTextAlignment(.leading).contentShape(Rectangle())
+    .padding(16).multilineTextAlignment(.leading).contentShape(Rectangle())
   }
 }
 
@@ -176,7 +178,7 @@ private struct ProfileHeader: View {
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
       : AnyLayout(HStackLayout(spacing: 14))
     layout {
-      Avatar(text: handle, size: 64, image: settings.avatars?.tiktok)
+      Avatar(text: handle, size: 60, image: settings.avatars?.tiktok)
       VStack(alignment: .leading, spacing: 4) {
         Text(handle).font(MayaFont.title).foregroundStyle(Palette.ink).textSelection(.enabled)
         Text(settings.beta == true ? "TikTok · Creator beta" : "TikTok · \(settings.planName)")
@@ -204,14 +206,19 @@ extension WatchedAccount {
 
 private struct WatchlistRow: View {
   let account: WatchedAccount
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   var body: some View {
     HStack(spacing: 12) {
-      Avatar(text: account.handle, size: 44, image: account.avatar)
+      if !typeSize.isAccessibilitySize {
+        Avatar(text: account.handle, size: 40, image: account.avatar)
+      }
       VStack(alignment: .leading, spacing: 4) {
         Text(account.handle.hasPrefix("@") ? account.handle : "@\(account.handle)")
           .font(MayaFont.headline).foregroundStyle(Palette.ink)
         Text(account.checkLabel).font(.subheadline).foregroundStyle(Palette.muted)
       }
+      .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
     }
     .accessibilityElement(children: .combine)

@@ -1,10 +1,14 @@
 import EventKit
 import SwiftUI
 
-/// The account side of Maya, behind the gear on You: how she texts you, your accounts,
-/// your plan, sign out, delete your account.
+/// Keep the same routes as the links Maya sends in Messages. A handle alone
+/// never means the creator has granted Maya access to analytics.
 struct SettingsView: View {
   let settings: CreatorSettings
+  @State private var tiktok = Live<SocialStatus?>("connections/zernio:status")
+  @State private var google: GoogleCalendar.Status?
+  @State private var checkingGoogle = true
+  @Environment(\.scenePhase) private var phase
   @State private var confirmSignOut = false
   @State private var confirmDelete = false
   @State private var confirmation = ""
@@ -13,62 +17,64 @@ struct SettingsView: View {
 
   var body: some View {
     List {
-      Section("How she texts you") {
+      Section {
         NavigationLink { ContactSettingsView(initial: settings) } label: {
-          LabeledContent("Messages & quiet hours", value: settings.contactLabel)
+          SettingsRow("Messages & quiet hours", icon: "moon", value: settings.messageChoice)
         }
-        row("Tone", settings.tone.capitalized)
-        row("Time zone", settings.timezone.replacingOccurrences(of: "_", with: " "))
-      }
-      TikTokSection()
-      Section {
-        CalendarRow()
-      } header: {
-        Text("Your calendar")
-      } footer: {
-        Text("iPhone shares busy times for 21 days from one calendar. Google Calendar also shares short event titles, which Maya can review for filming ideas. If both are connected, sessions go on Google.")
-      }
-      if !Fixtures.enabled {
-        NearbySection()
-        if settings.beta == true {
-          Section("Optional feedback") { PilotFeedbackLink() }
-        }
-        AccountExportSection()
-      }
-      Section("Plan") {
-        if settings.beta == true { LabeledContent("Creator beta", value: "Complimentary") }
-        else { NavigationLink { PlanView() } label: { LabeledContent("Your plan", value: settings.planName) } }
+        .accessibilityIdentifier("settings.messages")
       }
       Section {
-        if Fixtures.enabled {
-          Text("Preview mode: sign-in is skipped, so there's nothing to sign out of.")
-            .font(MayaFont.caption).foregroundStyle(Palette.muted)
-        } else {
-          Button("Sign out", role: .destructive) { confirmSignOut = true }
+        NavigationLink { TikTokSettingsView() } label: {
+          SettingsRow("TikTok", icon: "music.note", value: tiktokLabel)
         }
-      } footer: {
-        Text("Signing out leaves your message preferences in place. You can pause texts in Messages & quiet hours.")
-      }
-      if !Fixtures.enabled {
-        Section {
-          Button(role: .destructive) { confirmation = ""; confirmDelete = true } label: {
-            HStack {
-              Text("Delete account")
-              if deleting { Spacer(); ProgressView() }
-            }
+        .accessibilityIdentifier("settings.tiktok")
+        NavigationLink { CalendarSettingsView() } label: {
+          SettingsRow("Your calendar", icon: "calendar", value: calendarLabel)
+        }
+        .accessibilityIdentifier("settings.calendar")
+        if !Fixtures.enabled {
+          NavigationLink {
+            List { NearbySection() }
+              .settingsPage("Nearby event ideas")
+          } label: {
+            SettingsRow("Nearby event ideas", icon: "location", value: Nearby.shared.setting.label)
           }
-          .disabled(deleting)
-        } footer: {
-          Text(deleteProblem ?? "Stops Maya’s texts, cancels any subscription and removes your account, projects, messages and saved files from Maya. Payment records and the messages on your phone may remain.")
+          .accessibilityIdentifier("settings.nearby")
         }
+      } header: { SectionHeader(text: "Your accounts") }
+      Section {
+        if settings.beta == true {
+          SettingsRow("Creator beta", icon: "sparkles", value: "Complimentary")
+          if !Fixtures.enabled { PilotFeedbackLink() }
+        } else {
+          NavigationLink { PlanView() } label: {
+            SettingsRow("Your plan", icon: "creditcard", value: settings.planName)
+          }
+        }
+      } header: { SectionHeader(text: "Plan") }
+      if Fixtures.enabled {
+        Text("You’re in preview mode. Sign-in is skipped.")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+      } else {
+        AccountExportSection()
+        accountActions
       }
     }
-    .scrollContentBackground(.hidden)
-    .background(Palette.ground)
-    .navigationTitle("Settings")
-    .navigationBarTitleDisplayMode(.inline)
+    .settingsPage("Settings")
+    .task { if !Fixtures.enabled { await tiktok.run() } }
+    .task(id: phase) {
+      guard phase == .active else { return }
+      checkingGoogle = true
+      let status = await GoogleCalendar.status()
+      guard !Task.isCancelled else { return }
+      google = status
+      checkingGoogle = false
+    }
+    .task(id: phase) { if phase == .active, !Fixtures.enabled { await Nearby.shared.inspect() } }
     .confirmationDialog("Sign out of Maya on this phone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign out", role: .destructive) { Task { await SessionActions.signOut() } }
+    } message: {
+      Text("Your message preferences stay in place. To pause texts, open Messages & quiet hours.")
     }
     .alert("Delete your Maya account?", isPresented: $confirmDelete) {
       TextField("Type DELETE", text: $confirmation).textInputAutocapitalization(.characters).autocorrectionDisabled()
@@ -82,18 +88,139 @@ struct SettingsView: View {
       }
       .disabled(confirmation.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "DELETE")
     } message: {
-      Text("This can’t be undone. Save a copy first if you want one. Type DELETE to confirm.")
+      Text("This stops Maya’s texts, cancels any subscription and removes your account, projects, messages and saved files from Maya. Payment records and messages on your phone may remain.\n\nThis can’t be undone. Save a copy first if you want one. Type DELETE to confirm.")
     }
   }
 
-  private func row(_ label: String, _ value: String) -> some View {
-    LabeledContent(label, value: value)
+  private var accountActions: some View {
+    Section {
+      Button("Sign out", role: .destructive) { confirmSignOut = true }
+      Button(role: .destructive) { confirmation = ""; confirmDelete = true } label: {
+        HStack {
+          Text("Delete account")
+          if deleting { Spacer(); ProgressView() }
+        }
+      }
+      if let deleteProblem {
+        Text(deleteProblem).font(MayaFont.callout).foregroundStyle(Palette.err)
+      }
+    }
+    .disabled(deleting)
+  }
+
+  private var tiktokLabel: String {
+    #if DEBUG
+    if Fixtures.enabled { return SocialStatus.rehearsal(connected: false).settingsLabel }
+    #endif
+    switch tiktok.state {
+    case .loading: return "Checking…"
+    case .value(let status?): return status.settingsLabel
+    case .value(nil), .failed: return "Check access"
+    }
+  }
+
+  private var calendarLabel: String {
+    if CalendarSync.pendingDisconnect { return "Finish disconnecting" }
+    if checkingGoogle { return "Checking…" }
+    guard let google else { return "Check Google" }
+    if google.needsReconnect { return "Reconnect Google" }
+    if google.waiting { return "Sync delayed" }
+    if google.connected { return CalendarSync.granted ? "Google and iPhone" : "Google" }
+    return CalendarSync.granted ? "iPhone" : "Off"
+  }
+}
+
+private extension SocialStatus {
+  var settingsLabel: String {
+    switch state {
+    case .ready: readable?.handle ?? "Connected"
+    case .repair: "Reconnect"
+    case .waiting: "Waiting"
+    case .unavailable: "Check access"
+    case .ambiguous: "Choose one account"
+    case .disconnecting: "Finish disconnecting"
+    case .disconnected: "Not connected"
+    }
+  }
+}
+
+private extension Nearby.Setting {
+  var label: String {
+    switch self {
+    case .off: "Off on this iPhone"
+    case .thisPhone: "This iPhone"
+    case .anotherPhone: "Another device"
+    case .stopping: "Finish clearing city"
+    }
+  }
+}
+
+struct TikTokSettingsView: View {
+  var body: some View {
+    List { TikTokSection() }
+      .settingsPage("TikTok")
+  }
+}
+
+extension View {
+  func settingsPage(_ title: String) -> some View {
+    self
+      .scrollContentBackground(.hidden)
+      .listSectionSpacing(22)
+      .background(Palette.ground)
+      .tint(Palette.purple)
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+/// A short value sits beside the title when possible. Long handles, time zones
+/// and larger type use the full row width without truncating the current choice.
+struct SettingsRow: View {
+  let title: String
+  let icon: String
+  let value: String
+  let accessory: String?
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  init(_ title: String, icon: String, value: String, accessory: String? = nil) {
+    self.title = title
+    self.icon = icon
+    self.value = value
+    self.accessory = accessory
+  }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      if !typeSize.isAccessibilitySize {
+        Image(systemName: icon)
+          .foregroundStyle(Palette.purple).frame(width: 22)
+          .accessibilityHidden(true)
+      }
+      let name = Text(title).font(MayaFont.body).foregroundStyle(Palette.ink)
+      let choice = Text(value).font(.subheadline).foregroundStyle(Palette.muted)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { name.fixedSize(); Spacer(minLength: 0); choice.fixedSize() }
+        VStack(alignment: .leading, spacing: 3) { name; choice }
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if let accessory {
+        Image(systemName: accessory).font(.callout.weight(.medium))
+          .foregroundStyle(Palette.purple).accessibilityHidden(true)
+      }
+    }
+    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+    .padding(.vertical, 2)
+    .multilineTextAlignment(.leading)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
   }
 }
 
 /// Google Calendar (connected, needs a reconnect, or not) and the iPhone calendar (on, off in iPhone Settings,
 /// or not asked yet). With Google connected, sessions go there and the phone keeps no second copy.
-private struct CalendarRow: View {
+private struct CalendarSettingsView: View {
   @State private var granted = CalendarSync.granted
   @State private var choosing = false
   @State private var stopPhone = false
@@ -107,54 +234,26 @@ private struct CalendarRow: View {
   @State private var revoking = CalendarSync.pendingDisconnect
 
   var body: some View {
-    Group {
-      if let connection = google {
-        if connection.connected {
-          LabeledContent("Google Calendar", value: "Connected")
-        } else {
-          if connection.waiting {
-            Text("Google Calendar couldn’t sync. Maya will retry.")
-          } else if connection.needsReconnect {
-            Text("Google Calendar needs access again. Reconnect or disconnect it to use your iPhone calendar.")
-          }
-          Button(connection.linked ? "Reconnect Google Calendar" : "Connect Google Calendar") {
-            Task {
-              busy = true
-              problem = await GoogleCalendar.connect()
-              await refreshGoogle()
-              busy = false
-            }
-          }
-          .disabled(busy || checkingGoogle)
-        }
-        if connection.linked {
-          Button("Disconnect Google Calendar", role: .destructive) {
-            disconnectTarget = connection
-            confirmDisconnect = true
-          }
-          .disabled(busy || checkingGoogle)
-        }
-      } else if checkingGoogle {
-        ProgressView("Checking Google Calendar…")
-      } else {
-        Text("Couldn't check Google Calendar.")
-        Button("Try again") { Task { await refreshGoogle() } }.disabled(busy)
-      }
-      if granted {
-        let selected = CalendarSync.writable().first { $0.id == CalendarSync.chosenId }
-        LabeledContent("iPhone calendar", value: selected?.title ?? "Connected")
-        Button("Change iPhone calendar") { choosing = true }.disabled(busy)
-        Button("Disconnect iPhone calendar", role: .destructive) { stopPhone = true }.disabled(busy)
-      } else if revoking {
-        Text("Sync is off on this phone. Reconnect to the internet to remove previously shared busy times.")
-        Button("Retry disconnect") {
-          Task { busy = true; revoking = !(await CalendarSync.disconnect()); busy = false }
-        }.disabled(busy)
-      } else {
-        Button("Choose an iPhone calendar") { choosing = true }.disabled(busy)
-      }
-      if let problem { Text(problem).font(MayaFont.caption).foregroundStyle(Palette.err) }
+    List {
+      Section {
+        let scope = Text("Google shares busy times and short event titles that Maya can use for filming ideas. If both calendars are connected, Maya adds your sessions to Google.")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted).accessibilityIdentifier("calendar.google.scope")
+        if google?.connected == true {
+          DisclosureGroup("What Google shares") { scope }
+        } else { scope }
+        googleActions
+        if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
+      } header: { SectionHeader(text: "Google Calendar") }
+      Section {
+        let scope = Text("Share 21 days of busy times from one calendar. Other event titles stay on your phone.")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted).accessibilityIdentifier("calendar.phone.scope")
+        if granted {
+          DisclosureGroup("What iPhone shares") { scope }
+        } else if !revoking { scope }
+        phoneActions
+      } header: { SectionHeader(text: "iPhone calendar") }
     }
+    .settingsPage("Your calendar")
     .task { await refreshGoogle() }
     .onChange(of: phase) { _, phase in
       if phase == .active {
@@ -190,6 +289,59 @@ private struct CalendarRow: View {
       }
     } message: {
       Text("Maya will stop syncing and try to remove upcoming sessions from Google. If Google access has expired, copies may remain there. Your iPhone calendar takes over if it's on.")
+    }
+  }
+
+  @ViewBuilder private var googleActions: some View {
+    if let connection = google {
+      if connection.connected {
+        SettingsRow("Google Calendar", icon: "calendar", value: "Connected")
+      } else {
+        if connection.waiting {
+          Text("Google Calendar couldn’t sync. Maya will retry.")
+        } else if connection.needsReconnect {
+          Text("Google Calendar needs access again. Reconnect or disconnect it to use your iPhone calendar.")
+        }
+        Button(connection.linked ? "Reconnect Google Calendar" : "Connect Google Calendar") {
+          Task {
+            busy = true
+            problem = await GoogleCalendar.connect()
+            await refreshGoogle()
+            busy = false
+          }
+        }
+        .disabled(busy || checkingGoogle)
+        .accessibilityIdentifier("calendar.google.connect")
+      }
+      if connection.linked {
+        Button("Disconnect Google Calendar", role: .destructive) {
+          disconnectTarget = connection
+          confirmDisconnect = true
+        }
+        .disabled(busy || checkingGoogle)
+      }
+    } else if checkingGoogle {
+      ProgressView("Checking Google Calendar…")
+    } else {
+      Text("Couldn't check Google Calendar.")
+      Button("Try again") { Task { await refreshGoogle() } }.disabled(busy)
+    }
+  }
+
+  @ViewBuilder private var phoneActions: some View {
+    if granted {
+      let selected = CalendarSync.writable().first { $0.id == CalendarSync.chosenId }
+      SettingsRow("iPhone calendar", icon: "calendar", value: selected?.title ?? "Connected")
+      Button("Change iPhone calendar") { choosing = true }.disabled(busy)
+      Button("Disconnect iPhone calendar", role: .destructive) { stopPhone = true }.disabled(busy)
+    } else if revoking {
+      Text("Sync is off on this phone. Reconnect to the internet to remove previously shared busy times.")
+      Button("Retry disconnect") {
+        Task { busy = true; revoking = !(await CalendarSync.disconnect()); busy = false }
+      }.disabled(busy)
+    } else {
+      Button("Choose an iPhone calendar") { choosing = true }.disabled(busy)
+        .accessibilityIdentifier("calendar.phone.choose")
     }
   }
 
@@ -243,9 +395,10 @@ private struct NearbySection: View {
 
   var body: some View {
     Section {
+      SettingsRow("City sharing", icon: "location", value: nearby.setting.label)
       switch nearby.setting {
       case .off:
-        LabeledContent("City sharing", value: "Off on this iPhone")
+        scope
         Button("Share my city") {
           let session = MayaAuthProvider.confirmedSession
           starting = true
@@ -264,19 +417,23 @@ private struct NearbySection: View {
           Button("Open iPhone Settings") { openURL(url) }
         }
       case .thisPhone, .anotherPhone:
-        LabeledContent("City sharing", value: nearby.setting == .thisPhone ? "This iPhone" : "Another device")
         stopButton("Stop sharing and forget city")
+        DisclosureGroup("How city sharing works") { scope }
       case .stopping:
         Text("Sharing has stopped on this phone. Maya still needs a connection to clear the city on your account. We’ll retry when you reopen the app.")
         stopButton("Retry clearing city")
       }
-      if let problem { Text(problem).font(MayaFont.caption).foregroundStyle(Palette.err) }
-    } header: {
-      Text("Nearby event ideas")
-    } footer: {
-      Text("On days you open Maya, your phone can share your city and region for event searches and suggestions. Maya and her search and language providers never get your coordinates. Your city and matches expire after a week without a refresh. Saved ideas stay on your list.")
+      if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
     }
     .task(id: phase) { if phase == .active { await nearby.inspect() } }
+  }
+
+  private var scope: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("On days you open Maya, your phone can share your city and region for event searches and suggestions. Maya and her search and language providers never get your coordinates.")
+      Text("Your city and matches expire after a week without a refresh. Saved ideas stay on your list.")
+    }
+    .font(MayaFont.callout).foregroundStyle(Palette.muted)
   }
 
   private func stopButton(_ title: String) -> some View {

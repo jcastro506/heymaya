@@ -93,6 +93,8 @@ struct CreativeSettingsView: View {
   @State private var draft: FilmingDefaults?
   @State private var originalRevision: Double?
   @State private var instruction = ""
+  @State private var adding = false
+  @FocusState private var editing: Bool
   @State private var saving = false
   @State private var removing: MemoryEntry?
   @State private var problem: String?
@@ -116,8 +118,7 @@ struct CreativeSettingsView: View {
         memories(current)
       }
     }
-    .navigationTitle("Filming & memory")
-    .navigationBarTitleDisplayMode(.inline)
+    .settingsPage("Filming & memory")
     .scrollDismissesKeyboard(.interactively)
     .task(id: reload) { await live.run() }
     .disabled(saving)
@@ -146,24 +147,30 @@ struct CreativeSettingsView: View {
         Text("Voiceover, no face").tag("voice" as String?)
         Text("Talking to camera is fine").tag("face" as String?)
       }
+      .pickerStyle(.navigationLink)
+      .accessibilityIdentifier("filming.camera")
       Picker("Time to film", selection: prefs.minutes) {
         Text("No limit set").tag(nil as Double?)
         ForEach([10, 30, 60], id: \.self) { n in
           Text("Up to \(n) min").tag(Double(n) as Double?)
         }
       }
+      .pickerStyle(.navigationLink)
+      .accessibilityIdentifier("filming.time")
       if let revision = originalRevision, revision != current.revision {
         Text("You changed these settings elsewhere.").foregroundStyle(Palette.muted)
         Button("Use latest settings") { draft = nil; originalRevision = nil }
       } else if let draft, draft != current.filming {
         Button("Save filming settings") { save(draft, current: current) }
+          .accessibilityIdentifier("filming.save")
       } else if let notice {
         Label(notice, systemImage: "checkmark").foregroundStyle(Palette.ok).font(MayaFont.callout)
       }
     } header: {
-      Text("For new ideas")
+      SectionHeader(text: "For new ideas")
     } footer: {
-      Text("These choices guide future suggestions. Keep your current projects as they are, or ask Maya to adapt one.")
+      Text("Current projects stay as they are unless you ask Maya to adapt one.")
+        .foregroundStyle(Palette.muted)
     }
   }
 
@@ -188,40 +195,63 @@ struct CreativeSettingsView: View {
           Text(choice.label).tag(choice.id)
         }
       }
+      .pickerStyle(.navigationLink)
       .accessibilityIdentifier("topicSearchOrigin")
+      DisclosureGroup("How search works") {
+        Text("Choose where Maya runs topic searches for new ideas. Posts can come from anywhere. Automatic uses your time zone when available and defaults to the United States.")
+          .font(MayaFont.callout).foregroundStyle(Palette.muted)
+      }
     } header: {
-      Text("TikTok topic searches")
-    } footer: {
-      Text("Choose where Maya runs searches for new ideas. Posts can come from anywhere. Automatic uses your time zone when available and defaults to the United States.")
+      SectionHeader(text: "TikTok topic searches")
     }
   }
 
   private func corrections(_ current: CreativeSettings) -> some View {
     let clean = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
     return Section {
-      TextField("Leave my street out of every shot.", text: $instruction, axis: .vertical)
-        .lineLimit(2...6).accessibilityLabel("New instruction")
-      if clean.utf16.count > 500 {
-        Text("Shorten this to 500 characters.").foregroundStyle(Palette.err)
-      }
-      Button("Add instruction") {
-        saving = true
-        Task {
-          let result = await Actions.addInstruction(clean)
-          saving = false
-          guard result.ok else { problem = result.body; return }
-          instruction = ""
-          if Fixtures.enabled {
-            preview = current
-            preview?.entries.insert(MemoryEntry(id: UUID().uuidString, kind: "rule", source: "stated",
-              at: Date.now.timeIntervalSince1970 * 1000, text: clean), at: 0)
+      if adding {
+        TextField("Leave my street out of every shot.", text: $instruction, axis: .vertical)
+          .lineLimit(2...6).accessibilityLabel("New instruction")
+          .accessibilityIdentifier("memory.instruction")
+          .focused($editing)
+          .onAppear { editing = true }
+        if clean.utf16.count > 500 {
+          Text("Shorten this to 500 characters.").foregroundStyle(Palette.err)
+        }
+        Button("Save instruction") {
+          saving = true
+          Task {
+            let result = await Actions.addInstruction(clean)
+            saving = false
+            guard result.ok else { problem = result.body; return }
+            instruction = ""
+            adding = false
+            if Fixtures.enabled {
+              preview = current
+              preview?.entries.insert(MemoryEntry(id: UUID().uuidString, kind: "rule", source: "stated",
+                at: Date.now.timeIntervalSince1970 * 1000, text: clean), at: 0)
+            }
           }
         }
-      }.disabled(clean.isEmpty || clean.utf16.count > 500)
+        .disabled(clean.isEmpty || clean.utf16.count > 500)
+        .accessibilityIdentifier("memory.save")
+        Button("Cancel", role: .cancel) {
+          instruction = ""
+          adding = false
+        }
+      } else {
+        Button { adding = true } label: {
+          Label("Add instruction", systemImage: "plus")
+        }
+        .accessibilityIdentifier("memory.add")
+      }
     } header: {
-      Text("Tell Maya what to change")
+      SectionHeader(text: "Your instructions")
     } footer: {
-      Text("Your instructions take priority over Maya’s guesses. Remove an old instruction below if it conflicts.")
+      if adding {
+        Text("Your instructions take priority over Maya’s guesses. Remove an old instruction below if it conflicts.")
+          .foregroundStyle(Palette.muted)
+      }
     }
   }
 
@@ -234,12 +264,16 @@ struct CreativeSettingsView: View {
           Text(item.text).font(MayaFont.body).fixedSize(horizontal: false, vertical: true)
           Button("Remove", role: .destructive) { removing = item }.buttonStyle(.borderless)
             .accessibilityLabel("Remove \(item.label.lowercased())")
+            .accessibilityIdentifier("memory.remove.\(item.id)")
         }.padding(.vertical, 4)
       }
     } header: {
-      Text("Instructions & recent memories")
+      SectionHeader(text: "What Maya remembers")
     } footer: {
-      Text("Removing a memory also removes related notes from the same message. Your conversation, projects and calendar stay in place.")
+      if !current.entries.isEmpty {
+        Text("Removing a memory also removes related notes from the same message. Your conversation, projects and calendar stay in place.")
+          .foregroundStyle(Palette.muted)
+      }
     }
   }
 
