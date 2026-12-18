@@ -111,6 +111,35 @@ final class OnboardingJourneyTests: XCTestCase {
     photo("wrong-invitation")
   }
 
+  func testPausedCreatorsCanCancelDeletionWithoutAnInvitation() {
+    start(step: "name", extra: ["-MayaPaused"])
+    let paused = app.staticTexts["Invitations are paused."]
+    XCTAssertTrue(paused.waitForExistence(timeout: 8))
+    tap("onboarding.account")
+    XCTAssertTrue(app.buttons["Sign out"].waitForExistence(timeout: 4))
+    tap("Delete account")
+    let dialog = app.alerts.firstMatch
+    XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+    let remove = dialog.buttons["Delete account"]
+    XCTAssertFalse(remove.isEnabled)
+    let field = dialog.textFields.firstMatch
+    field.tap()
+    field.typeText("DELE")
+    XCTAssertFalse(remove.isEnabled)
+    field.typeText("TE")
+    XCTAssertTrue(remove.isEnabled)
+    photo("account-confirmation")
+    dialog.buttons["Cancel"].tap()
+    XCTAssertTrue(paused.waitForExistence(timeout: 5))
+    tap("onboarding.account")
+    tap("Delete account")
+    XCTAssertTrue(dialog.waitForExistence(timeout: 4))
+    XCTAssertFalse(remove.isEnabled)
+    dialog.buttons["Cancel"].tap()
+    XCTAssertFalse(app.buttons["pair.open"].exists)
+    XCTAssertFalse(app.tabBars.firstMatch.exists)
+  }
+
   func testPausedInvitationsAndPreviouslyAdmittedCreators() {
     start(step: "name", extra: ["-MayaPaused"])
     XCTAssertTrue(app.staticTexts["Invitations are paused."].waitForExistence(timeout: 6))
