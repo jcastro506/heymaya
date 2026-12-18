@@ -15,6 +15,9 @@ enum Fixtures {
   /// "ui:today" → Fixtures/today.json
   static func load<T: Decodable>(_ query: String, as type: T.Type) -> T? {
     #if DEBUG
+    if let scene = DealsFixture.selected {
+      return scene.decode(query, as: type)
+    }
     if let scene = VideoFixture.selected {
       return scene.decode(query, as: type)
     }

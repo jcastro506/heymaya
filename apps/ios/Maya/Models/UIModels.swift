@@ -498,7 +498,19 @@ struct KitInfo: Decodable, Equatable {
   let services: [String]
   let platforms: [KitPlatform]
   let brandLinks: [BrandLink]
+  // Older replies decode but cannot authorize publishing a page from a partial preview.
+  var owner: String? = nil
+  var handle: String? = nil
+  var verified: Bool? = nil
+  var canRevoke: Bool? = nil
+  var contactEmail: String? = nil
+  var region: String? = nil
+  var lane: String? = nil
+  var styles: [String]? = nil
+  var brandWork: [String]? = nil
+  var samples: [Sample]? = nil
 
+  struct Sample: Decodable, Equatable { let caption, url: String; let views: Double }
   struct OneLine: Decodable, Equatable { let text: String; let approved: Bool }
   struct KitPlatform: Decodable, Equatable, Identifiable {
     let platform: String

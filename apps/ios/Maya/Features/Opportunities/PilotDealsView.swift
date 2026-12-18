@@ -6,6 +6,12 @@ extension Actions {
   static func pilotDeal(_ op: String, owner: String, revision: Double, key: String? = nil,
                         topic: String? = nil, studio: String? = nil, feesOnly: Bool? = nil) async -> PilotDealResult {
     if Fixtures.enabled {
+      #if DEBUG
+      if let practice = DealsPractice.shared {
+        return practice.state.update(op, owner: owner, revision: revision, key: key, topic: topic,
+                                     studio: studio, feesOnly: feesOnly)
+      }
+      #endif
       // Preview builds demonstrate local editing with a fictional address.
       // They cannot verify a live source, submit an outcome or leave the app.
       if op == "draft" && key == "coody" {
@@ -16,13 +22,18 @@ extension Actions {
       }
       return .issue("Live checks, changes and email are off in preview.")
     }
+    let changed = PilotDealResult.issue("Couldn’t confirm your account. Reopen Deals to check the latest status.")
+    guard !owner.isEmpty, !Task.isCancelled,
+          let session = MayaAuthProvider.confirmedSession else { return changed }
     var args: [String: ConvexEncodable?] = ["op": op, "owner": owner, "revision": revision]
     if let key { args["key"] = key }
     if let topic { args["topic"] = topic }
     if let studio { args["studio"] = studio }
     if let feesOnly { args["feesOnly"] = feesOnly }
     do {
-      return try await convex.mutation("partnerships/opportunities:update", with: args)
+      let reply: PilotDealResult = try await convex.mutation("partnerships/opportunities:update", with: args)
+      guard !Task.isCancelled, session == MayaAuthProvider.confirmedSession else { return changed }
+      return reply
     } catch {
       return .issue("Couldn’t confirm that change. Check your connection and try again.")
     }
@@ -38,16 +49,29 @@ private struct PitchReview: Identifiable {
 }
 
 struct PilotDealsView: View {
+  private enum Page: String, CaseIterable { case matches = "Matches", saved = "Saved", record = "Record" }
+  private struct Report {
+    let key, brand, route: String
+    let revision: Double
+  }
+
   let deals: PilotDeals
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var page = Page.matches
+  @State private var editFilters = false
   @State private var topic: String
   @State private var studio: String
   @State private var feesOnly: Bool
   @State private var work: Task<Void, Never>?
   @State private var issue: String?
+  @State private var receipt: String?
   @State private var review: PitchReview?
+  @State private var source: PilotDeals.Match?
+  @State private var reporting: Report?
   @State private var confirmForget = false
   @State private var offerCheck = false
-  @Environment(\.openURL) private var openURL
+  @State private var kit = false
+  @State private var moreFilters = false
 
   init(deals: PilotDeals) {
     self.deals = deals
@@ -57,65 +81,163 @@ struct PilotDealsView: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      if Fixtures.enabled {
-        Text("Example matches · preview only").font(MayaFont.caption).foregroundStyle(Palette.muted)
+    VStack(alignment: .leading, spacing: 19) {
+      if typeSize >= .xxLarge {
+        pages.pickerStyle(.menu)
+      } else {
+        pages.pickerStyle(.segmented)
       }
-      TimelineView(.periodic(from: .now, by: 20)) { time in
-        VStack(alignment: .leading, spacing: 16) {
-          selection(at: time.date)
-          if let issue { ErrorNote(message: issue) }
-          if !filtersChanged && !deals.checking(at: time.date) {
-            if !deals.cards.isEmpty {
-              SectionHeader(text: "Worth a look")
-              ForEach(deals.cards) { match in
-                opportunity(match, at: time.date)
-              }
-            } else if deals.enabled, deals.completedAt != nil {
-              EmptyNote(text: deals.unavailable > 0
-                ? "I couldn’t confirm a current match. Check back later."
-                : "Nothing new for these choices. Try another topic when you’re ready.")
-            }
-            if let note = deals.footer, deals.enabled { secondary(note) }
-            if deals.unavailable > 0, !deals.cards.isEmpty {
-              secondary("I left out any pages I couldn’t verify.")
-            }
-            sightings
+      if let issue { ErrorNote(message: issue).accessibilityIdentifier("deals.issue") }
+      if let receipt {
+        Label(receipt, systemImage: "checkmark.circle").font(MayaFont.callout)
+          .foregroundStyle(Palette.ok).accessibilityElement(children: .combine)
+          .accessibilityIdentifier("deals.receipt")
+      }
+      if page == .record {
+        history
+      } else {
+        TimelineView(.periodic(from: .now, by: 20)) { time in
+          VStack(alignment: .leading, spacing: 16) {
+            if page == .saved { saved(at: time.date) }
+            else { matches(at: time.date) }
           }
         }
       }
-      if !deals.history.isEmpty { history }
-      Card {
-        Label("Got an offer?", systemImage: "text.bubble").font(MayaFont.headline)
-        secondary("Paste the terms here for a check on this iPhone, or text them to me. Your inbox stays private.")
-        Button("Review an offer privately") { offerCheck = true }
-          .font(MayaFont.callout.weight(.semibold))
-          .accessibilityIdentifier("deals.offer")
-      }
-      if deals.revision > 0 {
-        Button("Clear Deals preferences and history", role: .destructive) { confirmForget = true }
-          .font(MayaFont.callout)
-          .confirmationDialog("Clear Deals?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Clear and turn off checks", role: .destructive) { change("forget") }
-          } message: {
-            Text("This removes your matches, hidden brands, preferences and reported outcomes. Your media kit, chat and emails stay as they are.")
-          }
+      if Fixtures.enabled {
+        Text("Example matches · preview only").font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
     }
-    .foregroundStyle(Palette.ink)
     .tint(Palette.purple)
     .disabled(work != nil)
-    .sheet(isPresented: $offerCheck) { OfferReviewSheet() }
-    .sheet(item: $review) { item in
-      PitchEditor(item: item)
+    .toolbar {
+      ToolbarItemGroup(placement: .topBarTrailing) {
+        Button { offerCheck = true } label: {
+          if typeSize >= .xxLarge { Image(systemName: "doc.text.magnifyingglass") }
+          else { Text("Review offer") }
+        }
+        .accessibilityLabel("Review an offer privately")
+        .accessibilityIdentifier("deals.offer")
+        .accessibilityHint("Check terms on this iPhone without sharing your inbox.")
+        Button { kit = true } label: {
+          if typeSize >= .xxLarge { Image(systemName: "person.text.rectangle") }
+          else { Text("Media kit") }
+        }
+        .disabled(Fixtures.enabled && !MediaKitCard.hasPracticeKit)
+        .accessibilityLabel("My media kit")
+        .accessibilityIdentifier("deals.kit")
+      }
     }
-    .onChange(of: deals.revision) { _, _ in
-      topic = deals.topic
-      studio = deals.studio
-      feesOnly = deals.feesOnly
-      if let review, !deals.cards.contains(where: { $0.key == review.match.key && $0.valid }) { self.review = nil }
+    .sheet(isPresented: $kit) {
+      NavigationStack {
+        ScrollView { MediaKitCard(owner: deals.owner).padding(20) }
+          .background(Palette.ground)
+          .navigationTitle("Media kit")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { kit = false } } }
+      }.tint(Palette.purple)
+    }
+    .sheet(isPresented: $offerCheck) { OfferReviewSheet() }
+    .sheet(item: $review) { item in PitchEditor(item: item) }
+    .sheet(item: $source) { item in
+      DealSourceReview(match: item, owner: deals.owner, revision: deals.revision)
+    }
+    .alert("Update your record?", isPresented: Binding(
+      get: { reporting != nil }, set: { if !$0 { reporting = nil } }
+    ), presenting: reporting) { report in
+      Button(report.route == "inquiry" ? "Yes, I sent it" : "Yes, I applied") {
+        guard deals.revision == report.revision else { issue = "Deals changed. Check your record and try again."; return }
+        change("sent", key: report.key)
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { report in
+      Text("Only confirm if you already \(report.route == "inquiry" ? "sent your pitch to" : "applied to") \(report.brand). Maya won’t contact them or read your inbox.")
+    }
+    .onChange(of: deals) { old, latest in
+      if old.topic != latest.topic || old.studio != latest.studio || old.feesOnly != latest.feesOnly { resetFilters() }
+      if let review, !latest.stillCurrent(review.match) { self.review = nil }
+      if let source, !latest.stillCurrent(source) { self.source = nil }
     }
     .onDisappear { work?.cancel(); work = nil }
+  }
+
+  private var pages: some View {
+    Picker("Deals", selection: Binding(get: { page }, set: { page = $0; issue = nil; receipt = nil })) {
+      ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+    }
+  }
+
+  private func resetFilters() {
+    topic = deals.topic
+    studio = deals.studio
+    feesOnly = deals.feesOnly
+    editFilters = false
+    moreFilters = false
+  }
+
+  @ViewBuilder private func matches(at date: Date) -> some View {
+    let busy = deals.checking(at: date)
+    if deals.enabled && !editFilters && !busy {
+      Button { editFilters = true; receipt = nil } label: {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(deals.topics.first { $0.key == deals.topic }?.title ?? "My choices")
+              .font(MayaFont.headline).foregroundStyle(Palette.ink)
+            let settings = [deals.weekly ? "Weekly" : "One-time check", deals.feesOnly ? "Paid only" : nil,
+              deals.studio == "none" ? nil : deals.studio]
+            secondary(settings.compactMap { $0 }.joined(separator: " · "))
+          }
+          Spacer()
+          Text("Edit").font(MayaFont.callout.weight(.semibold))
+        }
+        .frame(minHeight: 44)
+      }
+      .accessibilityIdentifier("deals.filters")
+      .accessibilityHint("Adjust choices, try a new check or turn weekly checks on or off.")
+    } else {
+      selection(at: date)
+    }
+    if !filtersChanged && !editFilters && !busy {
+      if !deals.cards.isEmpty {
+        ForEach(deals.cards) { match in opportunity(match, at: date) }
+      } else if deals.enabled, deals.completedAt != nil {
+        EmptyNote(text: deals.unavailable > 0
+          ? "No matches could be verified. Check back later."
+          : "Nothing new for these choices. Try another topic when you’re ready.")
+        Button("Check again") { change("check") }
+          .disabled(deals.paused).accessibilityIdentifier("deals.again")
+      }
+      if let note = deals.footer, deals.enabled { secondary(note) }
+      if deals.unavailable > 0, !deals.cards.isEmpty {
+        secondary("Pages that couldn’t be verified are hidden.")
+      }
+      sightings
+    }
+  }
+
+  @ViewBuilder private func saved(at date: Date) -> some View {
+    let cards = deals.cards.filter(\.saved)
+    let older = deals.history.filter { $0.saved && !$0.restorable && !$0.reported }
+    if deals.checking(at: date) {
+      ProgressView("Checking official pages…")
+    } else if cards.isEmpty && older.isEmpty {
+      EmptyNote(text: "Bookmark a match to keep it here. Once you report outreach, it moves to Record.")
+    } else {
+      ForEach(cards) { card in opportunity(card, at: date) }
+      if !older.isEmpty {
+        secondary("These are outside your current matches. Check the original topic again before reaching out.")
+        ForEach(older) { row in historyRow(row) }
+      }
+    }
+  }
+
+  // The bundled screenshot predates today's clock. Dynamic QA fixtures
+  // intentionally follow the same freshness rules as production.
+  private var staticPreview: Bool {
+    #if DEBUG
+    Fixtures.enabled && DealsFixture.selected == nil
+    #else
+    false
+    #endif
   }
 
   private var filtersChanged: Bool {
@@ -128,28 +250,44 @@ struct PilotDealsView: View {
 
   private func selection(at now: Date) -> some View {
     let busy = deals.checking(at: now)
-    return Card {
-      Label("Find a fit", systemImage: "magnifyingglass").font(MayaFont.headline)
+    return VStack(alignment: .leading, spacing: 16) {
       if !deals.enabled {
-        secondary("I can check a small set of US programs. Some look at video samples, so you can start without a following.")
+        VStack(alignment: .leading, spacing: 12) {
+          FlowerMark(size: 42).accessibilityHidden(true)
+          Text("Find a brand that fits").font(MayaFont.title).foregroundStyle(Palette.ink)
+            .accessibilityAddTraits(.isHeader)
+          secondary("Some US programs look at your video samples, so you can start without a following.")
+        }
+        .padding(.vertical, 8)
       }
-      LabeledContent("What you make") {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("What you make").font(MayaFont.caption.weight(.semibold)).foregroundStyle(Palette.muted)
         Picker("What you make", selection: $topic) {
           ForEach(deals.topics) { Text($0.title).tag($0.key) }
         }
-        .pickerStyle(.menu).labelsHidden()
+        .pickerStyle(.menu).labelsHidden().font(MayaFont.headline)
         .accessibilityIdentifier("deals.topic")
-      }.font(MayaFont.callout)
-      Toggle("Only paid production", isOn: $feesOnly).disabled(deals.feesLocked)
-        .font(MayaFont.callout)
-      LabeledContent("Studio styling") {
-        Picker("Studio styling", selection: $studio) {
-          Text("Skip").tag("none")
-          ForEach(["Austin", "Denver", "Minneapolis"], id: \.self) { Text($0).tag($0) }
-        }
-        .pickerStyle(.menu).labelsHidden()
-      }.font(MayaFont.callout)
-      if studio != "none" { secondary("Also check for in-person styling work in \(studio). Your location stays off.") }
+      }
+      .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+      .padding(.horizontal, 16).padding(.vertical, 8)
+      .background(Palette.wash, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      DisclosureGroup(isExpanded: $moreFilters) {
+        Toggle("Only paid production", isOn: $feesOnly).disabled(deals.feesLocked)
+          .accessibilityIdentifier("deals.paid").font(MayaFont.callout)
+          .padding(.top, 12)
+        LabeledContent("Studio styling") {
+          Picker("Studio styling", selection: $studio) {
+            Text("Skip").tag("none")
+            ForEach(["Austin", "Denver", "Minneapolis"], id: \.self) { Text($0).tag($0) }
+          }
+          .pickerStyle(.menu).labelsHidden()
+        }.font(MayaFont.callout).frame(minHeight: 44)
+        if studio != "none" { secondary("Also check for in-person styling work in \(studio). Your location stays off.") }
+      } label: {
+        let filters = [feesOnly ? "Paid only" : nil, studio == "none" ? nil : studio].compactMap { $0 }
+        Text(filters.isEmpty ? "More options" : filters.joined(separator: " · "))
+          .font(MayaFont.callout.weight(.medium))
+      }.frame(minHeight: 44)
       Button {
         change("check")
       } label: {
@@ -163,12 +301,9 @@ struct PilotDealsView: View {
       .buttonBorderShape(.roundedRectangle(radius: 13))
       .disabled(busy || deals.paused)
       .accessibilityIdentifier("deals.check")
-      if filtersChanged {
-        Button("Keep my previous choices") {
-          topic = deals.topic
-          studio = deals.studio
-          feesOnly = deals.feesOnly
-        }.font(MayaFont.callout)
+      if filtersChanged || editFilters {
+        Button(filtersChanged ? "Keep my previous choices" : "Done") { resetFilters() }
+          .font(MayaFont.callout).frame(minHeight: 44).accessibilityIdentifier("deals.reset")
       }
       Divider().padding(.vertical, 3)
       Toggle("Check weekly", isOn: Binding(get: { deals.weekly }, set: { change($0 ? "weekly" : "off") }))
@@ -176,12 +311,13 @@ struct PilotDealsView: View {
         .disabled(!deals.weekly && (!deals.canSchedule || busy))
         .accessibilityIdentifier("deals.weekly")
       if !deals.canSchedule {
-        secondary("Weekly checks are paused.")
+        secondary(deals.paused ? "Deals checks are paused on this account. You can still review an offer privately." : "Weekly checks are paused.")
       } else if deals.weekly, let ms = deals.dueAt {
         secondary("Next check on \(Date(timeIntervalSince1970: ms / 1_000).formatted(date: .abbreviated, time: .omitted)). Results stay here.")
       } else {
-        secondary("Optional. Matches stay in Deals. No texts or emails.")
+        secondary("Matches stay here. No texts or emails.")
       }
+      if deals.weekly { secondary("Turning this off clears current matches. Your saved items and record stay here.") }
       if busy && !deals.weekly {
         Button("Stop checking") { change("off") }.font(MayaFont.callout)
       }
@@ -189,11 +325,12 @@ struct PilotDealsView: View {
   }
 
   private func opportunity(_ card: PilotDeals.Match, at date: Date) -> some View {
-    let live = Fixtures.enabled || card.live(at: date)
+    let live = card.live(at: date) || staticPreview
     return Card {
       HStack(alignment: .firstTextBaseline) {
         VStack(alignment: .leading, spacing: 3) {
-          Text(card.brand).font(MayaFont.title).accessibilityAddTraits(.isHeader)
+          Text(card.brand).font(MayaFont.title).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("deals.match.\(card.key)")
           Text(card.kind).font(MayaFont.caption.weight(.semibold)).foregroundStyle(Palette.purple)
         }
         Spacer()
@@ -202,43 +339,51 @@ struct PilotDealsView: View {
             Image(systemName: card.saved ? "bookmark.fill" : "bookmark").frame(width: 44, height: 44)
           }
           .accessibilityLabel(card.saved ? "Remove from saved" : "Save \(card.brand)")
+          .accessibilityIdentifier("deals.save.\(card.key)")
         }
         Menu {
           Button("Pass on this opportunity") { change("pass", key: card.key) }
           Button("Hide \(card.brand)") { change("hide", key: card.key) }
         } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
           .accessibilityLabel("More options for \(card.brand)")
+          .accessibilityIdentifier("deals.more.\(card.key)")
       }
       if live {
-        Text(card.fit).font(MayaFont.body)
-        Text(card.verified).font(MayaFont.callout)
+        Text(card.fit).font(MayaFont.body).foregroundStyle(Palette.ink)
         secondary(card.missing)
-        Text(card.next).font(MayaFont.callout.weight(.semibold))
-        Divider().padding(.vertical, 2)
-        if !Fixtures.enabled {
-          Text("Checked \(card.checked.formatted(date: .abbreviated, time: .shortened))")
-            .font(MayaFont.caption).foregroundStyle(Palette.muted)
+        Button { source = card } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "doc.text.magnifyingglass")
+            Text(card.source)
+            Spacer()
+            Image(systemName: "chevron.right").font(MayaFont.caption)
+          }
+          .font(MayaFont.callout).frame(minHeight: 44)
         }
-        Button { change("open", key: card.key) } label: {
-          Label(card.source, systemImage: "arrow.up.right.square").font(MayaFont.callout)
-        }
+        .accessibilityLabel("Review source, \(card.source)")
         .accessibilityIdentifier("deals.source.\(card.key)")
         if card.inquiry {
           Button { change("draft", key: card.key) } label: {
             Label("Review a pitch", systemImage: "square.and.pencil")
               .font(MayaFont.headline).frame(maxWidth: .infinity, minHeight: 34)
-          }.buttonStyle(.borderedProminent).accessibilityIdentifier("deals.draft.\(card.key)")
+          }
+          .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 13))
+          .accessibilityIdentifier("deals.draft.\(card.key)")
         }
       } else {
         secondary("This page needs a fresh check before you act on it.")
         Button("Recheck matches") { change("check") }.font(MayaFont.callout.weight(.semibold))
+          .disabled(deals.paused).frame(minHeight: 44).accessibilityIdentifier("deals.recheck.\(card.key)")
       }
-      if ["draft", "handoff", "opened"].contains(card.state) {
+      if card.saved || ["draft", "handoff", "opened"].contains(card.state) {
         if card.state == "handoff" { secondary("Only you can confirm if you sent it.") }
-        Button(card.reportLabel) { change("sent", key: card.key) }.font(MayaFont.callout.weight(.semibold))
+        Button(card.reportLabel) {
+          reporting = Report(key: card.key, brand: card.brand, route: card.route, revision: deals.revision)
+        }
+        .font(MayaFont.callout.weight(.semibold)).frame(minHeight: 44)
+        .accessibilityIdentifier("deals.report.\(card.key)")
       }
     }
-    .accessibilityIdentifier("deals.match.\(card.key)")
   }
 
   @ViewBuilder private var sightings: some View {
@@ -250,6 +395,7 @@ struct PilotDealsView: View {
           secondary("The tag doesn’t prove who paid or whether anyone is hiring.")
           let date = Date(timeIntervalSince1970: sighting.sampledAt / 1_000)
           Link("View post · seen \(date.formatted(date: .abbreviated, time: .omitted))", destination: url)
+            .disabled(Fixtures.enabled)
             .font(MayaFont.callout)
         }
       }
@@ -257,46 +403,78 @@ struct PilotDealsView: View {
   }
 
   private var history: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionHeader(text: "Your record")
-      ForEach(deals.history) { row in
-        Card {
-          HStack {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(row.brand).font(MayaFont.headline)
-              secondary(row.kind)
-              Text(row.label).font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
-            }
-            Spacer()
-            if row.restorable {
-              Button("Restore") { change("restore", key: row.key) }.font(MayaFont.callout)
-            } else {
-              Menu("Update") {
-                if row.reported {
-                  if row.repliedAt == nil {
-                    Button("They replied") { change("replied", key: row.key) }
-                    Button("No reply") { change("noReply", key: row.key) }
-                  }
-                  Button("Booked") { change("booked", key: row.key) }
-                  Button("Declined") { change("declined", key: row.key) }
-                  Button("Undo latest report") { change("undo", key: row.key) }
-                } else {
-                  Button(row.route == "inquiry" ? "I sent it" : "I applied") { change("sent", key: row.key) }
-                  if row.saved { Button("Remove from saved") { change("unsave", key: row.key) } }
-                  Button("Pass") { change("pass", key: row.key) }
-                }
-              }.font(MayaFont.callout)
-            }
+    let rows = deals.history.filter { $0.state != "saved" }
+    return VStack(alignment: .leading, spacing: 12) {
+      if rows.isEmpty {
+        EmptyNote(text: "After you reach out, record it here. Passed opportunities and hidden brands also live here.")
+      } else {
+        secondary("These are your updates. Maya can’t verify delivery or see replies.")
+        ForEach(rows) { row in historyRow(row) }
+      }
+      if deals.revision > 0 {
+        Button("Clear Deals preferences and history", role: .destructive) { confirmForget = true }
+          .font(MayaFont.callout).frame(minHeight: 44)
+          .accessibilityIdentifier("deals.clear")
+          .confirmationDialog("Clear Deals?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Clear and turn off checks", role: .destructive) { change("forget") }
+          } message: {
+            Text("This removes your matches, hidden brands, preferences and reported outcomes. Your media kit, Messages and emails stay as they are.")
+          }
+      }
+    }
+  }
+
+  private func historyRow(_ row: PilotDeals.History) -> some View {
+    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+      : AnyLayout(HStackLayout())
+    return Card {
+      layout {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(row.brand).font(MayaFont.headline).foregroundStyle(Palette.ink)
+          secondary(row.kind)
+          Text(row.label).font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
+            .accessibilityIdentifier("deals.state.\(row.key)")
+          if let time = row.sentAt {
+            let date = Date(timeIntervalSince1970: time / 1_000)
+            secondary("Reported \(date.formatted(date: .abbreviated, time: .omitted))")
           }
         }
+        if !typeSize.isAccessibilitySize { Spacer() }
+        if row.restorable {
+          Button("Restore") { change("restore", key: row.key) }
+            .font(MayaFont.callout).frame(minHeight: 44)
+            .accessibilityLabel("Restore \(row.brand)")
+            .accessibilityIdentifier("deals.restore.\(row.key)")
+        } else {
+          Menu("Update") {
+            if row.reported {
+              if row.repliedAt == nil {
+                Button("They replied") { change("replied", key: row.key) }
+                if row.state != "noReply" { Button("No reply") { change("noReply", key: row.key) } }
+              }
+              if row.state != "booked" { Button("Booked") { change("booked", key: row.key) } }
+              if row.state != "declined" { Button("Declined") { change("declined", key: row.key) } }
+              Button("Undo latest report") { change("undo", key: row.key) }
+            } else {
+              Button(row.route == "inquiry" ? "I sent it" : "I applied") {
+                reporting = Report(key: row.key, brand: row.brand, route: row.route, revision: deals.revision)
+              }
+              if row.saved { Button("Remove from saved") { change("unsave", key: row.key) } }
+              Button("Pass") { change("pass", key: row.key) }
+            }
+          }
+          .font(MayaFont.callout).frame(minHeight: 44)
+          .accessibilityLabel("Update \(row.brand)")
+          .accessibilityIdentifier("deals.update.\(row.key)")
+        }
       }
-      secondary("Outcomes come from your updates. I can’t verify delivery or see replies.")
     }
   }
 
   private func change(_ op: String, key: String? = nil) {
     guard work == nil else { return }
     issue = nil
+    receipt = nil
     let select = op == "check" || op == "weekly"
     let snapshot = deals
     work = Task { @MainActor in
@@ -306,13 +484,22 @@ struct PilotDealsView: View {
       guard !Task.isCancelled else { return }
       guard result.ok else { Haptics.warning(); issue = result.body; return }
       Haptics.tap()
-      guard let match = snapshot.cards.first(where: { $0.key == key }) else { return }
-      if op == "draft", let pitch = result.draft, let rev = result.revision {
+      switch op {
+      case "check", "weekly", "off": editFilters = false
+      case "forget": page = .matches; resetFilters()
+      case "save": receipt = "Added to Saved."
+      case "unsave": receipt = "Removed from Saved."
+      case "pass": receipt = "Passed. You can restore it in Record."
+      case "hide": receipt = "Brand hidden. You can restore it in Record."
+      case "restore": receipt = "Restored for your next check."
+      case "sent": page = .record
+      case "draft":
+        guard let match = snapshot.cards.first(where: { $0.key == key && $0.inquiry }),
+          let pitch = result.draft, let rev = result.revision,
+          staticPreview || (rev == snapshot.revision + 1 && match.accepts(pitch, at: .now))
+        else { issue = "Couldn’t confirm that contact. Recheck the match before pitching."; return }
         review = PitchReview(owner: snapshot.owner, revision: rev, match: match, pitch: pitch)
-      } else if op == "open", let page = match.officialPage(result.url) {
-        openURL(page) { opened in
-          if !opened { issue = "Couldn’t open that page. Try again when you’re connected." }
-        }
+      default: break
       }
     }
   }
@@ -325,6 +512,10 @@ private struct PitchEditor: View {
   @State private var revision: Double
   @State private var note: String?
   @State private var transfer: Task<Void, Never>?
+  @State private var discard = false
+  private enum Field { case subject, message }
+  @FocusState private var focus: Field?
+  @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
 
@@ -335,24 +526,33 @@ private struct PitchEditor: View {
     _revision = State(initialValue: item.revision)
   }
 
+  private var edited: Bool { subject != item.pitch.subject || bodyText != item.pitch.body }
+
   var body: some View {
     NavigationStack {
       Form {
         Section {
           Text(item.pitch.tip).font(MayaFont.callout)
           LabeledContent("To", value: item.pitch.email).font(MayaFont.callout)
-          TextField("Subject", text: $subject)
+          TextField("Subject", text: $subject, axis: .vertical)
+            .privacySensitive()
+            .lineLimit(1...4)
+            .focused($focus, equals: .subject)
             .accessibilityIdentifier("deals.pitch.subject")
           TextEditor(text: $bodyText)
-            .frame(minHeight: 235)
+            .privacySensitive()
+            .focused($focus, equals: .message)
+            .frame(minHeight: 220)
             .accessibilityLabel("Message")
             .accessibilityIdentifier("deals.pitch.body")
         } footer: {
           Text("Your edits stay on this screen until you copy or open them in an email app. Closing discards your changes.")
         }
+        .disabled(transfer != nil)
         Section {
           Button { handoff() } label: {
             Label("Open email draft", systemImage: "envelope")
+              .foregroundStyle(Fixtures.enabled || transfer != nil ? Color.secondary : Palette.purple)
           }
           .accessibilityIdentifier("deals.pitch.compose")
           .disabled(transfer != nil || Fixtures.enabled)
@@ -362,10 +562,14 @@ private struct PitchEditor: View {
         }
         Section {
           Button("Copy address") { copy(item.pitch.email, name: "Address") }
+            .accessibilityIdentifier("deals.pitch.address")
           Button("Copy subject") { copy(subject, name: "Subject") }
+            .accessibilityIdentifier("deals.pitch.copySubject")
           Button("Copy message") { copy(bodyText, name: "Message") }
+            .accessibilityIdentifier("deals.pitch.copyBody")
           if let gmail = URL(string: "https://mail.google.com/mail/?view=cm&fs=1") {
             Link("Open blank Gmail draft", destination: gmail)
+              .accessibilityIdentifier("deals.pitch.gmail")
           }
         } header: {
           Text("Prefer to paste into Gmail?")
@@ -377,19 +581,41 @@ private struct PitchEditor: View {
       .scrollContentBackground(.hidden)
       .background(Palette.ground)
       .navigationTitle("Review your pitch")
+      .opacity(phase == .active ? 1 : 0)
       .navigationBarTitleDisplayMode(.inline)
+      .scrollDismissesKeyboard(.interactively)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Close") { dismiss() }
+          Button("Close") {
+            transfer?.cancel()
+            focus = nil
+            if edited { discard = true } else { dismiss() }
+          }
+          .accessibilityIdentifier("deals.pitch.close")
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          if focus != nil { Button("Done") { focus = nil }.accessibilityIdentifier("deals.pitch.done") }
         }
       }
+      .alert("Discard your edits?", isPresented: $discard) {
+        Button("Keep editing", role: .cancel) {}
+        Button("Discard edits", role: .destructive) { dismiss() }
+      } message: {
+        Text("Closing removes your changes from Maya. You can review the original pitch again.")
+      }
     }
+    .interactiveDismissDisabled(edited || transfer != nil)
     .tint(Palette.purple)
+    .onChange(of: phase) { _, new in if new != .active { transfer?.cancel() } }
     .onDisappear { transfer?.cancel(); transfer = nil }
   }
 
   private func copy(_ text: String, name: String) {
     guard !Fixtures.enabled, !text.isEmpty else { return }
+    guard item.match.accepts(item.pitch, at: .now) else {
+      note = "The source check expired. Close and recheck the match before copying."
+      return
+    }
     UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [
       .localOnly: true, .expirationDate: Date().addingTimeInterval(180)
     ])
@@ -398,12 +624,12 @@ private struct PitchEditor: View {
   }
 
   private func handoff() {
-    guard transfer == nil, !Fixtures.enabled else { return }
-    guard item.match.live(at: .now) else {
+    guard transfer == nil, !Fixtures.enabled, phase == .active else { return }
+    guard item.match.accepts(item.pitch, at: .now) else {
       note = "The source check expired. Close and recheck the match before sending."
       return
     }
-    guard let link = item.pitch.mailLink(subject: subject, body: bodyText) else {
+    guard item.pitch.mailLink(subject: subject, body: bodyText) != nil else {
       note = "Use a short subject and a message. If your draft is long, copy it instead."
       return
     }
@@ -411,9 +637,11 @@ private struct PitchEditor: View {
     transfer = Task { @MainActor in
       defer { transfer = nil }
       let answer = await Actions.pilotDeal("handoff", owner: item.owner, revision: revision, key: item.match.key)
-      guard !Task.isCancelled else { return }
-      guard answer.ok, let next = answer.revision, answer.draft?.email == item.pitch.email else {
-        note = answer.ok ? "The address changed. Review the latest match." : answer.body
+      guard !Task.isCancelled, phase == .active else { return }
+      guard let link = answer.handoffLink(match: item.match, original: item.pitch, revision: revision,
+        subject: subject, body: bodyText, at: .now, preview: Fixtures.enabled),
+        let next = answer.revision else {
+        note = answer.ok ? "Couldn’t confirm this address. Close and recheck the match." : answer.body
         return
       }
       revision = next
@@ -431,14 +659,16 @@ private struct OfferReviewSheet: View {
   @State private var reply = ""
   @State private var copied = false
   @FocusState private var typing: Bool
+  @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack {
       Form {
         if let analysis {
-          Section("Questions to ask") {
+          Section(analysis.reply == nil ? "Before you reply" : "Questions to ask") {
             Text(analysis.takeaway).font(MayaFont.headline)
+              .accessibilityIdentifier("deals.offer.takeaway")
             ForEach(analysis.questions, id: \.self) { item in
               Text(item).font(MayaFont.callout)
             }
@@ -446,18 +676,24 @@ private struct OfferReviewSheet: View {
           if analysis.reply != nil {
             Section {
               TextEditor(text: $reply)
+                .privacySensitive()
+                .focused($typing)
+                .accessibilityIdentifier("deals.offer.reply")
                 .frame(minHeight: 175)
                 .accessibilityLabel("Reply draft")
                 .onChange(of: reply) { _, _ in copied = false }
               Button(copied ? "Copied for three minutes" : "Copy reply") {
+                guard !Fixtures.enabled else { return }
                 UIPasteboard.general.setItems([["public.utf8-plain-text": reply]], options: [
                   .localOnly: true, .expirationDate: Date().addingTimeInterval(180)
                 ])
                 copied = true
               }
               .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Fixtures.enabled)
+              .accessibilityIdentifier("deals.offer.copy")
               if let gmail = URL(string: "https://mail.google.com/") {
                 Link("Open Gmail", destination: gmail).disabled(Fixtures.enabled)
+                  .accessibilityIdentifier("deals.offer.gmail")
               }
             } header: {
               Text("A reply you can edit")
@@ -465,11 +701,13 @@ private struct OfferReviewSheet: View {
               Text("Verify the sender independently first. In Gmail, open the original thread and paste your reply. The Gmail link contains none of your text.")
             }
           }
-          Button("Check another offer") { self.analysis = nil; reply = ""; copied = false }
+          Button("Check another offer") { typing = false; self.analysis = nil; reply = ""; copied = false }
+            .accessibilityIdentifier("deals.offer.again")
         } else {
           Section {
             Text("Paste just the terms. Leave out names, links, passwords, contact and payment details.").font(MayaFont.callout)
             TextEditor(text: $offer)
+              .privacySensitive()
               .focused($typing)
               .frame(minHeight: 180)
               .autocorrectionDisabled()
@@ -492,10 +730,16 @@ private struct OfferReviewSheet: View {
       .scrollContentBackground(.hidden)
       .background(Palette.ground)
       .navigationTitle("Review an offer")
+      .opacity(phase == .active ? 1 : 0)
       .navigationBarTitleDisplayMode(.inline)
+      .scrollDismissesKeyboard(.interactively)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Close") { dismiss() }
+            .accessibilityIdentifier("deals.offer.close")
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          if typing { Button("Done") { typing = false }.accessibilityIdentifier("deals.offer.done") }
         }
       }
     }
