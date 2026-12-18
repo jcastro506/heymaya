@@ -32,6 +32,7 @@ A failing run indicates the affected test or cohort. Per-creator failures identi
 - [world.ts](../../tests/beta/journeys/world.ts) creates an in-memory database with the real schema and transaction limits, authenticated test identities, a virtual clock and a capturing HTTP transport. Outbound fetches only have scripted responses. Unrecognized network calls fail the audit even when a product handler catches the exception. The runner restricts the process environment. The tests override provider configuration, use fictional 555 numbers and invalid domains, and never open an external connection.
 - [cohort.ts](../../tests/beta/journeys/cohort.ts) scripts the outside events. The cohort seed is `170127 + 1009 × cohort`. Each creator has an independent stream seeded with `53 × seed + seat`. The exercise keeps production cryptography for invitation codes, pairing tokens and webhook signatures. Their values are excluded from reports.
 - [cohort.test.ts](../../tests/beta/journeys/cohort.test.ts) exercises each seat in a shared database for its cohort. It advances the clock through 28 calendar days starting October 19, 2026 or March 1, 2027, alternating daylight saving transitions. New York, Chicago, Denver, Phoenix, Los Angeles and Honolulu use local quiet hours. The test also checks daily, a few times a week, best-only and on-request pacing.
+- [firstText.test.ts](../../tests/beta/journeys/firstText.test.ts) follows the first signed reply. A clear subject can start a three-shot project. Replaying an envelope must produce neither a duplicate plan nor a second reply. Someone still thinking can get an example. Declines, an immediate STOP and an intervening question are separate cases.
 - [transport.test.ts](../../tests/beta/journeys/transport.test.ts) runs independent signed conversations with fresh databases. These include a 50-person burst with a four-turn limit. Each test captures provider attempts and distinct accepted keys separately. An acceptance is the simulated provider's HTTP acknowledgement. Actual device delivery requires separate evidence.
 
 All 50 invitations in each full cohort go to distinct accounts. The scenarios cover a creator who does not get started, app-only use, a silent creator, a return after parking a project, an app pause, a phone opt-out, steady use, weekend filming, frequent questions and a calendar decision. Five people per cohort follow each profile, with variation in camera preference, available time, subject, pace, zone, dates, questions and replay. Their actions are scripted to exercise the product. Treat the profile mix as a coverage plan.
@@ -56,7 +57,24 @@ The harness supplies prospective findings to the real message admission function
 
 Signed replays exposed a duplicate pairing error, a stale RESUME reopening a stopped conversation, a deletion farewell that bypassed STOP and a missing failure callback for the first bubble of a multipart send. Each path now has a regression test. The test clock also had to stop jumping to the next delayed task while an upload or writer was still in flight. Otherwise a simulated retry could run before the test had a chance to restore the provider.
 
-## Observed run
+## Both ways to a first shoot · December 18
+
+Revision 3 ran in an isolated snapshot with the signed opening and the optional in-app starter. All 20 cohorts, 29 first-exchange cases and 16 additional phone and outage checks passed. Six more language cases passed in the subsequent integrated suite. The 1,000 accounts include deliberately unpaired, app-only and early exit fixtures. The runner starts some plans before pairing to retain coverage of earlier accounts. The current iPhone invitation goes to Messages first.
+
+| What ran | Observed across the 20 cohorts |
+| --- | --- |
+| Entry | 28,000 creator-days, 800 paired, 200 unpaired, 1,000 missing adult confirmations rejected, 40 excess seat claims rejected |
+| First plans | 599 started from a text, 301 in the app, 900 repeated creation attempts, 800 filmed, 800 editing |
+| Scripted posting | 600 first reports, 302 within a week, 300 second reports, 900 post retries |
+| Ownership | 1,800 cross-account requests blocked, 800 stale edits blocked, 40 signed-out checks |
+| Phone | 4,678 signed events, 739 duplicates and 3,939 incoming rows. 800 greetings, 3,039 direct responses and 6,624 accepted parts across all message types |
+| Permission | 100 app pauses, 100 STOPs with one receipt each, 40 explicit resumptions, 60 calendar declines, 40 requested reminders |
+| Proactive messages | 36,066 candidates, 33,277 held at admission, 144 held before dispatch, 2,645 accepted. Another 2,789 duplicate starts suppressed |
+| Operations | 9,707 finished jobs, 16,732 scheduled tasks observed, zero failed jobs, zero unexpected network calls. 20 exports over 540 pages and 20 isolated purges |
+
+The runner accounts for greetings separately from answers to subsequent texts. A project started by phone must reappear under the same account in the app. Each route has to survive a repeat request. No carrier, real account, real publishing or paid provider traffic is involved.
+
+## Previous run
 
 The revision 2 working-tree run on December 17, 2026 UTC used Node 22.14.0, Vitest 3.2.7 and convex-test 0.0.56. It included the phone receipt changes in `2a43fb92`. All 20 cohorts and 16 additional signed tests passed. The following counts cover the cohorts alone.
 
