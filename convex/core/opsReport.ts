@@ -17,11 +17,14 @@ export const MIN_GROUP = 5;
 function expensePurpose(c: Cost) {
   const purpose = c.kind.split(":", 1)[0];
   if (c.vendor === "openrouter") {
+    if (["converse", "converse_fallback", "converse_rewrite"].includes(purpose)) return "replies";
+    if (purpose === "critic" || purpose === "critic_fallback") return "checks";
     if (purpose === "first_shot") return "first_shot";
     if (purpose === "opportunity_choice") return "opportunity_choice";
     if (purpose === "edit_guide") return "edit_guide";
   }
   if (c.vendor === "gemini") {
+    if (purpose === "watch_draft") return "watch_draft";
     if (purpose === "watch_finish") return "watch_finish";
     if (purpose === "watch_public" && !c.creatorId && c.cohort === "shared") return "watch_public";
     if (purpose === "embed_batch" || purpose === "embed_single") return "embeddings";

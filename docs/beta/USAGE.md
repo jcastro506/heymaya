@@ -17,9 +17,12 @@ Volunteers at 7–27 days contribute their first seven days. Those at 28–34 da
 
 ## Check cost and reuse
 
+Closed staging has a $15 daily threshold for recorded costs. The panel warns at $12, or $84 of the seven-day $105 threshold. These are indicators on the report. They do not cap spending or send alerts. Fixed fees and unknown costs still need a separate reconciliation. The website counters and operator allowlist stayed off at the December 18 check.
+
 Choose **Last 7 complete days** for the previous seven full UTC days.
 
 - Under **Metered costs**, check reported and estimated USD separately. When prices are missing or reads are partial, the total is a lower bound. Reconcile it against supplier statements. Add fixed expenses separately using [Economics](ECONOMICS.md). Vendor and account group views overlap. Both disappear if any vendor serves only one to four identified accounts within a group.
+- Expand **Cost by task** to see which work drives the total. Compare writing replies and checking them with the cost of viewing drafts or shared public clips. The report uses fixed task labels. Inputs include cached tokens. Seconds include repeat attempts with a duration, so they cannot establish the number of videos watched. Entries may cover several calls per text. The task table disappears on partial reads and whenever an identified service, group, task and duration combination has fewer than five accounts. This is another view of the same costs.
 - **Scheduled watchlists and topics** combines existing [public discovery counters](../../convex/scout/discovery.ts). In a synthetic example, 6 of 17 successful reads came from cache, leaving 11 fresh reads. If those 17 reads served 32 subscription lookups, grouping avoided 15 reads and caching avoided 6 more compared with one fresh read per subscription. One person can have multiple subscriptions.
 
 The [weekly cache check](../../convex/ops.ts) stops after four indexed pages of up to 500 records each. Incomplete scans, mixed ledger environments, active scrape fixtures and sparse totals yield no cache figure. It requires ten successes and hides nonzero hit, fresh or extra subscription counts below five. Account-specific requests, drills and failed reads contribute no hits. Keep test and live deployments separate. Historical discovery counters lack an environment label.

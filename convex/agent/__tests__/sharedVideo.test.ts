@@ -3,7 +3,7 @@ import { asksToAdapt, ownsResolvedVideo, sharedVideo } from "../sharedVideo";
 import { parseLink } from "../inbound";
 import { inventedRanking } from "../critic";
 import { splitParts } from "../../core/envelope";
-import { metadataFor, snapshotReply, watchedCard, missingEvidence } from "../opinion";
+import { assumesAbsentCreator, metadataFor, snapshotReply, watchedCard, missingEvidence } from "../opinion";
 import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
 
 describe("sharing a TikTok from a phone", () => {
@@ -57,6 +57,12 @@ describe("sharing a TikTok from a phone", () => {
 });
 
 describe("public comparisons",()=>{
+  it("describes the frame without deciding which person owns the account",()=>{
+    for (const text of ["You aren't on camera.", "Missing your face is the biggest difference.", "You’re not on screen.", "Your face isn't visible."])
+      expect(assumesAbsentCreator(text),text).toBe(true);
+    for (const text of ["The clip opens on a pony and two people.", "Try a voiceover for the opening.", "You can film without your face in frame."])
+      expect(assumesAbsentCreator(text),text).toBe(false);
+  });
   it("keeps the opening choice and the follow-up question without quoting a person's description",()=>{
     const input={post:{views:647821,createTime:1756528000000},metadata:null,normal:4833,now:1756928000000};
     const reply=snapshotReply({...input,card:{firstSecond:"Person in a coral coat walking along the path while holding a phone I."}});

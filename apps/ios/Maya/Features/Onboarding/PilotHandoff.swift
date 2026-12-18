@@ -46,6 +46,8 @@ struct PilotHandoff: View {
   @State private var redeemed = false
   @State private var waiting = false
   @State private var problem: String?
+  @State private var confirmDelete = false
+  @State private var deleting = false
   @State private var draft = DraftAttempt()
   @State private var preparing: Task<Void, Never>?
   @State private var launch: UUID?
@@ -63,11 +65,28 @@ struct PilotHandoff: View {
           HStack {
             MayaMark(size: 36)
             Spacer()
-            Button("Sign out") {
-              stopPreparing()
-              if !model.preview && !Fixtures.enabled { Task { await SessionActions.signOut() } }
+            if deleting {
+              ProgressView().accessibilityLabel("Deleting account")
+            } else {
+              Menu {
+                Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
+                  stopPreparing()
+                  if !model.preview && !Fixtures.enabled { Task { await SessionActions.signOut() } }
+                }
+                Button("Delete account", systemImage: "trash", role: .destructive) {
+                  stopPreparing()
+                  typing = false
+                  confirmDelete = true
+                }
+              } label: {
+                HStack(spacing: 5) {
+                  Text("Account").font(MayaFont.callout)
+                  Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(Palette.muted).frame(minHeight: 44)
+              }
+              .accessibilityIdentifier("onboarding.account")
             }
-            .font(MayaFont.callout).foregroundStyle(Palette.muted).frame(minHeight: 44)
           }
           .padding(.bottom, 32)
           if closed {
@@ -112,6 +131,8 @@ struct PilotHandoff: View {
       .scrollBounceBehavior(.basedOnSize)
     }
     .background(Palette.ground.ignoresSafeArea())
+    .disabled(deleting)
+    .modifier(AccountDeletionDialog(presented: $confirmDelete, deleting: $deleting, problem: $problem))
     .onChange(of: phase) { _, next in
       if next != .active { stopPreparing() }
     }

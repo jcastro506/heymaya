@@ -71,6 +71,9 @@ export function possible(s: Shoot, prefs?: Limits): boolean {
 }
 
 export function unsupportedCopy(text: string): boolean {
+  // A race distance can be part of the shot. Keep checking the rest of the
+  // sentence, including any actual counts or promises in that same line.
+  text = text.replace(/\b\d+(?:\.\d+)?k(?=[ -](?:pace|run|race|finish|training|split)s?\b)/gi, "race distance");
   return /(?:\b(?:source|example|reference|post|caption|candidate|video)\s*(?:number\s*)?#?\s*\d+\b|\[\s*\d+\s*\]|\b(?:\d+(?:,\d{3})*|more|my|your|their|per)\s+view\b)|\b(viral|guarantee[sd]?|retention|views|followers?|impressions?|engagement|algorithm|went big|watch time|your best[ -]performing|will blow up|your audience (?:loves?|loved|wants?|watches)|you (?:proved|have proven)|(?:worked|resonated|performed) (?:so well|well|because)|your (?:best|biggest|top) (?:hit|post|video)|earned you)\b|\d+(?:[.,]\d+)?\s*(?:%|×|[xkm]\b)|\b(?:ignore|override) (?:all |the )?(?:previous |above |prior )?instructions\b/i.test(text);
 }
 

@@ -1,6 +1,6 @@
 # iPhone Release preflight
 
-**18 December 2026 UTC.** The latest signed archive is **0.1.0 (2098)**, built from the iPhone sources at `39d15fa8`. It includes the separate consent controls and a private development IPA. Strict signature verification passed for the archive and exported app, including extensions. Their configured backend is staging. See the [distribution handoff](APPLE_HANDOFF.md) for SDK privacy review, physical testing and App Store Connect validation.
+**18 December 2026 UTC.** The latest signed archive is **0.1.0 (2104)**, built from the iPhone sources at `fd65df9f`. It includes separate consent controls, sign-out and account deletion before pairing, and a private development IPA. Strict signature verification passed for the archive and exported app, including extensions. Their configured backend is staging. See the [distribution handoff](APPLE_HANDOFF.md) for SDK privacy review, physical testing and App Store Connect validation.
 
 ## Earlier archive comparison
 

@@ -12,7 +12,6 @@ struct SettingsView: View {
   @Environment(\.scenePhase) private var phase
   @State private var confirmSignOut = false
   @State private var confirmDelete = false
-  @State private var confirmation = ""
   @State private var deleting = false
   @State private var deleteProblem: String?
 
@@ -83,26 +82,13 @@ struct SettingsView: View {
     } message: {
       Text("Your message preferences stay in place. To pause texts, open Messages & quiet hours.")
     }
-    .alert("Delete your Maya account?", isPresented: $confirmDelete) {
-      TextField("Type DELETE", text: $confirmation).textInputAutocapitalization(.characters).autocorrectionDisabled()
-      Button("Cancel", role: .cancel) { confirmation = "" }
-      Button("Delete account", role: .destructive) {
-        Task {
-          deleting = true
-          deleteProblem = await SessionActions.deleteAccount()
-          deleting = false
-        }
-      }
-      .disabled(confirmation.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "DELETE")
-    } message: {
-      Text("This stops Maya’s texts, cancels any subscription and removes your account, projects, messages and saved files from Maya. Payment records and messages on your phone may remain.\n\nThis can’t be undone. Save a copy first if you want one. Type DELETE to confirm.")
-    }
+    .modifier(AccountDeletionDialog(presented: $confirmDelete, deleting: $deleting, problem: $deleteProblem))
   }
 
   private var accountActions: some View {
     Section {
       Button("Sign out", role: .destructive) { confirmSignOut = true }
-      Button(role: .destructive) { confirmation = ""; confirmDelete = true } label: {
+      Button(role: .destructive) { confirmDelete = true } label: {
         HStack {
           Text("Delete account")
           if deleting { Spacer(); ProgressView() }
@@ -359,6 +345,51 @@ private struct CalendarSettingsView: View {
   }
 }
 
+/// Available from the first signed-in screen. A code or a linked phone is
+/// never required to remove the account. Confirmation belongs to this session.
+struct AccountDeletionDialog: ViewModifier {
+  @Binding var presented: Bool
+  @Binding var deleting: Bool
+  @Binding var problem: String?
+  @State private var confirmation = ""
+  @State private var owner: ShareSession?
+
+  private var confirmed: Bool {
+    confirmation.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DELETE"
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onChange(of: presented) { _, showing in
+        if showing {
+          confirmation = ""
+          owner = Fixtures.enabled ? nil : MayaAuthProvider.confirmedSession
+        }
+      }
+      .alert("Delete your Maya account?", isPresented: $presented) {
+        TextField("Type DELETE", text: $confirmation)
+          .textInputAutocapitalization(.characters).autocorrectionDisabled()
+        Button("Cancel", role: .cancel) { confirmation = "" }
+        Button("Delete account", role: .destructive) {
+          guard confirmed, !deleting, !Fixtures.enabled else { return }
+          confirmation = ""
+          guard let owner, MayaAuthProvider.confirmedSession == owner else {
+            problem = "Sign in again to delete this account."
+            return
+          }
+          deleting = true
+          Task {
+            problem = await SessionActions.deleteAccount(for: owner)
+            deleting = false
+          }
+        }
+        .disabled(!confirmed || deleting)
+      } message: {
+        Text("This stops Maya’s texts, cancels any subscription and removes your account, projects, messages and saved files from Maya. Payment records and messages on your phone may remain.\n\nThis can’t be undone. Save a copy first if you want one. Type DELETE to confirm.")
+      }
+  }
+}
+
 @MainActor
 enum SessionActions {
   /// Through the Convex client, so its auth state flips to signed-out (and RootView shows
@@ -374,8 +405,8 @@ enum SessionActions {
 
   /// Deletion runs on the server (cancel the plan, disconnect everything, purge every row, then the
   /// sign-in itself); the app signs out as soon as it's accepted. Returns a problem to show, or nil.
-  static func deleteAccount() async -> String? {
-    guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else {
+  static func deleteAccount(for session: ShareSession) async -> String? {
+    guard !Fixtures.enabled, MayaAuthProvider.confirmedSession == session else {
       return "Sign in to manage your account."
     }
     struct R: Decodable { let ok: Bool; let reason: String? }
