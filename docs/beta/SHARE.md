@@ -8,6 +8,10 @@
 4. A sign-out, switch, expired grant or revoked credential can require reopening Maya. An old sheet cannot pick up the new account. A submission already accepted by the server remains a message on the submitting account.
 5. Small and Lock Screen widgets open Ideas or Today. Only medium and large Home Screen sizes fetch personal information. A failed refresh displays a neutral state. The gallery uses drawn samples.
 
+## Storage after sharing
+
+For new shares, the inbound message holds the normalized link. The activity record stores its message ID and a short description. Repeat checks use the same creator’s recent inbound messages within ten minutes, bounded by the 25-share daily limit. Older activity records with URLs still deduplicate during that window. The change does not rewrite earlier records. Conversation cleanup and account deletion remain separate. See the [server checks](../../convex/__tests__/sharePrivacy.test.ts).
+
 ## Trust boundaries
 
 | Boundary | Behavior |
