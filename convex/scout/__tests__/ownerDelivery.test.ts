@@ -3,6 +3,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
+import * as publicExample from "../../agent/publicWatch";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { modules } from "../../../tests/_modules";
@@ -52,6 +53,7 @@ beforeEach(()=>{
   });
 });
 afterEach(()=>{
+  vi.restoreAllMocks();
   expect(fetch).not.toHaveBeenCalled();
   vi.unstubAllGlobals(); vi.unstubAllEnvs();
   vi.clearAllTimers(); vi.useRealTimers();
@@ -240,13 +242,17 @@ describe("private reports and independent public evidence",()=>{
       ...w.id,kind:"breakout",url:link,sourcePostIds:[other],score:5,corroboration:{accounts:2,soundRising:false},
       verdict:"pending",why:"An overhead shot",thresholdsVersion:"test",createdAt:now,
     }));
+    const observed = vi.spyOn(publicExample,"linkedWatch").mockResolvedValueOnce({
+      post:null,card:{firstSecond:"An overhead bowl.",firstThree:"Hands take the lid off."},
+    });
     mock.investigate.mockResolvedValueOnce({trace:[],content:JSON.stringify({pick:{
-      postId:other,notable:true,fit:"yes",fitWhy:"A clear first shot",message:"Try the overhead shot.",version:{hook:"A bowl appears."},
+      postId:other,notable:true,fit:"yes",fitWhy:"A clear first shot",message:"Try the overhead shot.",version:{hook:"A bowl appears.",sourceMoment:"overhead bowl",first:"Point a phone straight down at the plate.",payoff:"Lift the lid to show your snack."},
     }})});
     const result=await w.draft();
     expect(result,result.reason).toMatchObject({sent:true});
-    expect(mock.read).toHaveBeenCalledOnce();
-    expect(mock.read.mock.calls[0][0].params.url).toBe(link);
+    expect(mock.read).not.toHaveBeenCalled(); // no transcript for a discovery
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed.mock.calls[0][2].url).toBe(link);
     expect(mock.investigate.mock.calls[0][1].user).not.toContain(url);
     const pick=await w.pick();
     expect(pick,pick.reason).toMatchObject({sent:true});

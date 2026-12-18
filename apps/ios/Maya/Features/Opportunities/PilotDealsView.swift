@@ -49,7 +49,7 @@ private struct PitchReview: Identifiable {
 }
 
 struct PilotDealsView: View {
-  private enum Page: String, CaseIterable { case matches = "Matches", saved = "Saved", record = "Record" }
+  private enum Page: String, CaseIterable { case matches = "Matches", saved = "Saved", history = "History" }
   private struct Report {
     let key, brand, route: String
     let revision: Double
@@ -93,7 +93,7 @@ struct PilotDealsView: View {
           .foregroundStyle(Palette.ok).accessibilityElement(children: .combine)
           .accessibilityIdentifier("deals.receipt")
       }
-      if page == .record {
+      if page == .history {
         history
       } else {
         TimelineView(.periodic(from: .now, by: 20)) { time in
@@ -104,7 +104,7 @@ struct PilotDealsView: View {
         }
       }
       if Fixtures.enabled {
-        Text("Example matches · preview only").font(MayaFont.caption).foregroundStyle(Palette.muted)
+        Text("Preview only").font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
     }
     .tint(Palette.purple)
@@ -141,16 +141,16 @@ struct PilotDealsView: View {
     .sheet(item: $source) { item in
       DealSourceReview(match: item, owner: deals.owner, revision: deals.revision)
     }
-    .alert("Update your record?", isPresented: Binding(
+    .alert("Add to History?", isPresented: Binding(
       get: { reporting != nil }, set: { if !$0 { reporting = nil } }
     ), presenting: reporting) { report in
       Button(report.route == "inquiry" ? "Yes, I sent it" : "Yes, I applied") {
-        guard deals.revision == report.revision else { issue = "Deals changed. Check your record and try again."; return }
+        guard deals.revision == report.revision else { issue = "Deals changed. Review History and try again."; return }
         change("sent", key: report.key)
       }
       Button("Cancel", role: .cancel) {}
     } message: { report in
-      Text("Only confirm if you already \(report.route == "inquiry" ? "sent your pitch to" : "applied to") \(report.brand). Maya won’t contact them or read your inbox.")
+      Text("Only confirm if you already \(report.route == "inquiry" ? "sent a pitch to" : "applied to") \(report.brand). This won’t contact them.")
     }
     .onChange(of: deals) { old, latest in
       if old.topic != latest.topic || old.studio != latest.studio || old.feesOnly != latest.feesOnly { resetFilters() }
@@ -164,6 +164,7 @@ struct PilotDealsView: View {
     Picker("Deals", selection: Binding(get: { page }, set: { page = $0; issue = nil; receipt = nil })) {
       ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }
+    .accessibilityIdentifier("deals.pages")
   }
 
   private func resetFilters() {
@@ -178,18 +179,20 @@ struct PilotDealsView: View {
     let busy = deals.checking(at: date)
     if deals.enabled && !editFilters && !busy {
       Button { editFilters = true; receipt = nil } label: {
-        HStack {
+        HStack(spacing: 12) {
           VStack(alignment: .leading, spacing: 4) {
             Text(deals.topics.first { $0.key == deals.topic }?.title ?? "My choices")
               .font(MayaFont.headline).foregroundStyle(Palette.ink)
-            let settings = [deals.weekly ? "Weekly" : "One-time check", deals.feesOnly ? "Paid only" : nil,
+            let settings = [deals.weekly ? "Weekly" : "On request", deals.feesOnly ? "Paid only" : nil,
               deals.studio == "none" ? nil : deals.studio]
             secondary(settings.compactMap { $0 }.joined(separator: " · "))
           }
           Spacer()
-          Text("Edit").font(MayaFont.callout.weight(.semibold))
+          Text("Edit").font(MayaFont.callout.weight(.semibold)).fixedSize()
         }
+        .multilineTextAlignment(.leading)
         .frame(minHeight: 44)
+        .contentShape(Rectangle())
       }
       .accessibilityIdentifier("deals.filters")
       .accessibilityHint("Adjust choices, try a new check or turn weekly checks on or off.")
@@ -197,14 +200,21 @@ struct PilotDealsView: View {
       selection(at: date)
     }
     if !filtersChanged && !editFilters && !busy {
+      let interrupted = deals.interrupted(at: date)
       if !deals.cards.isEmpty {
+        if interrupted { secondary("The check didn’t finish. These are earlier matches.") }
         ForEach(deals.cards) { match in opportunity(match, at: date) }
-      } else if deals.enabled, deals.completedAt != nil {
-        EmptyNote(text: deals.unavailable > 0
-          ? "No matches could be verified. Check back later."
-          : "Nothing new for these choices. Try another topic when you’re ready.")
-        Button("Check again") { change("check") }
-          .disabled(deals.paused).accessibilityIdentifier("deals.again")
+      } else if deals.enabled {
+        let retry = interrupted || deals.unavailable > 0
+        empty(interrupted ? "Check interrupted" : retry ? "Couldn’t verify any pages" : "No new matches",
+              symbol: retry ? "doc.text.magnifyingglass" : "magnifyingglass",
+              note: retry ? "Try again in a little while." : "Try another topic or adjust your options.")
+          .accessibilityIdentifier("deals.empty.matches")
+        Button(retry ? "Check again" : "Edit choices") {
+          if retry { change("check") } else { editFilters = true; receipt = nil }
+        }
+        .font(MayaFont.callout.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+        .disabled(deals.paused && retry).accessibilityIdentifier("deals.again")
       }
       if let note = deals.footer, deals.enabled { secondary(note) }
       if deals.unavailable > 0, !deals.cards.isEmpty {
@@ -220,11 +230,12 @@ struct PilotDealsView: View {
     if deals.checking(at: date) {
       ProgressView("Checking official pages…")
     } else if cards.isEmpty && older.isEmpty {
-      EmptyNote(text: "Bookmark a match to keep it here. Once you report outreach, it moves to Record.")
+      empty("No saved matches", symbol: "bookmark", note: "Tap the bookmark on a match to keep it here.")
+        .accessibilityIdentifier("deals.empty.saved")
     } else {
       ForEach(cards) { card in opportunity(card, at: date) }
       if !older.isEmpty {
-        secondary("These are outside your current matches. Check the original topic again before reaching out.")
+        secondary("Recheck the original topic for current details.")
         ForEach(older) { row in historyRow(row) }
       }
     }
@@ -248,31 +259,57 @@ struct PilotDealsView: View {
     Text(text).font(MayaFont.callout).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
   }
 
+  private func empty(_ title: String, symbol: String, note: String) -> some View {
+    VStack(spacing: 8) {
+      Image(systemName: symbol)
+        .font(.title3.weight(.medium)).foregroundStyle(Palette.purple)
+        .padding(15).background(Palette.wash, in: Circle()).padding(.bottom, 4)
+        .accessibilityHidden(true)
+      Text(title).font(MayaFont.headline).foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+      secondary(note)
+    }
+    .multilineTextAlignment(.center)
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 12).padding(.top, 24)
+    .accessibilityElement(children: .combine)
+  }
+
   private func selection(at now: Date) -> some View {
     let busy = deals.checking(at: now)
     return VStack(alignment: .leading, spacing: 16) {
       if !deals.enabled {
-        VStack(alignment: .leading, spacing: 12) {
-          FlowerMark(size: 42).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 6) {
           Text("Find a brand that fits").font(MayaFont.title).foregroundStyle(Palette.ink)
             .accessibilityAddTraits(.isHeader)
-          secondary("Some US programs look at your video samples, so you can start without a following.")
+          secondary("Some US programs accept samples without a following.")
         }
         .padding(.vertical, 8)
       }
-      VStack(alignment: .leading, spacing: 4) {
-        Text("What you make").font(MayaFont.caption.weight(.semibold)).foregroundStyle(Palette.muted)
+      let selectedTopic = deals.topics.first { $0.key == topic }?.title ?? "Choose a topic"
+      Menu {
         Picker("What you make", selection: $topic) {
           ForEach(deals.topics) { Text($0.title).tag($0.key) }
         }
-        .pickerStyle(.menu).labelsHidden().font(MayaFont.headline)
-        .accessibilityIdentifier("deals.topic")
+      } label: {
+        HStack(spacing: 12) {
+          VStack(alignment: .leading, spacing: 5) {
+            Text("What you make").font(MayaFont.kicker).foregroundStyle(Palette.muted)
+            Text(selectedTopic).font(MayaFont.headline).foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer(minLength: 0)
+          Image(systemName: "chevron.up.chevron.down").font(MayaFont.callout.weight(.semibold))
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
       }
-      .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-      .padding(.horizontal, 16).padding(.vertical, 8)
-      .background(Palette.wash, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .accessibilityLabel("What you make").accessibilityValue(selectedTopic)
+      .accessibilityIdentifier("deals.topic")
       DisclosureGroup(isExpanded: $moreFilters) {
-        Toggle("Only paid production", isOn: $feesOnly).disabled(deals.feesLocked)
+        Toggle("Projects with a fee", isOn: $feesOnly).disabled(deals.feesLocked)
           .accessibilityIdentifier("deals.paid").font(MayaFont.callout)
           .padding(.top, 12)
         LabeledContent("Studio styling") {
@@ -293,8 +330,9 @@ struct PilotDealsView: View {
       } label: {
         HStack {
           if busy { ProgressView().tint(.white) }
-          Text(busy ? "Checking official pages…" : filtersChanged ? "Check these choices" : deals.weekly ? "Check now" : "Check once")
+          Text(busy ? "Checking pages…" : deals.weekly ? "Check now" : "Find matches")
             .font(MayaFont.headline)
+            .fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, minHeight: 34)
       }
       .buttonStyle(.borderedProminent)
@@ -302,7 +340,7 @@ struct PilotDealsView: View {
       .disabled(busy || deals.paused)
       .accessibilityIdentifier("deals.check")
       if filtersChanged || editFilters {
-        Button(filtersChanged ? "Keep my previous choices" : "Done") { resetFilters() }
+        Button(filtersChanged ? "Cancel changes" : "Done") { resetFilters() }
           .font(MayaFont.callout).frame(minHeight: 44).accessibilityIdentifier("deals.reset")
       }
       Divider().padding(.vertical, 3)
@@ -311,13 +349,13 @@ struct PilotDealsView: View {
         .disabled(!deals.weekly && (!deals.canSchedule || busy))
         .accessibilityIdentifier("deals.weekly")
       if !deals.canSchedule {
-        secondary(deals.paused ? "Deals checks are paused on this account. You can still review an offer privately." : "Weekly checks are paused.")
+        secondary(deals.paused ? "Checks are paused. You can still review an offer privately." : "Weekly checks are paused.")
       } else if deals.weekly, let ms = deals.dueAt {
-        secondary("Next check on \(Date(timeIntervalSince1970: ms / 1_000).formatted(date: .abbreviated, time: .omitted)). Results stay here.")
+        secondary("Next check on \(Date(timeIntervalSince1970: ms / 1_000).formatted(date: .abbreviated, time: .omitted)).")
       } else {
-        secondary("Matches stay here. No texts or emails.")
+        secondary("Results stay in Deals. No texts or emails.")
       }
-      if deals.weekly { secondary("Turning this off clears current matches. Your saved items and record stay here.") }
+      if deals.weekly { secondary("Turning this off clears matches. Saved and History stay.") }
       if busy && !deals.weekly {
         Button("Stop checking") { change("off") }.font(MayaFont.callout)
       }
@@ -326,41 +364,55 @@ struct PilotDealsView: View {
 
   private func opportunity(_ card: PilotDeals.Match, at date: Date) -> some View {
     let live = card.live(at: date) || staticPreview
+    let supported = Fixtures.enabled || card.hasReviewedPage
+    let stacked = typeSize.isAccessibilitySize
+    let heading = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
     return Card {
-      HStack(alignment: .firstTextBaseline) {
+      heading {
         VStack(alignment: .leading, spacing: 3) {
           Text(card.brand).font(MayaFont.title).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("deals.match.\(card.key)")
           Text(card.kind).font(MayaFont.caption.weight(.semibold)).foregroundStyle(Palette.purple)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        Spacer()
-        if live || card.saved {
-          Button { change(card.saved ? "unsave" : "save", key: card.key) } label: {
-            Image(systemName: card.saved ? "bookmark.fill" : "bookmark").frame(width: 44, height: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 0) {
+          if live || card.saved {
+            Button { change(card.saved ? "unsave" : "save", key: card.key) } label: {
+              Image(systemName: card.saved ? "bookmark.fill" : "bookmark")
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(card.saved ? "Remove from saved" : "Save \(card.brand)")
+            .accessibilityIdentifier("deals.save.\(card.key)")
           }
-          .accessibilityLabel(card.saved ? "Remove from saved" : "Save \(card.brand)")
-          .accessibilityIdentifier("deals.save.\(card.key)")
-        }
-        Menu {
-          Button("Pass on this opportunity") { change("pass", key: card.key) }
-          Button("Hide \(card.brand)") { change("hide", key: card.key) }
-        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+          Menu {
+            Button("Pass on this opportunity") { change("pass", key: card.key) }
+            Button("Hide \(card.brand)") { change("hide", key: card.key) }
+          } label: {
+            Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }
           .accessibilityLabel("More options for \(card.brand)")
           .accessibilityIdentifier("deals.more.\(card.key)")
+        }
       }
-      if live {
+      if live && supported {
         Text(card.fit).font(MayaFont.body).foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
         secondary(card.missing)
         Button { source = card } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "doc.text.magnifyingglass")
-            Text(card.source)
-            Spacer()
-            Image(systemName: "chevron.right").font(MayaFont.caption)
+          HStack(spacing: 8) {
+            Text(card.inquiry ? "Review source" : "Review application")
+              .font(MayaFont.callout.weight(.semibold))
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(MayaFont.caption.weight(.semibold))
           }
-          .font(MayaFont.callout).frame(minHeight: 44)
+          .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("Review source, \(card.source)")
+        .accessibilityLabel("\(card.inquiry ? "Review source" : "Review application"), \(card.source)")
         .accessibilityIdentifier("deals.source.\(card.key)")
         if card.inquiry {
           Button { change("draft", key: card.key) } label: {
@@ -371,7 +423,8 @@ struct PilotDealsView: View {
           .accessibilityIdentifier("deals.draft.\(card.key)")
         }
       } else {
-        secondary("This page needs a fresh check before you act on it.")
+        secondary(supported ? "This page needs a fresh check." : "Can’t verify this link. Recheck or update Maya.")
+          .accessibilityIdentifier("deals.unavailable.\(card.key)")
         Button("Recheck matches") { change("check") }.font(MayaFont.callout.weight(.semibold))
           .disabled(deals.paused).frame(minHeight: 44).accessibilityIdentifier("deals.recheck.\(card.key)")
       }
@@ -406,13 +459,16 @@ struct PilotDealsView: View {
     let rows = deals.history.filter { $0.state != "saved" }
     return VStack(alignment: .leading, spacing: 12) {
       if rows.isEmpty {
-        EmptyNote(text: "After you reach out, record it here. Passed opportunities and hidden brands also live here.")
+        empty("No history yet", symbol: "clock", note: "Your updates, passes and hidden brands appear here.")
+          .accessibilityIdentifier("deals.empty.history")
       } else {
-        secondary("These are your updates. Maya can’t verify delivery or see replies.")
+        if rows.contains(where: \.reported) {
+          secondary("You track replies here. Maya can’t read your inbox.")
+        }
         ForEach(rows) { row in historyRow(row) }
       }
       if deals.revision > 0 {
-        Button("Clear Deals preferences and history", role: .destructive) { confirmForget = true }
+        Button("Clear Deals data", role: .destructive) { confirmForget = true }
           .font(MayaFont.callout).frame(minHeight: 44)
           .accessibilityIdentifier("deals.clear")
           .confirmationDialog("Clear Deals?", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -487,12 +543,12 @@ struct PilotDealsView: View {
       switch op {
       case "check", "weekly", "off": editFilters = false
       case "forget": page = .matches; resetFilters()
-      case "save": receipt = "Added to Saved."
+      case "save": receipt = "Saved."
       case "unsave": receipt = "Removed from Saved."
-      case "pass": receipt = "Passed. You can restore it in Record."
-      case "hide": receipt = "Brand hidden. You can restore it in Record."
+      case "pass": receipt = "Passed. Restore in History."
+      case "hide": receipt = "Brand hidden. Restore in History."
       case "restore": receipt = "Restored for your next check."
-      case "sent": page = .record
+      case "sent": page = .history
       case "draft":
         guard let match = snapshot.cards.first(where: { $0.key == key && $0.inquiry }),
           let pitch = result.draft, let rev = result.revision,
@@ -546,7 +602,7 @@ private struct PitchEditor: View {
             .accessibilityLabel("Message")
             .accessibilityIdentifier("deals.pitch.body")
         } footer: {
-          Text("Your edits stay on this screen until you copy or open them in an email app. Closing discards your changes.")
+          Text("Edits stay here until you copy or open the draft. Closing discards them.")
         }
         .disabled(transfer != nil)
         Section {
@@ -558,7 +614,7 @@ private struct PitchEditor: View {
           .disabled(transfer != nil || Fixtures.enabled)
           if let note { Text(note).font(MayaFont.callout).foregroundStyle(Palette.ink) }
         } footer: {
-          Text("Opens Gmail if it’s your default email app. Check the sending account and recipient. Only you can press Send.")
+          Text("Opens your default mail app. Check both addresses before you send.")
         }
         Section {
           Button("Copy address") { copy(item.pitch.email, name: "Address") }
@@ -698,7 +754,7 @@ private struct OfferReviewSheet: View {
             } header: {
               Text("A reply you can edit")
             } footer: {
-              Text("Verify the sender independently first. In Gmail, open the original thread and paste your reply. The Gmail link contains none of your text.")
+              Text("Verify the sender first. Paste your reply into the original Gmail thread. This link contains no offer text.")
             }
           }
           Button("Check another offer") { typing = false; self.analysis = nil; reply = ""; copied = false }
@@ -723,7 +779,7 @@ private struct OfferReviewSheet: View {
             .disabled(offer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("deals.offer.check")
           } footer: {
-            Text("This check runs on your iPhone. Maya doesn’t save the pasted text or connect to Gmail. It can miss details and can’t verify the sender.")
+            Text("Checked on this iPhone. Nothing is saved. Review the details and verify the sender yourself.")
           }
         }
       }

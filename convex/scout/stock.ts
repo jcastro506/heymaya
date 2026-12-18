@@ -163,7 +163,10 @@ export const inputs = internalQuery({
     const dossier = c.dossier as { cadence?: { postsPerWeek?: number } } | undefined;
     const ppw = (["running", "proposed"].includes((c.growthPlan as { status?: string } | undefined)?.status ?? "") ? (c.growthPlan as { postsPerWeek?: number }).postsPerWeek : undefined) ?? dossier?.cadence?.postsPerWeek;
     const signals = (await ctx.db.query("signals").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("createdAt", a.now - STOCK.laneMs)).order("desc").take(60)) as Doc<"signals">[];
-    const lane = signals.filter((s) => s.url && ["breakout", "shape", "sound"].includes(s.kind) && s.verdict !== "dropped").slice(0, 12).map((s) => ({ kind: s.kind, text: clip(s.detected ?? s.why, 200), link: s.url! }));
+    // The pilot has one writer for breakout, sound and search-result ideas.
+    // Never refill the shelf from headlines or counts that writer did not
+    // actually watch and approve. Independently watched trends remain here.
+    const lane = c.beta ? [] : signals.filter((s) => s.url && ["breakout", "shape", "sound"].includes(s.kind) && s.verdict !== "dropped").slice(0, 12).map((s) => ({ kind: s.kind, text: clip(s.detected ?? s.why, 200), link: s.url! }));
     const picks = (c.trendPicks ?? []).filter((p) => p.verdict !== "skip").slice(0, 4);
     const trends: Array<{ verdict: string; hook: string; what: string; link: string }> = [];
     for (const p of picks) {

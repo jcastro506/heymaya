@@ -4,18 +4,62 @@
  * Neither route accepts an address, a URL, a pitch body or a send instruction.
  */
 import { v } from "convex/values";
-import {observe, type Mark} from "../lib/usage";
+import { observe, type Mark } from "../lib/usage";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalAction, internalQuery, type ActionCtx, type MutationCtx } from "../_generated/server";
+import {
+  internalAction,
+  internalQuery,
+  type ActionCtx,
+  type MutationCtx,
+} from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import { creatorForIdentity } from "../core/identity";
 import { replySuperseded } from "../core/burst";
 import { pausedByThem } from "../core/paused";
-import { candidates, DAY, Discovery, PROGRAMS, Studio, Topic, type Progress } from "./programs";
+import {
+  candidates,
+  DAY,
+  Discovery,
+  PROGRAMS,
+  Studio,
+  Topic,
+  routeReason,
+  type Progress,
+} from "./programs";
+import { digestKey } from "../reads/key";
+import { topicSearch } from "./topicSearch";
+import {
+  meritsChoice,
+  optionsFor,
+  reserveChoice,
+  selectOption,
+  type Options,
+} from "./choice";
 import { checkedAt, verify } from "./verification";
-import { BUSY, commit, live, pilotEligible, readiness, session, stop, view, type Session } from "./opportunityState";
-import { HELP, intent, Operation, reviewOffer, SEND, SPONSOR, suggestion, WHERE, type Change } from "./pilotChat";
+import {
+  BUSY,
+  commit,
+  live,
+  pilotEligible,
+  proofCurrent,
+  readiness,
+  session,
+  stop,
+  view,
+  type Session,
+} from "./opportunityState";
+import {
+  HELP,
+  intent,
+  Operation,
+  reviewOffer,
+  SEND,
+  SPONSOR,
+  suggestion,
+  WHERE,
+  type Change,
+} from "./pilotChat";
 
 const WEEK = 7 * DAY;
 const workArgs = { creatorId: v.id("creators"), requestId: v.number() };
@@ -29,33 +73,55 @@ type Reply = {
 };
 type Step = { reply: Reply; ticket?: Ticket };
 const problem = (body: string): Reply => ({ ok: false, body });
-const stale = () => problem("Deals changed. Check the latest version in the app.");
+const stale = () =>
+  problem("Deals changed. Check the latest version in the app.");
 const ok = (body: string): Reply => ({ ok: true, body });
-const unverified = () => problem("Check for a current match in Deals before using that route.");
+const unverified = () =>
+  problem("Check for a current match in Deals before using that route.");
 
 async function later(ctx: MutationCtx, s: Session): Promise<void> {
   s.d.dueAt = Date.now() + WEEK;
-  await ctx.scheduler.runAt(s.d.dueAt, internal.partnerships.opportunities.weekly, {
-    creatorId: s.c._id,
-    dueAt: s.d.dueAt,
-    epoch: s.c.contactEpoch ?? 0,
-  });
+  await ctx.scheduler.runAt(
+    s.d.dueAt,
+    internal.partnerships.opportunities.weekly,
+    {
+      creatorId: s.c._id,
+      dueAt: s.d.dueAt,
+      epoch: s.c.contactEpoch ?? 0,
+    },
+  );
 }
 
 /** Reserve a single run transactionally. A check once leaves an existing
  * schedule alone. A duplicate timer can't mint a second run for that week. */
-async function begin(ctx: MutationCtx, s: Session, a: Change, timer = false): Promise<Step> {
+async function begin(
+  ctx: MutationCtx,
+  s: Session,
+  a: Change,
+  timer = false,
+): Promise<Step> {
   const now = Date.now();
   const d = s.d;
   if (s.data.paused || ((timer || a.op === "weekly") && !s.canSchedule))
-    return { reply: problem("Weekly checks are paused. You can change this in Deals.") };
+    return {
+      reply: problem("Weekly checks are paused. You can change this in Deals."),
+    };
   const changing =
     (a.topic && a.topic !== d.topic) ||
     (a.studio && a.studio !== d.studio) ||
     (a.feesOnly !== undefined && a.feesOnly !== d.feesOnly);
   if (a.op === "weekly" && d.cadence === "weekly" && !changing && !timer)
-    return { reply: ok("Weekly checks are already on. Results stay in Deals.") };
-  if (!timer && d.requestId && d.requestedAt && d.requestedAt + BUSY > now && !changing && a.op !== "weekly")
+    return {
+      reply: ok("Weekly checks are already on. Results stay in Deals."),
+    };
+  if (
+    !timer &&
+    d.requestId &&
+    d.requestedAt &&
+    d.requestedAt + BUSY > now &&
+    !changing &&
+    a.op !== "weekly"
+  )
     return { reply: ok("I’m already checking. Results will be in Deals.") };
   if (a.topic) d.topic = a.topic;
   if (a.studio) d.studio = a.studio;
@@ -72,10 +138,15 @@ async function begin(ctx: MutationCtx, s: Session, a: Change, timer = false): Pr
   d.requestedAt = now;
   d.requestId = d.revision + 1;
   await commit(ctx, s);
-  if (!timer) await observe(ctx.db,s.c._id,[a.op === "weekly" ? "weekly" : "check"]);
+  if (!timer)
+    await observe(ctx.db, s.c._id, [a.op === "weekly" ? "weekly" : "check"]);
   return {
     reply: {
-      ...ok(a.op === "weekly" ? "Weekly checks are on. Results stay in Deals." : "Checking official pages."),
+      ...ok(
+        a.op === "weekly"
+          ? "Weekly checks are on. Results stay in Deals."
+          : "Checking official pages.",
+      ),
       revision: d.revision,
     },
     ticket: { creatorId: s.c._id, requestId: d.requestId },
@@ -112,8 +183,11 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
   const i = d.items.find((i) => i.key === a.key);
   if (!p || !i) return problem("Which match? Open Deals or tell me the brand.");
   const now = Date.now();
-  const current = async () =>
-    !i.sentAt && !i.outcome && (await live(ctx, s, i, p)) && candidates(d, await readiness(ctx, s)).includes(p);
+  const current = async () => {
+    if (i.sentAt || i.outcome || !(await live(ctx, s, i, p))) return false;
+    const facts = await readiness(ctx, s);
+    return proofCurrent(i, p, facts) && candidates(d, facts).includes(p);
+  };
   let result: Reply;
   switch (a.op) {
     case "hide":
@@ -150,7 +224,8 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
       if (!(await current())) return unverified();
       if (p.route !== "inquiry" || !p.email || !p.subject || !p.draft || !p.tip)
         return problem(
-          p.brand + " provides an application route. Use its official page in Deals. I don’t have a verified pitch address.",
+          p.brand +
+            " provides an application route. Use its official page in Deals. I don’t have a verified pitch address.",
         );
       if (a.op === "handoff") {
         if (!i.draftedAt) return stale();
@@ -160,14 +235,30 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
         ...ok(
           a.op === "handoff"
             ? "You review and send it yourself."
-            : "An editable draft for " + p.brand + " is in Deals. " + p.tip + "\n\n" + p.draft,
+            : "An editable draft for " +
+                p.brand +
+                " is in Deals. " +
+                p.tip +
+                "\n\n" +
+                p.draft,
         ),
-        draft: { email: p.email, subject: p.subject, body: p.draft, tip: p.tip },
+        draft: {
+          email: p.email,
+          subject: p.subject,
+          body: p.draft,
+          tip: p.tip,
+        },
       };
       break;
     case "sent":
       if (
-        !(i.openedAt || i.handoffAt || i.draftedAt || i.savedAt || d.available.includes(i.key)) ||
+        !(
+          i.openedAt ||
+          i.handoffAt ||
+          i.draftedAt ||
+          i.savedAt ||
+          d.available.includes(i.key)
+        ) ||
         i.hiddenAt ||
         i.passedAt
       )
@@ -180,18 +271,29 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
       );
       break;
     case "replied":
-      if (!i.sentAt || i.hiddenAt || i.passedAt) return problem("Mark your outreach first so I can track the right reply.");
+      if (!i.sentAt || i.hiddenAt || i.passedAt)
+        return problem(
+          "Mark your outreach first so I can track the right reply.",
+        );
       i.repliedAt ??= now;
       if (i.outcome === "noReply") {
         delete i.outcome;
         delete i.outcomeAt;
       }
-      result = ok("Marked as replied. If you want help, paste just the terms and leave out contact details.");
+      result = ok(
+        "Marked as replied. If you want help, paste just the terms and leave out contact details.",
+      );
       break;
     case "booked":
     case "declined":
     case "noReply":
-      if (!i.sentAt || i.hiddenAt || i.passedAt || (a.op === "noReply" && i.repliedAt)) return stale();
+      if (
+        !i.sentAt ||
+        i.hiddenAt ||
+        i.passedAt ||
+        (a.op === "noReply" && i.repliedAt)
+      )
+        return stale();
       if (i.outcome !== a.op) {
         i.outcome = a.op;
         i.outcomeAt = now;
@@ -206,12 +308,20 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
       return stale();
   }
   await commit(ctx, s);
-  const event: Partial<Record<typeof a.op,Mark>> = {
-    open:"open", save:"save", pass:"pass", draft:"draft", handoff:"handoff",
-    sent:"sent", replied:"replied", booked:"outcome", declined:"outcome", noReply:"outcome",
+  const event: Partial<Record<typeof a.op, Mark>> = {
+    open: "open",
+    save: "save",
+    pass: "pass",
+    draft: "draft",
+    handoff: "handoff",
+    sent: "sent",
+    replied: "replied",
+    booked: "outcome",
+    declined: "outcome",
+    noReply: "outcome",
   };
   const mark = event[a.op];
-  if (mark) await observe(ctx.db,s.c._id,[mark],now);
+  if (mark) await observe(ctx.db, s.c._id, [mark], now);
   return { ...result, revision: d.revision };
 }
 
@@ -230,12 +340,29 @@ export const update = mutation({
     const op = Operation.safeParse(a.op);
     const topic = Topic.optional().safeParse(a.topic);
     const studio = Studio.optional().safeParse(a.studio);
-    if (!pilotEligible(c) || c._id !== a.owner || !op.success || !topic.success || !studio.success) return stale();
+    if (
+      !pilotEligible(c) ||
+      c._id !== a.owner ||
+      !op.success ||
+      !topic.success ||
+      !studio.success
+    )
+      return stale();
     const s = await session(ctx, c);
     if (a.revision !== s.d.revision) return stale();
     if (op.data === "check" || op.data === "weekly") {
-      const start = await begin(ctx, s, { op: op.data, topic: topic.data, studio: studio.data, feesOnly: a.feesOnly });
-      if (start.ticket) await ctx.scheduler.runAfter(0, internal.partnerships.opportunities.refresh, start.ticket);
+      const start = await begin(ctx, s, {
+        op: op.data,
+        topic: topic.data,
+        studio: studio.data,
+        feesOnly: a.feesOnly,
+      });
+      if (start.ticket)
+        await ctx.scheduler.runAfter(
+          0,
+          internal.partnerships.opportunities.refresh,
+          start.ticket,
+        );
       return start.reply;
     }
     return change(ctx, s, { op: op.data, key: a.key });
@@ -246,62 +373,221 @@ export const weekly = internalMutation({
   args: { creatorId: v.id("creators"), dueAt: v.number(), epoch: v.number() },
   handler: async (ctx, a): Promise<boolean> => {
     const c = await ctx.db.get(a.creatorId);
-    if (!pilotEligible(c) || pausedByThem(c) || a.epoch !== (c.contactEpoch ?? 0) || a.dueAt > Date.now()) return false;
+    if (
+      !pilotEligible(c) ||
+      pausedByThem(c) ||
+      a.epoch !== (c.contactEpoch ?? 0) ||
+      a.dueAt > Date.now()
+    )
+      return false;
     const s = await session(ctx, c);
-    if (!s.canSchedule || s.d.cadence !== "weekly" || s.d.dueAt !== a.dueAt) return false;
+    if (!s.canSchedule || s.d.cadence !== "weekly" || s.d.dueAt !== a.dueAt)
+      return false;
     const start = await begin(ctx, s, { op: "weekly" }, true);
     if (!start.ticket) return false;
-    await ctx.scheduler.runAfter(0, internal.partnerships.opportunities.refresh, start.ticket);
+    await ctx.scheduler.runAfter(
+      0,
+      internal.partnerships.opportunities.refresh,
+      start.ticket,
+    );
     return true;
   },
 });
 
 function active(s: Session, a: Ticket) {
-  return !!s.d.enabledAt && !!s.d.requestedAt && s.d.requestId === a.requestId && s.d.requestedAt + BUSY > Date.now();
+  return (
+    !!s.d.enabledAt &&
+    !!s.d.requestedAt &&
+    s.d.requestId === a.requestId &&
+    s.d.requestedAt + BUSY > Date.now()
+  );
 }
 
+type Wanted = { topic: Topic; keys: string[]; canResearch: boolean };
 export const requested = internalQuery({
   args: workArgs,
-  handler: async (ctx, a): Promise<string[]> => {
+  handler: async (ctx, a): Promise<Wanted | null> => {
     const c = await ctx.db.get(a.creatorId);
-    if (!pilotEligible(c)) return [];
+    if (!pilotEligible(c)) return null;
     const s = await session(ctx, c);
-    if (!active(s, a)) return [];
-    return candidates(s.d, await readiness(ctx, s)).map((p) => p.key);
+    if (!active(s, a)) return null;
+    const facts = await readiness(ctx, s);
+    const list = candidates(s.d, facts);
+    return {
+      topic: s.d.topic,
+      keys: list.map((p) => p.key),
+      canResearch: list.some((p) => routeReason(p, facts)),
+    };
+  },
+});
+
+type Check = { checked: string[]; hints: string[] };
+type Choice = { key: string; pick?: string | null; options?: Options };
+const checkArgs = {
+  ...workArgs,
+  checked: v.array(v.string()),
+  hints: v.optional(v.array(v.string())),
+};
+
+/** Build in a fresh owner transaction both before ranking and after I/O.
+ * A decision never escapes its original set of options, facts and receipts. */
+async function shortlist(ctx: MutationCtx, s: Session, a: Check) {
+  const facts = await readiness(ctx, s);
+  const eligible = candidates(s.d, facts, a.hints).filter((p) =>
+    a.checked.includes(p.key),
+  );
+  const available = [];
+  for (const p of eligible) {
+    const at = await checkedAt(ctx, p);
+    if (at) available.push({ p, at });
+  }
+  const options = optionsFor(
+    s.d,
+    facts,
+    available.map((x) => x.p),
+  );
+  const key = await digestKey(
+    JSON.stringify([
+      "fit-v1",
+      facts.evidence?.revision,
+      options,
+      available.map((x) => x.at),
+    ]),
+  );
+  return { eligible, available, facts, options, key };
+}
+
+export const prepareChoice = internalMutation({
+  args: checkArgs,
+  handler: async (ctx, a): Promise<Choice | null> => {
+    const c = await ctx.db.get(a.creatorId);
+    if (!pilotEligible(c)) return null;
+    const s = await session(ctx, c);
+    if (!active(s, a)) return null;
+    const { options, key } = await shortlist(ctx, s, {
+      checked: a.checked,
+      hints: a.hints ?? [],
+    });
+    if (!meritsChoice(options)) return { key };
+    const recent = s.d.lastChoice;
+    if (
+      recent &&
+      recent.key === key &&
+      recent.at <= Date.now() &&
+      recent.at > Date.now() - DAY
+    )
+      return { key, pick: recent.pick };
+    if (
+      !process.env.OPENROUTER_API_KEY ||
+      process.env.EVAL_FAKES === "1" ||
+      process.env.MODEL_FAKE === "1"
+    )
+      return { key };
+    if (!(await reserveChoice(ctx, c))) return { key };
+    return { key, options };
   },
 });
 
 export const complete = internalMutation({
-  args: { ...workArgs, checked: v.array(v.string()) },
+  args: {
+    ...checkArgs,
+    key: v.optional(v.string()),
+    pick: v.optional(v.union(v.string(), v.null())),
+  },
   handler: async (ctx, a): Promise<string | null> => {
     const c = await ctx.db.get(a.creatorId);
     if (!pilotEligible(c)) return null;
     const s = await session(ctx, c);
     if (!active(s, a)) return null;
     const d = s.d;
-    const eligible = candidates(d, await readiness(ctx, s)).filter((p) => a.checked.includes(p.key));
-    d.checked = eligible.map((p) => p.key);
-    d.available = [];
-    for (const p of eligible) {
-      const at = await checkedAt(ctx, p);
-      if (!at) continue;
-      d.available.push(p.key);
+    const { eligible, available, facts, key } = await shortlist(ctx, s, {
+      checked: a.checked,
+      hints: a.hints ?? [],
+    });
+    const choice =
+      a.key === key &&
+      (a.pick === null || available.some((x) => x.p.key === a.pick))
+        ? a.pick
+        : undefined;
+    const started = (id: string) =>
+      d.items.some(
+        (i) =>
+          i.key === id &&
+          (i.savedAt || i.draftedAt || i.handoffAt || i.openedAt),
+      );
+    const ranked = available
+      .filter((x) => choice !== null || started(x.p.key))
+      .sort((a, b) => Number(b.p.key === choice) - Number(a.p.key === choice));
+    // Keep an already saved, eligible card actionable even if it wasn't in
+    // the day's first three. No new card on an explicit abstention.
+    const visible = ranked.filter((x, i) => i < 3 || started(x.p.key));
+    const failed = eligible
+      .filter((p) => !available.some((x) => x.p.key === p.key))
+      .map((p) => p.key);
+    d.available = visible.map((x) => x.p.key);
+    d.checked = [...d.available, ...failed];
+    for (const { p, at } of visible) {
       const i = d.items.find((i) => i.key === p.key);
-      if (i) i.checkedAt = at;
-      else d.items.push({ key: p.key, checkedAt: at, presentedAt: Date.now() });
+      const proof = routeReason(p, facts)
+        ? facts.evidence?.revision
+        : undefined;
+      if (i) Object.assign(i, { checkedAt: at, proof });
+      else
+        d.items.push({
+          key: p.key,
+          checkedAt: at,
+          presentedAt: Date.now(),
+          proof,
+        });
     }
+    if (
+      choice !== undefined &&
+      (!d.lastChoice ||
+        d.lastChoice.key !== key ||
+        d.lastChoice.at <= Date.now() - DAY)
+    )
+      d.lastChoice = { key, pick: choice, at: Date.now() };
     d.completedAt = Date.now();
     delete d.requestId;
     await commit(ctx, s);
-    if (d.available.length) await observe(ctx.db,c._id,["match"],d.requestedAt);
+    if (d.available.length && choice !== null)
+      await observe(ctx.db, c._id, ["match"], d.requestedAt);
+    if (choice === null)
+      return "I couldn’t find a strong new fit. Your saved work is still in Deals.";
     return suggestion(await view(ctx, s), Date.now());
   },
 });
 
 async function run(ctx: ActionCtx, a: Ticket): Promise<string | null> {
-  const keys: string[] = await ctx.runQuery(internal.partnerships.opportunities.requested, a);
-  await Promise.all(PROGRAMS.filter((p) => keys.includes(p.key)).map((p) => verify(ctx, p).catch(() => undefined)));
-  return ctx.runMutation(internal.partnerships.opportunities.complete, { ...a, checked: keys });
+  const api = internal.partnerships.opportunities;
+  const req: Wanted | null = await ctx.runQuery(api.requested, a);
+  if (!req) return null;
+  // Optional shared lookup by a fixed topic enum. Search results can only
+  // break ties between routes independently verified on official domains.
+  const [hints] = await Promise.all([
+    req.canResearch
+      ? topicSearch(ctx, req.topic).catch(() => [])
+      : Promise.resolve([]),
+    Promise.all(
+      PROGRAMS.filter((p) => req.keys.includes(p.key)).map((p) =>
+        verify(ctx, p).catch(() => undefined),
+      ),
+    ),
+  ]);
+  const checked = {
+    ...a,
+    checked: req.keys,
+    hints: hints.filter((k) => req.keys.includes(k)),
+  };
+  const choice: Choice | null = await ctx.runMutation(
+    api.prepareChoice,
+    checked,
+  );
+  if (!choice) return null;
+  const pick = choice.options
+    ? await selectOption(ctx, a.creatorId, choice.options)
+    : choice.pick;
+  return ctx.runMutation(api.complete, { ...checked, key: choice.key, pick });
 }
 export const refresh = internalAction({
   args: workArgs,
@@ -311,7 +597,10 @@ export const refresh = internalAction({
 });
 
 const chatArgs = { creatorId: v.id("creators"), messageId: v.id("messages") };
-type ChatStep = Step & { privateOffer?: boolean; surface: Doc<"messages">["surface"] };
+type ChatStep = Step & {
+  privateOffer?: boolean;
+  surface: Doc<"messages">["surface"];
+};
 const recent = (m: Doc<"messages">, c: Doc<"creators">) =>
   m.creatorId === c._id &&
   m.direction === "in" &&
@@ -326,16 +615,28 @@ export const fromMessage = internalMutation({
   args: { ...chatArgs, burst: v.array(v.id("messages")) },
   handler: async (ctx, a): Promise<ChatStep | null> => {
     const c = await ctx.db.get(a.creatorId);
-    if (!pilotEligible(c) || !a.burst.length || a.burst.length > 30 || a.burst.at(-1) !== a.messageId) return null;
+    if (
+      !pilotEligible(c) ||
+      !a.burst.length ||
+      a.burst.length > 30 ||
+      a.burst.at(-1) !== a.messageId
+    )
+      return null;
     const inbound = await Promise.all(a.burst.map((id) => ctx.db.get(id)));
     const m = inbound.at(-1);
-    if (!m || !inbound.every((item) => item && recent(item, c)) || (await replySuperseded(ctx, m._id, Date.now())))
+    if (
+      !m ||
+      !inbound.every((item) => item && recent(item, c)) ||
+      (await replySuperseded(ctx, m._id, Date.now()))
+    )
       return null;
     const surface = m.surface;
     const respond = (reply: Reply) => ({ surface, reply });
     const rows = await ctx.db
       .query("messages")
-      .withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id).lte("ts", m.ts))
+      .withIndex("by_creator_and_ts", (q) =>
+        q.eq("creatorId", c._id).lte("ts", m.ts),
+      )
       .order("desc")
       .take(16);
     const prior = rows.find((r) => r.direction === "out" && !r.withdrawnAt);
@@ -346,7 +647,8 @@ export const fromMessage = internalMutation({
     const text = inbound.map((item) => item!.body).join("\n");
     const command = intent(text, inDeals);
     if (!command) return null;
-    if (command.op === "review") return { ...respond(ok(reviewOffer(text))), privateOffer: true };
+    if (command.op === "review")
+      return { ...respond(ok(reviewOffer(text))), privateOffer: true };
     if (command.op === "sponsor") return respond(ok(SPONSOR));
     if (command.op === "location") return respond(ok(WHERE));
     if (command.op === "help") return respond(ok(HELP));
@@ -359,8 +661,9 @@ export const fromMessage = internalMutation({
       const reports = v.history.filter((h) => h.reported);
       return respond(
         ok(
-          (reports.length ? reports.map((h) => h.brand + " · " + h.state).join("\n") + "\n" : "") +
-            (v.cards.length ? suggestion(v, Date.now()) : HELP),
+          (reports.length
+            ? reports.map((h) => h.brand + " · " + h.state).join("\n") + "\n"
+            : "") + (v.cards.length ? suggestion(v, Date.now()) : HELP),
         ),
       );
     }
@@ -375,12 +678,39 @@ export const fromMessage = internalMutation({
       return null;
     d.lastMessageId = String(m._id);
     d.lastMessageAt = m.ts;
-    if (command.op === "check" || command.op === "weekly") return { ...(await begin(ctx, s, command)), surface };
+    if (command.op === "qualification") {
+      const fact = command.fact;
+      if (fact === "us" || fact === "other") d.market = fact;
+      if (fact === "clearRegion") delete d.market;
+      if (fact === "campsite") d.campsiteBookedAt = m.ts;
+      if (fact === "clearBooking") delete d.campsiteBookedAt;
+      // Cancel an in-flight recommendation. A declaration isn't a request
+      // to look for work or permission to change the existing schedule.
+      delete d.requestId;
+      delete d.lastChoice;
+      delete d.completedAt;
+      d.available = [];
+      d.checked = [];
+      await commit(ctx, s);
+      const what = {
+        us: "I’ll use the US for Deals.",
+        other: "I’ll leave out US-only opportunities.",
+        clearRegion: "I cleared your Deals region.",
+        campsite:
+          "I’ll count your Campspot booking for Deals for up to 90 days.",
+        clearBooking: "I cleared that booking from Deals.",
+      };
+      return respond(ok(what[fact] + " Your next check will use that change."));
+    }
+    if (command.op === "check" || command.op === "weekly")
+      return { ...(await begin(ctx, s, command)), surface };
     if (command.op === "off") return respond(await change(ctx, s, command));
     if (!("key" in command)) return null;
     let key = command.key;
     if (!key && command.brand) {
-      const choices = d.items.filter((i) => PROGRAMS.some((p) => p.key === i.key && p.brand === command.brand));
+      const choices = d.items.filter((i) =>
+        PROGRAMS.some((p) => p.key === i.key && p.brand === command.brand),
+      );
       if (choices.length === 1) key = choices[0].key;
     }
     if (!key && !command.brand && inDeals) {
@@ -397,7 +727,12 @@ export const fromMessage = internalMutation({
       );
       if (choices.length === 1) key = choices[0].key;
     }
-    if (!key) return respond(problem("Which brand do you mean? You can also pick the exact match in Deals."));
+    if (!key)
+      return respond(
+        problem(
+          "Which brand do you mean? You can also pick the exact match in Deals.",
+        ),
+      );
     return respond(await change(ctx, s, { ...command, key }));
   },
 });
@@ -409,7 +744,11 @@ export const excludeOffer = internalMutation({
   handler: async (ctx, a): Promise<void> => {
     for (const id of a.messages.slice(0, 30)) {
       const m = await ctx.db.get(id);
-      if (m?.creatorId === a.creatorId && m.direction === "in" && !m.memoryExcludedAt)
+      if (
+        m?.creatorId === a.creatorId &&
+        m.direction === "in" &&
+        !m.memoryExcludedAt
+      )
         await ctx.db.patch(m._id, { memoryExcludedAt: Date.now() });
     }
   },
@@ -418,8 +757,18 @@ export const excludeOffer = internalMutation({
 export const chat = internalAction({
   args: chatArgs,
   handler: async (ctx, a): Promise<boolean> => {
-    const burst = (await ctx.runQuery(internal.core.burst.burstFor, { messageId: a.messageId })).map((m) => m.id);
-    const step: ChatStep | null = await ctx.runMutation(internal.partnerships.opportunities.fromMessage, { ...a, burst });
+    const burst = (
+      await ctx.runQuery(internal.core.burst.burstFor, {
+        messageId: a.messageId,
+      })
+    ).map((m) => m.id);
+    const step: ChatStep | null = await ctx.runMutation(
+      internal.partnerships.opportunities.fromMessage,
+      {
+        ...a,
+        burst,
+      },
+    );
     if (!step) return false;
     try {
       const body = step.ticket ? await run(ctx, step.ticket) : step.reply.body;
@@ -435,7 +784,13 @@ export const chat = internalAction({
         });
     } finally {
       if (step.privateOffer)
-        await ctx.runMutation(internal.partnerships.opportunities.excludeOffer, { creatorId: a.creatorId, messages: burst });
+        await ctx.runMutation(
+          internal.partnerships.opportunities.excludeOffer,
+          {
+            creatorId: a.creatorId,
+            messages: burst,
+          },
+        );
     }
     return true;
   },

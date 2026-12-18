@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DealsView } from "./opportunityState";
+import { ADDITIONAL_FITS } from "./reviewedRoutes";
 import { PROGRAMS, Studio, TOPICS, topicFrom, type Topic } from "./programs";
 
 export const Operation = z.enum([
@@ -23,8 +24,21 @@ export const Operation = z.enum([
   "undo",
 ]);
 export type Operation = z.infer<typeof Operation>;
-export type Change = { op: Operation; key?: string; brand?: string; topic?: Topic; studio?: Studio; feesOnly?: boolean };
-export type Intent = Change | { op: "status" | "review" | "help" | "send" | "sponsor" | "location" };
+export type Change = {
+  op: Operation;
+  key?: string;
+  brand?: string;
+  topic?: Topic;
+  studio?: Studio;
+  feesOnly?: boolean;
+};
+export type Intent =
+  | Change
+  | {
+      op: "qualification";
+      fact: "us" | "other" | "clearRegion" | "campsite" | "clearBooking";
+    }
+  | { op: "status" | "review" | "help" | "send" | "sponsor" | "location" };
 
 const unsafeMoney =
   /\b(?:gift cards?|crypto|wire (?:the |us )?(?:money|funds)|bank (?:account|details)|routing number|return (?:the )?(?:balance|difference)|overpaid|deposit (?:a|this|the) check|login|pass(?:word|code)|verification code|one.time code|social security|ssn|telegram|whatsapp|send (?:us )?(?:your |a )?(?:id|code|pin)|pay to join)\b/i;
@@ -48,7 +62,10 @@ export function isOffer(body: string): boolean {
     /[$€£]\s*\d|\b(?:in perpetuity|usage rights|exclusiv\w*|whitelisting|spark ads|deliverables?|revisions?|paid ads|commission|gifted|free product|compensation|net\s*(?:15|30|45|60|90)|\d+ (?:tiktoks?|videos?|posts?))\b/i.test(
       s,
     );
-  return (pasted && (label || terms || unsafeMoney.test(s))) || (label && (terms || unsafeMoney.test(s) || upfront.test(s)));
+  return (
+    (pasted && (label || terms || unsafeMoney.test(s))) ||
+    (label && (terms || unsafeMoney.test(s) || upfront.test(s)))
+  );
 }
 
 /** No sender verification, following links, quoting arbitrary phrases,
@@ -57,15 +74,29 @@ export function reviewOffer(body: string): string {
   if (body.length > 12000)
     return "Can you share just the terms? I haven’t checked the full message. Leave out links and personal details.";
   const text = body.replace(/\s+/g, " ");
-  const payment = text.replace(/\b(?:they|brand|we)(?:['’]ll| will)? (?:pay|cover) (?:the )?(?:shipping|postage)\b/gi, "");
+  const payment = text.replace(
+    /\b(?:they|brand|we)(?:['’]ll| will)? (?:pay|cover) (?:the )?(?:shipping|postage)\b/gi,
+    "",
+  );
   if (unsafeMoney.test(text) || upfront.test(payment)) {
     return "Pause here. Don’t pay, open their links or share a code or billing details. Find the brand’s site yourself and ask its public team to confirm the sender and the offer. I’d wait to reply.";
   }
-  const perpetual = /\b(?:perpetu\w+|forever|unlimited rights|infinite|all rights|buyout)\b/i.test(text);
-  const ads = /\b(?:paid ads|whitelisting|spark ads|boost\w*|paid usage|ad rights)\b/i.test(text);
+  const perpetual =
+    /\b(?:perpetu\w+|forever|unlimited rights|infinite|all rights|buyout)\b/i.test(
+      text,
+    );
+  const ads =
+    /\b(?:paid ads|whitelisting|spark ads|boost\w*|paid usage|ad rights)\b/i.test(
+      text,
+    );
   const exclusive = /\bexclusiv\w*/i.test(text);
-  const pay = /(?:[$£€]\s*\d|\d\s*(?:usd|dollars)|flat fee|cash fee)/i.test(text);
-  const scope = /\b(?:one|two|three|\d+)\s*(?:short(?:-form)? )?(?:tiktoks?|videos?|posts?|reels?)\b/i.test(text);
+  const pay = /(?:[$£€]\s*\d|\d\s*(?:usd|dollars)|flat fee|cash fee)/i.test(
+    text,
+  );
+  const scope =
+    /\b(?:one|two|three|\d+)\s*(?:short(?:-form)? )?(?:tiktoks?|videos?|posts?|reels?)\b/i.test(
+      text,
+    );
   const date =
     /\b(?:due (?:by|on)|deadline|by (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)\w*)\b/i.test(
       text,
@@ -120,29 +151,76 @@ export function intent(body: string, inDeals = false): Intent | null {
     .toLowerCase()
     .replace(/^(?:hey )?maya,? /, "")
     .replace(/\s+/g, " ");
+  // Require a whole, first-person statement scoped to Deals. A question,
+  // pasted offer or potential travel plan never changes eligibility.
+  if (!body.includes("?")) {
+    const country =
+      /^(?:for (?:my )?deals,? i (?:live|am based) (in|outside) (?:the )?(?:us|usa|united states)|i (?:live|am based) (in|outside) (?:the )?(?:us|usa|united states) for (?:my )?deals)$/.exec(
+        s,
+      );
+    if (country)
+      return {
+        op: "qualification",
+        fact: (country[1] || country[2]) === "in" ? "us" : "other",
+      };
+    if (/^forget my (?:country|region|location) for (?:my )?deals$/.test(s))
+      return { op: "qualification", fact: "clearRegion" };
+    if (
+      /^for (?:my )?deals,? i(?:'ve| have)? (?:already )?booked (?:a campsite )?(?:through|on|with) campspot$/.test(
+        s,
+      )
+    )
+      return { op: "qualification", fact: "campsite" };
+    if (/^forget my campspot booking(?: for deals)?$/.test(s))
+      return { op: "qualification", fact: "clearBooking" };
+  }
   if (
     revoke.test(s) ||
     /^(?:please )?(?:don't|do not) (?:send me|check for|look for|find me) (?:any more |more |weekly )?(?:brand )?(?:opportunities|matches|deals|collabs|brands)(?: anymore| again)?$/.test(
       s,
     ) ||
-    (inDeals && /^(?:turn (?:it|this) off|stop (?:these|the) checks|no more weekly checks)$/.test(s))
+    (inDeals &&
+      /^(?:turn (?:it|this) off|stop (?:these|the) checks|no more weekly checks)$/.test(
+        s,
+      ))
   )
     return { op: "off" };
-  if (/^(?:show me|list|check) (?:my|the) (?:saved )?(?:brand )?(?:deals|partnerships|opportunities)$/.test(s))
+  if (
+    /^(?:show me|list|check) (?:my|the) (?:saved )?(?:brand )?(?:deals|partnerships|opportunities)$/.test(
+      s,
+    )
+  )
     return { op: "status" };
-  if (/\bwork\b/.test(s) && !/\b(?:paid|brand|video|ugc|sponsored|creator)\b/.test(s)) return null;
+  if (
+    /\bwork\b/.test(s) &&
+    !/\b(?:paid|brand|video|ugc|sponsored|creator)\b/.test(s)
+  )
+    return null;
   if (
     /\b(?:sponsor(?:ed)?|paid (?:post|promo)|#ad)\b/.test(s) &&
     /\b(?:accepting|opening|hiring|means?|proof|saw|mentioned)\b/.test(s)
   )
     return { op: "sponsor" };
   if (prompt.test(s) && !body.includes("?")) return { op: "weekly" };
-  if (ask.test(s) || /^(?:any|show me my) (?:new )?(?:brand )?(?:deals|opportunities|collabs)(?: for me)?$/.test(s)) {
-    const studio = Studio.options.find((place) => place !== "none" && s.includes("in " + place.toLowerCase()));
-    if (!studio && /\b(?:local|nearby|near me)\b/.test(s)) return { op: "location" };
+  if (
+    ask.test(s) ||
+    /^(?:any|show me my) (?:new )?(?:brand )?(?:deals|opportunities|collabs)(?: for me)?$/.test(
+      s,
+    )
+  ) {
+    const studio = Studio.options.find(
+      (place) => place !== "none" && s.includes("in " + place.toLowerCase()),
+    );
+    if (!studio && /\b(?:local|nearby|near me)\b/.test(s))
+      return { op: "location" };
     const weekly = /\b(?:weekly|every week)\b/.test(s);
     if (weekly && body.includes("?")) return { op: "help" };
-    return { op: weekly ? "weekly" : "check", topic: topicFrom(s), studio, feesOnly: /\bpaid\b/.test(s) ? true : undefined };
+    return {
+      op: weekly ? "weekly" : "check",
+      topic: topicFrom(s),
+      studio,
+      feesOnly: /\bpaid\b/.test(s) ? true : undefined,
+    };
   }
   if (
     /^(?:check|show me|what.s|where.s|list) (?:my |the )?(?:saved )?(?:deals|partnerships|opportunities|deal status)$|^my (?:deals|partnerships|opportunities)$/.test(
@@ -152,11 +230,27 @@ export function intent(body: string, inDeals = false): Intent | null {
     return { op: "status" };
   const named = PROGRAMS.filter((p) => s.includes(p.brand.toLowerCase()));
   const p =
-    named.length === 1 ? named[0] : named.find((p) => p.brand === "soona" && s.endsWith(" styling") && p.topic === "local");
-  if (inDeals && /^(?:ok |yes )?(?:send|email)(?: it)?(?: now)?$/.test(s)) return { op: "send" };
-  const brand = named.length && named.every((item) => item.brand === named[0].brand) ? named[0].brand : undefined;
+    named.length === 1
+      ? named[0]
+      : named.find(
+          (p) =>
+            p.brand === "soona" &&
+            s.endsWith(" styling") &&
+            p.topic === "local",
+        );
+  if (inDeals && /^(?:ok |yes )?(?:send|email)(?: it)?(?: now)?$/.test(s))
+    return { op: "send" };
+  const brand =
+    named.length && named.every((item) => item.brand === named[0].brand)
+      ? named[0].brand
+      : undefined;
   if (brand || inDeals) {
-    const target = brand ? s.replace(brand.toLowerCase() + (p?.topic === "local" ? " styling" : ""), "it") : s;
+    const target = brand
+      ? s.replace(
+          brand.toLowerCase() + (p?.topic === "local" ? " styling" : ""),
+          "it",
+        )
+      : s;
     const op =
       /^(?:please )?(?:draft|write|prepare)(?: me)? (?:a |the |my )?(?:pitch|email|message)(?: (?:to|for) (?:it|them|this one|that one))?$/.test(
         target,
@@ -182,7 +276,9 @@ export function intent(body: string, inDeals = false): Intent | null {
                       ? "booked"
                       : /^(?:i|it|they) (?:declined|passed)$/.test(target)
                         ? "declined"
-                        : /^(?:no reply|no response)(?: from (?:it|them))?$/.test(target)
+                        : /^(?:no reply|no response)(?: from (?:it|them))?$/.test(
+                              target,
+                            )
                           ? "noReply"
                           : null;
     if (op && !body.includes("?")) return { op, key: p?.key, brand };
@@ -210,19 +306,35 @@ export const SEND =
 
 export function suggestion(v: DealsView, now: number) {
   const first =
-    v.cards.find((c) => c.valid && c.expiresAt > now && !["draft", "handoff"].includes(c.state)) ??
-    v.cards.find((c) => c.valid && c.expiresAt > now);
-  const weekly = v.cadence === "weekly" ? " I’ll check weekly in Deals. Say “weekly opportunities off” to stop." : "";
+    v.cards.find(
+      (c) =>
+        c.valid && c.expiresAt > now && !["draft", "handoff"].includes(c.state),
+    ) ?? v.cards.find((c) => c.valid && c.expiresAt > now);
+  const weekly =
+    v.cadence === "weekly"
+      ? " I’ll check weekly in Deals. Say “weekly opportunities off” to stop."
+      : "";
   if (!first)
     return (
       (v.unavailable
         ? "I couldn’t confirm a current route. Nothing to pitch yet. Try checking again later."
         : v.history.some((h) => h.reported)
           ? "Your previous outreach is in Deals. I found nothing new to act on."
-          : "No verified match for that selection. Try another topic in Deals.") + weekly
+          : "No verified match for that selection. Try another topic in Deals.") +
+      weekly
     );
   const p = PROGRAMS.find((p) => p.key === first.key)!;
   const age = Math.max(0, Math.floor((now - first.checkedAt) / 3_600_000));
+  if (ADDITIONAL_FITS[first.key]) {
+    const source =
+      "Checked " + (age ? age + "h ago" : "in the last hour") + " · " + p.url;
+    return [
+      first.brand + " · " + first.kind,
+      first.fit,
+      first.missing,
+      source + weekly,
+    ].join("\n");
+  }
   const why =
     first.key === "soona"
       ? "The work is about your samples, so a small following is fine for getting started."

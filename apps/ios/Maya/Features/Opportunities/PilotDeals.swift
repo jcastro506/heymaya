@@ -31,6 +31,12 @@ struct PilotDeals: Decodable, Equatable {
     return now.timeIntervalSince1970 * 1_000 < pendingUntil
   }
 
+  /// A request can outlive its worker. Its previous completion, if any,
+  /// belongs to a different check until the server clears pendingUntil.
+  func interrupted(at now: Date) -> Bool {
+    enabled && !checking(at: now) && (pendingUntil != nil || completedAt == nil)
+  }
+
   struct Topic: Decodable, Equatable, Identifiable {
     let key, title: String
     var id: String { key }
@@ -49,14 +55,47 @@ struct PilotDeals: Decodable, Equatable {
       let ms = now.timeIntervalSince1970 * 1_000
       return valid && checkedAt <= ms && ms < expiresAt
     }
+    // The beta launches only the public pages reviewed for this app version.
+    // iosOfficialPages.test.ts checks this list against the Convex catalog.
+    static let reviewedPages: [String: String] = [
+      "recime": "https://www.recime.app/ambassador-program",
+      "coody": "https://coody.us/pages/collaboration",
+      "collective": "https://soona.co/collective",
+      "tribe": "https://www.12thtribe.com/pages/12th-tribe-community",
+      "ulta": "https://www.ulta.com/company/affiliate",
+      "therabody": "https://www.therabody.com/pages/affiliates",
+      "govee": "https://us.govee.com/pages/content-creator",
+      "razer": "https://www.razer.com/creator-program",
+      "soona": "https://support.soona.co/welcome-to-soona-ugc-creator-guide",
+      "twirl": "https://www.usetwirl.com/for-creators",
+      "wobo": "https://www.wobo.ai/creators/",
+      "cogni": "https://cogni.cards/creators",
+      "flipify": "https://www.flipifyapp.com/creator-program",
+      "tuxedo": "https://tuxedoaction.com/pages/tuxedo-action-creator-program",
+      "campspot": "https://www.campspot.com/about/campspot-creators",
+      "pepper": "https://partner.peppertheapp.com/",
+      "varlo": "https://www.varlo.com/pages/creators",
+      "corsair": "https://www.corsair.com/us/en/s/creator-program",
+      "inkey": "https://www.theinkeylist.com/pages/the-inkey-collective",
+      "nolan": "https://nolaninterior.com/pages/influencer-affiliate",
+    ]
+
+    var hasReviewedPage: Bool { officialPage(Self.reviewedPages[key]) != nil }
+
     func officialPage(_ raw: String?) -> URL? {
-      // The reviewed programs use plain HTTPS paths. Never follow a tracking
-      // query, alternate port or redirect supplied in a mutation response.
-      guard let raw, let url = URL(string: raw), url.scheme == "https",
-        let host = url.host, host == source || host == "www." + source,
-        PilotDeals.validHost(host), raw == "https://" + host + url.path,
-        url.path.range(of: #"^/[A-Za-z0-9_/-]*$"#, options: .regularExpression) != nil else { return nil }
-      return url
+      guard let raw, raw == Self.reviewedPages[key],
+            route == (key == "coody" ? "inquiry" : "application"),
+            let parts = URLComponents(string: raw, encodingInvalidCharacters: false),
+            parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil,
+            parts.query == nil, parts.fragment == nil, let host = parts.host, PilotDeals.validHost(host),
+            source == (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) else { return nil }
+      // URL.path drops a terminal slash. Preserve the reviewed path byte for
+      // byte and reject escapes, empty interior segments and dot segments.
+      let path = parts.percentEncodedPath
+      guard raw == "https://" + host + path,
+            path.range(of: #"^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*\z"#, options: .regularExpression) != nil,
+            let page = parts.url, page.absoluteString == raw else { return nil }
+      return page
     }
 
     /// Only an inquiry with a current source and the published domain can be
@@ -175,18 +214,23 @@ struct OnDeviceOffer: Equatable {
     if input.utf8.count > 12_000 {
       return Self(takeaway: "Try a shorter excerpt with just the terms. This text is too long to check.", questions: [], reply: nil)
     }
-    let text = input.precomposedStringWithCompatibilityMapping.lowercased()
+    let normalized = input.precomposedStringWithCompatibilityMapping.lowercased()
       .replacingOccurrences(of: #"\p{Cf}"#, with: "", options: .regularExpression)
       .replacingOccurrences(of: #"\p{Pd}"#, with: "-", options: .regularExpression)
       .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    // Ignore only the brand's explicit payment phrase when checking for
+    // requests for money. Any surrounding instructions still need screening.
+    let money = #"(?:(?:[$€£]|usd|gbp|eur)\s*\d[\d,.]{0,17}|\d[\d,.]{0,17}\s*(?:usd|gbp|eur))"#
+    let text = normalized
       .replacingOccurrences(of: #"\b(they|brand|we)(['’]ll| will)? (pay|cover) (the )?(shipping|postage)\b"#,
                             with: "", options: .regularExpression)
-      .replacingOccurrences(of: #"\b(we|brand|they)(['’]ll| will)? pay (you )?([$€£]\s*[\d,.]+|\d+%) (up ?front|first)\b"#,
-                            with: "", options: .regularExpression)
+      .replacingOccurrences(of: #"\b(we|brand|they)(['’]ll| will)? pay (you )?(\#(money)|\d+%) (up ?front|first)\b"#,
+                            with: " ", options: .regularExpression)
     func has(_ expression: String) -> Bool { text.range(of: expression, options: .regularExpression) != nil }
     if has(#"\b(gift[ -]?cards?|crypto|wire (transfer|money|us|funds)|bank(ing)? (account|details|info(rmation)?|credentials)|card (number|details)|routing number|iban|social security|ssn|password|log[ -]?in|passcode|otp|[2m]fa|verification[ -]?code|one[ -]?time[ -]?(code|pin|password)|(cash|deposit) (a|this|the|your|our) (check|cheque)|overpaid|overpayment|return (the )?(difference|balance)|pay to join)\b"#)
       || has(#"\b(send|share|forward|enter|read|tell|give|confirm|verify)\b.{0,30}\b(code|pin|security number|banking|card number|id|passport)\b"#)
-      || has(#"\b(send|pay|transfer|wire)\b.{0,32}\b(us|me|back|our vendor|the vendor)\s+(the |a )?([$€£]\s*\d|\d+\s*usd|money|balance|funds|difference|rest)\b"#)
+      || has(#"\b(send|pay|transfer|wire)\b.{0,32}\b(us|me|back|our vendor|the vendor)\s+(the |a )?(\#(money)|money|balance|funds|difference|rest)\b"#)
+      || has(#"\b(send|pay|transfer|wire)\s+(?:the |a )?\#(money)\s+(?:back|to (?:us|me|our vendor|the vendor))\b"#)
       || has(#"\b(pay|venmo|zelle|cash app|transfer|send)\b.{0,35}\b(refundable|shipping|deposit|insurance|training|registration|starter kit|to apply|to (get|receive) paid)\b"#)
       || has(#"\b(pay|send|buy|purchase|cover|deposit|paying)\b.{0,38}\b(postage|shipping|kit|first|up ?front|fees?|deposit|products?)\b"#)
       || has(#"\b(shipping|up ?front|activation|registration|application) fees?\b"#) {
@@ -200,7 +244,7 @@ struct OnDeviceOffer: Equatable {
       return Self(takeaway: "Include what they want you to make and what they’re offering in return.", questions: [], reply: nil)
     }
 
-    let hasMoney = has(#"[$€£]\s*\d|\b(cash fee|flat fee|usd)\b"#)
+    let hasMoney = normalized.range(of: money, options: .regularExpression) != nil || has(#"\b(cash fee|flat fee)\b"#)
     let usage = has(#"\b(perpetu\w*|buyout|forever|unlimited|all rights|ad rights|paid ads|whitelisting|spark ads|paid usage)\b"#)
     let exclusive = has(#"\bexclusiv\w*"#)
     let takeaway = usage ? "Ask where the video can run and when that permission ends."

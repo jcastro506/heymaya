@@ -290,3 +290,12 @@ This updates the default beta route in sprints 1, 8a, 8c and 8d. Keep their crea
 ### Review with Josh · held for discussion
 
 Walk through the actual screens from the first tap to a saved project. Decide together which steps, if any, need to move. Compare the page’s opening, edit example and Deals example with the tasks the pilot can deliver reliably. Decide which features to lead with and which to leave for later. Keep both decisions open while work continues on the assistant, verification and release checks.
+
+### 4a · Watch the TikToks Maya finds · December 18
+
+Build this into the beta before opening the first invitations. Watchlists, keyword discovery and public examples from outside the creator's niche must reach the idea writer as actual observations. Do the same for the creator’s own approved TikToks where applicable.
+
+1. Use fresh public evidence and fit to shortlist videos. Check that the exact author and post match. Start with at most two external candidates per active Scout day. A title, comment, transcript, thumbnail, upload counter or another video using the sound cannot stand in for the watch.
+2. Inspect the opening without giving the watcher performance numbers. Capture what changes in order, the ending and the role of sound or on-screen words when supported. Keep public observations neutral and reusable. Keep a creator's taste, available time, prior decisions and suggested version private.
+3. Identify what a viewer would want to find out, where attention might wander and what answers the opening. Frame interpretation as a hypothesis. Transfer the device to a different subject the creator can film. Cut the recommendation if nothing survives that test. Never copy a joke, invent supplies, claim a guaranteed response, or ask for several decisions.
+4. Rehearse the production path from a watched account and a search. Compare against a text-only baseline in both orders. Review the footage and ideas for factual grounding, creator fit and an ending someone might wait for. Record misses. A model comparison is an early check. Creator feedback in the first five tests remains the real proof.

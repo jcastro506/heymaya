@@ -1136,8 +1136,11 @@ export default defineSchema({
     creatorId: v.id("creators"),
     day: v.string(), // YYYY-MM-DD in the creator's timezone
     screenerTokens: v.number(),
+    /** Reserve a maximum of three private program decisions per rolling day. No topics or work stored. */
+    opportunityChecks: v.optional(v.array(v.number())),
     writerTokens: v.number(),
     watches: v.number(),
+    publicReviews: v.optional(v.number()), // includes cache hits, excludes creator-requested links
     /**
      * The one-time catalogue watch, counted APART from `watches`. Onboarding watches up to
      * 40 of their own posts; the daily operating cap is 8. Counted together, every new

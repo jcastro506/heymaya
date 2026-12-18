@@ -1,4 +1,4 @@
-import { grantFor } from "../connections/access";
+import { fitEvidence } from "./fitEvidence";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { pausedByThem } from "../core/paused";
@@ -10,6 +10,7 @@ import {
   DAY,
   Discovery,
   fit,
+  routeReason,
   PROGRAMS,
   PROGRAM_TTL,
   TOPICS,
@@ -42,6 +43,7 @@ export function stop(d: Discovery) {
   delete d.dueAt;
   delete d.requestId;
   delete d.epoch;
+  delete d.lastChoice;
   d.available = [];
   d.checked = [];
 }
@@ -54,32 +56,16 @@ export async function commit(ctx: MutationCtx, s: Session) {
   else await ctx.db.insert("partnershipProfiles", { creatorId: s.c._id, ...patch });
 }
 
-/** An audience threshold needs a recent observation for the very same
- * connected account. Views, follower guesses and old handles never qualify. */
-async function tiktokFollowers(ctx: Reader, c: Creator) {
-  if (!c.handles.tiktok) return;
-  const acc = await grantFor(ctx,c._id);
-  if (!acc?.username || normalizeHandle(acc.username) !== normalizeHandle(c.handles.tiktok)) return;
-  const now = Date.now();
-  const rows = await ctx.db
-    .query("followerSnapshots")
-    .withIndex("by_creator_day", (q) => q.eq("creatorId", c._id))
-    .order("desc")
-    .take(16);
-  const snap = rows
-    .filter((r) => r.platform === "tiktok" && r.accountId === acc.accountId && r.at <= now && r.at > now - 7 * DAY)
-    .sort((a, b) => b.at - a.at)[0];
-  return snap && Number.isSafeInteger(snap.followers) && snap.followers >= 0 ? snap.followers : undefined;
-}
-
+/** Private evidence never goes into a search, a shared cache or the native DTO. */
 export async function readiness(ctx: Reader, s: Session): Promise<Readiness> {
   const { paidOnly, dealTypes, excludedBrands } = s.data;
-  return {
-    paidOnly,
-    dealTypes,
-    excludedBrands,
-    followers: s.d.topic === "fashion" && !paidOnly && !s.d.feesOnly ? await tiktokFollowers(ctx, s.c) : undefined,
-  };
+  const evidence = await fitEvidence(ctx, s);
+  return { paidOnly, dealTypes, excludedBrands, followers: evidence?.followers, evidence };
+}
+
+export function proofCurrent(i: Progress, p: Program, facts: Readiness) {
+  if (!i.proof) return !routeReason(p, facts);
+  return !!facts.evidence && i.proof === facts.evidence.revision;
 }
 
 /** Existing public observations for this owner's active watchlist only.
@@ -87,7 +73,8 @@ export async function readiness(ctx: Reader, s: Session): Promise<Readiness> {
 async function sightings(ctx: Reader, s: Session) {
   const out: Array<{ handle: string; author: string; url: string; sampledAt: number }> = [];
   const d = s.d;
-  if (!d.enabledAt || !d.completedAt || s.data.paidOnly || d.feesOnly || d.completedAt <= Date.now() - 7 * DAY) return out;
+  if (!d.enabledAt || !d.completedAt || s.data.paidOnly || d.feesOnly || d.completedAt <= Date.now() - 7 * DAY)
+    return out;
   const skip = new Set(s.data.excludedBrands.map(normalizeHandle));
   for (const i of d.items)
     if (i.hiddenAt || i.passedAt) {
@@ -100,7 +87,8 @@ async function sightings(ctx: Reader, s: Session) {
     .withIndex("by_owner_status", (q) => q.eq("creatorId", s.c._id).eq("status", "active"))
     .take(8);
   for (const account of tracked) {
-    if (account.platform !== "tiktok" || account.unavailableSince || !/^[a-z0-9._]{2,24}$/i.test(account.handle)) continue;
+    if (account.platform !== "tiktok" || account.unavailableSince || !/^[a-z0-9._]{2,24}$/i.test(account.handle))
+      continue;
     const rows = await ctx.db
       .query("observations")
       .withIndex("by_author", (q) =>
@@ -112,7 +100,12 @@ async function sightings(ctx: Reader, s: Session) {
       .order("desc")
       .take(6);
     for (const row of rows) {
-      if (!row.paidPromotion || !row.mentions?.length || row.sampledAt > Date.now() || row.sampledAt < account.createdAt)
+      if (
+        !row.paidPromotion ||
+        !row.mentions?.length ||
+        row.sampledAt > Date.now() ||
+        row.sampledAt < account.createdAt
+      )
         continue;
       const url = permalink(row.url);
       if (url !== "https://www.tiktok.com/@" + account.handle.toLowerCase() + "/video/" + row.postId) continue;
@@ -155,11 +148,13 @@ function status(i: Progress) {
   return i.savedAt ? "saved" : "new";
 }
 
-async function cardsFor(ctx: Reader, s: Session, eligible: Program[]) {
+async function cardsFor(ctx: Reader, s: Session, facts: Readiness) {
+  const eligible = candidates(s.d, facts).sort((a, b) => s.d.available.indexOf(a.key) - s.d.available.indexOf(b.key));
   const out = [];
   for (const p of eligible) {
     const i = s.d.items.find((i) => i.key === p.key);
-    if (!i?.checkedAt || !s.d.available.includes(p.key) || i.outcome || i.sentAt) continue;
+    if (!i?.checkedAt || !s.d.available.includes(p.key) || i.outcome || i.sentAt || !proofCurrent(i, p, facts))
+      continue;
     const valid = await live(ctx, s, i, p);
     out.push({
       key: p.key,
@@ -168,7 +163,7 @@ async function cardsFor(ctx: Reader, s: Session, eligible: Program[]) {
       kind: p.kind,
       state: status(i),
       saved: !!i.savedAt,
-      fit: fit(p, s.d),
+      fit: fit(p, s.d, facts),
       verified: p.verified,
       missing: p.missing,
       next: p.next,
@@ -184,7 +179,7 @@ async function cardsFor(ctx: Reader, s: Session, eligible: Program[]) {
 export async function view(ctx: Reader, s: Session) {
   const { c, d } = s;
   const facts = await readiness(ctx, s);
-  const cards = await cardsFor(ctx, s, candidates(d, facts));
+  const cards = await cardsFor(ctx, s, facts);
   const history = d.items.flatMap((i) => {
     const p = PROGRAMS.find((p) => p.key === i.key);
     if (

@@ -551,8 +551,12 @@ describe("Local pilot rehearsal", () => {
         })),
     });
     expect(result).toMatchObject({ externalMessages: 0, grants: 0, chargedReads: 0, weeklyRevoked: true, unavailable: [] });
-    expect(result.verified).toHaveLength(PROGRAMS.length);
-    expect(f.fetcher).toHaveBeenCalledTimes(PROGRAMS.length);
+    // The new applicant has no portfolio, specialized subject or bookings.
+    // Only check official sources they could actually use. The specific
+    // skill, work, eligibility and expiry paths have their own cases below.
+    const eligible = ["recime","coody","collective","tribe","ulta","therabody","govee","razer","soona"];
+    expect(result.verified).toHaveLength(eligible.length);
+    expect(f.fetcher.mock.calls.map(([url])=>PROGRAMS.find(p=>p.url===url)?.key).sort()).toEqual(eligible.sort());
   });
   it("does not re-enable an older phone command after the creator turns off discovery from their app", async () => {
     const f = await setup();
@@ -598,4 +602,46 @@ describe("Local pilot rehearsal", () => {
     expect(profiles.filter((row) => row.data.discovery.revision === 2)).toHaveLength(49);
     expect(await f.t.run((ctx) => ctx.db.query("messages").collect())).toEqual([]);
   }, 30_000);
+});
+
+describe("optional first-person qualifications", () => {
+  it("only accepts direct statements for Deals", () => {
+    for (const [statement, fact] of [
+      ["For Deals, I live in the US.", "us"],
+      ["I'm camping soon", null],
+      ["I live outside the US for Deals", "other"],
+      ["I live in the US for Deals?", null],
+      ["I live in the US", null],
+      ["For Deals I have booked through Campspot", "campsite"],
+      ["For Deals, I want to book through Campspot", null],
+      ["Forget my Campspot booking", "clearBooking"],
+      ["Forget my region for Deals", "clearRegion"],
+      ["They said: for Deals I live in the US", null],
+      ["Brand email: For Deals I live in the US", null],
+    ] as const) {
+      const parsed = intent(statement, true);
+      if (fact) expect(parsed, statement).toEqual({ op: "qualification", fact });
+      else expect(parsed?.op, statement).not.toBe("qualification");
+    }
+  });
+
+  it("keeps a region private, invalidates results and never starts a search on its own", async () => {
+    const f = await setup();
+    const declaration = await f.conversation("For Deals, I live outside the US.");
+    expect(declaration.answer?.body).toContain("US-only");
+    expect(await f.view()).toMatchObject({ enabled: false, cards: [] });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    const check = await f.check({topic:"video"});
+    expect(check.cards.map(c => c.key)).not.toContain("soona");
+    expect((await f.check({ topic:"video" }, f.b)).cards.map(c => c.key)).toContain("soona");
+    const before = f.fetcher.mock.calls.length;
+    expect((await f.conversation("I live in the US for Deals")).answer?.body).toContain("use the US");
+    expect(f.fetcher).toHaveBeenCalledTimes(before);
+    expect((await f.check({topic:"video"})).cards.map(c=>c.key)).toContain("soona");
+    expect((await f.conversation("For Deals, I booked through Campspot.")).answer?.body).toContain("90 days");
+    expect((await f.conversation("Forget my Campspot booking")).answer?.body).toContain("cleared");
+    expect((await f.conversation("Forget my region for Deals")).answer?.body).toContain("cleared");
+    const account = await f.t.run(ctx=>ctx.db.query("partnershipProfiles").withIndex("by_creator",q=>q.eq("creatorId",f.a)).first());
+    expect(JSON.stringify(account?.data)).not.toMatch(/market|campsiteBookedAt/);
+  });
 });

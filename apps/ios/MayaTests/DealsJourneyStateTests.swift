@@ -108,19 +108,71 @@ final class DealsJourneyStateTests: XCTestCase {
     XCTAssertEqual(state.snapshot.cards.first?.state, "saved")
   }
 
+  private func reviewedMatch(_ key: String, source: String, route: String = "application") -> PilotDeals.Match {
+    let ms = now.timeIntervalSince1970 * 1_000
+    return .init(key: key, brand: "Example", route: route, kind: "Example", state: "new", saved: false,
+                 fit: "", verified: "", missing: "", next: "", source: source,
+                 checkedAt: ms, expiresAt: ms + 86_400_000, valid: true)
+  }
+
+  func testAnInterruptedFirstCheckOffersRetryWithoutClaimingNoMatches() {
+    let ms = now.timeIntervalSince1970 * 1_000
+    func snapshot(_ deadline: Double?, previous: Double? = nil, enabled: Bool = true) -> PilotDeals {
+      .init(owner: "synthetic", revision: 2, cadence: "off", topic: "video", studio: "none", topics: [],
+            feesOnly: false, feesLocked: false, canSchedule: true, enabled: enabled, paused: false,
+            dueAt: nil, pendingUntil: deadline, completedAt: previous, unavailable: 0, footer: nil,
+            cards: [], history: [], sightings: [])
+    }
+    XCTAssertFalse(snapshot(nil, enabled: false).interrupted(at: now))
+    XCTAssertFalse(snapshot(ms + 1).interrupted(at: now))
+    XCTAssertTrue(snapshot(ms).interrupted(at: now))
+    XCTAssertTrue(snapshot(ms - 1, previous: ms - 100).interrupted(at: now))
+    XCTAssertTrue(snapshot(nil).interrupted(at: now))
+    XCTAssertFalse(snapshot(nil, previous: ms - 100).interrupted(at: now))
+  }
+
+  func testEveryReviewedPageHasAnExactRoundTrip() throws {
+    let catalog = PilotDeals.Match.reviewedPages
+    XCTAssertEqual(catalog.count, 20)
+    XCTAssertEqual(Set(catalog.values).count, catalog.count)
+    XCTAssertEqual(catalog["wobo"], "https://www.wobo.ai/creators/")
+    XCTAssertEqual(catalog["pepper"], "https://partner.peppertheapp.com/")
+    for (key, raw) in catalog {
+      let host = try XCTUnwrap(URLComponents(string: raw)?.host)
+      let source = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+      let route = key == "coody" ? "inquiry" : "application"
+      let match = reviewedMatch(key, source: source, route: route)
+      XCTAssertTrue(match.hasReviewedPage, key)
+      XCTAssertEqual(match.officialPage(raw)?.absoluteString, raw, key)
+      let answer = PilotDealResult(ok: true, body: "", revision: 2, url: raw, draft: nil)
+      XCTAssertEqual(answer.sourceLink(match: match, revision: 1, at: now, preview: false)?.absoluteString, raw, key)
+      XCTAssertNil(match.officialPage(raw.hasSuffix("/") ? String(raw.dropLast()) : raw + "/"), key)
+      XCTAssertNil(match.officialPage("https://" + host + "/some-other-program"), key)
+      XCTAssertNil(reviewedMatch(key, source: "other.invalid", route: route).officialPage(raw))
+      XCTAssertNil(reviewedMatch(key, source: source, route: route == "application" ? "inquiry" : "application").officialPage(raw))
+    }
+    let unknown = reviewedMatch("future", source: "www.wobo.ai")
+    XCTAssertFalse(unknown.hasReviewedPage)
+    XCTAssertNil(unknown.officialPage(catalog["wobo"]))
+    XCTAssertNil(unknown.officialPage("https://www.wobo.ai/new"))
+  }
+
   func testSourceInspectionIsBoundToTimeRevisionAndCanonicalPage() throws {
-    let model = DealsPracticeState(.matches, now: now).snapshot
-    let match = try XCTUnwrap(model.cards.first)
-    let url = "https://www.pine.example.invalid/pages/creator-form"
+    let match = reviewedMatch("wobo", source: "wobo.ai")
+    let url = "https://www.wobo.ai/creators/"
     let answer = PilotDealResult(ok: true, body: "", revision: 2, url: url, draft: nil)
     XCTAssertEqual(answer.sourceLink(match: match, revision: 1, at: now, preview: false)?.absoluteString, url)
     XCTAssertNil(answer.sourceLink(match: match, revision: 1, at: now, preview: true))
     XCTAssertNil(answer.sourceLink(match: match, revision: 0, at: now, preview: false))
     XCTAssertNil(answer.sourceLink(match: match, revision: 1, at: match.checked.addingTimeInterval(86_400), preview: false))
-    for invalid in [url + "?next=redirect", url + "#next", url + "/../redirect", url + "%2Fescape",
-                    "https://pine.example.invalid:443/program", "https://a@pine.example.invalid/program",
-                    "https://pine.example.invalid.other.invalid/path", "https://pine.example.invalid%2f/path",
-                    "http://pine.example.invalid/path", "mailto:a@pine.example.invalid"] {
+    for invalid in [url + "?next=redirect", url + "?", url + "#", url + "#next", url + "../redirect",
+                    url + "%2Fescape", url + "\n", url + "//other.invalid", url + "@other.invalid",
+                    "https://www.wobo.ai:443/creators/", "https://a@www.wobo.ai/creators/",
+                    "https://www.wobo.ai.other.invalid/creators/", "https://www.wobo.ai%2f/creators/",
+                    "https://www.wobo.ai/%63reators/", "https://www.wobo.ai//creators/",
+                    "https://www.wobo.ai\\@other.invalid/creators/", "https://wobo.ai/creators/",
+                    "https://www.wobo.ai/else/../creators/", "https://www.wobo.ai/./creators/",
+                    "http://www.wobo.ai/creators/", "mailto:a@wobo.ai"] {
       XCTAssertNil(match.officialPage(invalid), invalid)
     }
   }
@@ -324,5 +376,21 @@ final class DealsJourneyStateTests: XCTestCase {
     XCTAssertNil(OnDeviceOffer.review("Offer " + String(repeating: "é", count: 6_000)).reply)
     let productionFee = 400
     XCTAssertNotNil(OnDeviceOffer.review("Brand video. We cover shipping. We pay you $\(productionFee) upfront.").reply)
+  }
+
+  func testCurrencyCodesKeepThePaymentDirectionAndStillFlagMixedRequests() {
+    for amount in ["USD 400", "400 USD", "gbp 280", "280 GBP", "EUR 1,040.75", "300 EUR"] {
+      let terms = "Brand video. We cover shipping. We pay you \(amount) upfront."
+      let safe = OnDeviceOffer.review(terms)
+      XCTAssertNotNil(safe.reply, amount)
+      XCTAssertFalse(safe.takeaway.contains("unclear"), amount)
+      XCTAssertFalse(safe.reply?.contains(amount) == true, amount)
+      for request in ["You pay \(amount) upfront", "Send us \(amount)", "Transfer \(amount) to our vendor",
+                      "Wire \(amount) back", "Pay a setup fee", "Send the login code"] {
+        let result = OnDeviceOffer.review(terms + " " + request)
+        XCTAssertNil(result.reply, request)
+        XCTAssertTrue(result.takeaway.contains("Verify"), request)
+      }
+    }
   }
 }

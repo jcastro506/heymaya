@@ -60,7 +60,7 @@ export async function opportunityRun({ seed, read, say, change, audit, wait }) {
   assert.ok(!state.mailbox && !state.grant && !state.mailDraft && !state.contacted);
   assert.ok(
     state.sources.every((s) => s.checkedAt !== null),
-    "All catalog sources should have a local receipt",
+    "Every checked source should have a local receipt",
   );
   return {
     handoff,

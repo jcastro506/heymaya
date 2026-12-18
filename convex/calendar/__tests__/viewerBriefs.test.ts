@@ -6,7 +6,7 @@ import schema from "../../schema";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
 import { WATCH_PROMPT } from "../../onboarding/watch";
-import { withEvidence } from "../creatorBriefs";
+import { openingLine, reviewed, withEvidence } from "../creatorBriefs";
 
 vi.mock("../../core/llm", async original => ({ ...await original<typeof import("../../core/llm")>(), callModel:vi.fn() }));
 const NOW = Date.UTC(2026,11,18,16), DAY = 86_400_000;
@@ -87,6 +87,20 @@ async function setup() {
 }
 
 describe("viewer-informed shoots", () => {
+  it("requires the whole unsupported premise to leave opening words, quoted lines and instructions after repair", () => {
+    const risky = {...idea,hook:"Which page has the ink stain?",first:"Open to the ink stain.",next:"Add text: “The ink stain gives it away.”"};
+    const repair = (patch: Record<string,string>) => reviewed(JSON.stringify({
+      risks:[{index:1,missing:["ink stain"]}], accepted:[1], repairs:[{index:1,patch}],
+    }),[risky]);
+    const hook = "Can you guess which page I picked?";
+    expect(repair({skip:"The intro."})).toEqual([]);
+    expect(repair({hook,first:idea.first})).toEqual([]);
+    expect(repair({first:idea.first,next:idea.next})).toEqual([]);
+    expect(repair({hook,first:idea.first,next:idea.next})).toMatchObject([{hook}]);
+    expect(openingLine("I found a detail. Watch this.")).toBe(false);
+    expect(openingLine("Does it look different when I turn it?")).toBe(true);
+  });
+
   it("shows the writer the sequence before pitching, keeps props out and checks the repaired shots before citing",async () => {
     const {generate,post,saved} = await setup();
     expect(WATCH_PROMPT).toContain('"visible"');

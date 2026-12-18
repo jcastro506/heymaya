@@ -13,13 +13,15 @@ final class DealsJourneyTests: XCTestCase {
     if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
     app.launch()
     let tab = app.tabBars.buttons["Deals"].firstMatch
-    XCTAssertTrue(tab.waitForExistence(timeout: 12))
+    XCTAssertTrue(tab.exists || tab.waitForExistence(timeout: 12))
     tab.tap()
     find("deals.offer")
     XCTAssertTrue(find("deals.kit").isEnabled)
   }
 
-  private func capture(_ name: String) {
+  private func capture(_ name: String, showing id: String? = nil) {
+    // SwiftUI publishes a sheet or menu destination before its animation ends.
+    if let id { XCTAssertTrue(item(id).waitForExistence(timeout: 4), "Missing \(id)") }
     let shot = XCTAttachment(screenshot: app.screenshot())
     shot.name = name
     shot.lifetime = .keepAlways
@@ -37,7 +39,7 @@ final class DealsJourneyTests: XCTestCase {
   @discardableResult
   private func find(_ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
     let element = item(id)
-    XCTAssertTrue(element.waitForExistence(timeout: 4), "Missing \(id)", file: file, line: line)
+    XCTAssertTrue(element.exists || element.waitForExistence(timeout: 4), "Missing \(id)", file: file, line: line)
     return element
   }
 
@@ -52,7 +54,7 @@ final class DealsJourneyTests: XCTestCase {
 
   private func select(_ page: String) {
     let choice = app.segmentedControls.buttons[page].firstMatch
-    XCTAssertTrue(choice.waitForExistence(timeout: 4))
+    XCTAssertTrue(choice.exists || choice.waitForExistence(timeout: 4))
     if !choice.isHittable { app.swipeDown() }
     choice.tap()
   }
@@ -60,9 +62,14 @@ final class DealsJourneyTests: XCTestCase {
   private func enter(_ text: String, in field: String, done: String,
                      file: StaticString = #filePath, line: UInt = #line) {
     tap(field, file: file, line: line)
+    // Done is bound to the editor’s focus, even with a hardware keyboard.
+    // Wait for the transition before typing or moving to the other field.
+    let finish = item(done)
+    XCTAssertTrue(finish.waitForExistence(timeout: 4), "Missing focus for \(field)", file: file, line: line)
     let editor = find(field)
     editor.typeText(text)
     tap(done, file: file, line: line)
+    XCTAssertTrue(finish.waitForNonExistence(timeout: 4), "Still editing \(field)", file: file, line: line)
     XCTAssertTrue((editor.value as? String)?.contains(text) == true, file: file, line: line)
   }
 
@@ -77,11 +84,10 @@ final class DealsJourneyTests: XCTestCase {
     tap("deals.source.pine")
     XCTAssertEqual(find("deals.source.domain").label, "pine.example.invalid")
     XCTAssertFalse(find("deals.source.open").isEnabled)
-    capture("deals-source")
+    capture("deals-source", showing: "deals.source.domain")
     tap("deals.source.close")
     tap("deals.draft.pine")
-    find("deals.pitch.body")
-    capture("deals-pitch")
+    capture("deals-pitch", showing: "deals.pitch.body")
     enter("5231", in: "deals.pitch.subject", done: "deals.pitch.done")
     enter("8047", in: "deals.pitch.body", done: "deals.pitch.done")
     tap("deals.pitch.close")
@@ -100,8 +106,37 @@ final class DealsJourneyTests: XCTestCase {
     tap("deals.pitch.close")
     tap("deals.report.pine")
     tap("Cancel")
-    select("Record")
+    select("History")
     XCTAssertFalse(item("deals.state.pine").exists)
+    XCTAssertEqual(app.state, .runningForeground)
+  }
+
+  func testEmptySavedHistoryAndFilteredMatchesHaveAPathBack() {
+    launch("start")
+    select("Saved")
+    find("deals.empty.saved")
+    capture("deals-saved-empty")
+    select("History")
+    find("deals.empty.history")
+    XCTAssertFalse(item("deals.clear").exists)
+    capture("deals-history-empty")
+    select("Matches")
+    tap("deals.topic")
+    tap("Product videos")
+    tap("deals.check")
+    find("deals.match.brook")
+    XCTAssertFalse(item("deals.match.pine").exists)
+    tap("deals.more.brook")
+    tap("Pass on this opportunity")
+    find("deals.empty.matches")
+    capture("deals-empty-matches")
+    tap("deals.again")
+    find("deals.topic")
+    tap("deals.reset")
+    select("History")
+    tap("deals.restore.brook")
+    select("Matches")
+    find("deals.match.brook")
     XCTAssertEqual(app.state, .runningForeground)
   }
 
@@ -115,7 +150,7 @@ final class DealsJourneyTests: XCTestCase {
     tap("deals.more.pine")
     tap("Pass on this opportunity")
     XCTAssertFalse(item("deals.match.pine").exists)
-    select("Record")
+    select("History")
     XCTAssertEqual(find("deals.state.pine").label, "Passed")
     capture("deals-passed")
     tap("deals.restore.pine")
@@ -124,7 +159,7 @@ final class DealsJourneyTests: XCTestCase {
     tap("Hide Pine & Lantern")
     find("deals.match.brook")
     XCTAssertFalse(item("deals.match.pine").exists)
-    select("Record")
+    select("History")
     XCTAssertEqual(find("deals.state.pine").label, "Hidden")
     tap("deals.restore.pine")
     select("Matches")
@@ -139,8 +174,10 @@ final class DealsJourneyTests: XCTestCase {
     tap("deals.source.brook")
     XCTAssertEqual(find("deals.source.domain").label, "brook.example.invalid")
     XCTAssertFalse(find("deals.source.open").isEnabled)
+    capture("deals-review-application", showing: "deals.source.domain")
     tap("deals.source.close")
     tap("deals.report.brook")
+    capture("deals-application-confirm", showing: "Yes, I applied")
     tap("Yes, I applied")
     XCTAssertEqual(find("deals.state.brook").label, "You applied")
     tap("deals.update.brook")
@@ -153,7 +190,7 @@ final class DealsJourneyTests: XCTestCase {
     XCTAssertFalse(item("No reply").exists)
     tap("Booked")
     XCTAssertEqual(find("deals.state.brook").label, "Booked")
-    capture("deals-reported")
+    capture("deals-reported", showing: "deals.state.brook")
     tap("deals.update.brook")
     tap("Undo latest report")
     XCTAssertEqual(find("deals.state.brook").label, "They replied")
@@ -249,7 +286,7 @@ final class DealsJourneyTests: XCTestCase {
     XCTAssertFalse(item("deals.match.pine").exists)
     select("Saved")
     XCTAssertEqual(find("deals.state.pine").label, "Saved")
-    select("Record")
+    select("History")
     tap("deals.clear")
     tap("Clear and turn off checks")
     find("deals.check")
@@ -287,9 +324,20 @@ final class DealsJourneyTests: XCTestCase {
     find("deals.match.pine")
     capture("deals-large")
     tap("deals.source.pine")
-    find("deals.source.domain")
-    capture("deals-source-large")
+    capture("deals-source-large", showing: "deals.source.domain")
     tap("deals.source.close")
     find("deals.match.pine")
+  }
+
+  func testLargeTextFirstCheckKeepsTopicAndHistoryReachable() {
+    launch("start", large: true)
+    find("deals.topic")
+    capture("deals-start-large")
+    tap("deals.check")
+    find("deals.match.pine")
+    tap("deals.pages")
+    tap("History")
+    capture("deals-history-large", showing: "deals.empty.history")
+    XCTAssertEqual(app.state, .runningForeground)
   }
 }
