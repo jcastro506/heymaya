@@ -61,6 +61,12 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 describe("a usable, credited shoot", () => {
+  it("distinguishes a race distance from a claim about reach", () => {
+    const running = { ...brief, first:"Show the last hill at 5k pace.", why:"Start at the 10K finish line." };
+    expect(parseBriefs(raw(running),1,1,hands)).toEqual([running]);
+    for (const why of ["5K views", "10k finish for 2k likes", "A 5k run guarantees growth", "You'll get 5K"])
+      expect(parseBriefs(raw({...running,why}),1,1,hands),why).toEqual([]);
+  });
   it("discards broken, repetitive, ungrounded and impractical proposals independently", () => {
     const bad = [null, false, {}, {source:1.1}, {source:0}, {source:12}, {first:brief.next},
       {minutes:30}, {camera:"voice"}, {camera:"face"}, {camera:"voice",first:"Talk to the camera"},
@@ -167,6 +173,14 @@ describe("a usable, credited shoot", () => {
 });
 
 describe("conversation safety", () => {
+  it("keeps advice distinct from an app save, including on a failed retry", () => {
+    const trace = [{tool:"idea_add",ok:false},{tool:"creative_preferences",ok:true},{tool:"idea_add",ok:false}];
+    expect(claimsUnsupportedAction("Film that last hill at 5k pace. I couldn't save it.",trace)).toBe(false);
+    for (const line of ["It's in your ideas.", "I put it in Ideas.", "I saved that to your ideas."]) {
+      expect(claimsUnsupportedAction(line,trace),line).toBe(true);
+      expect(claimsUnsupportedAction(line,[...trace,{tool:"idea_add",ok:true}]),line).toBe(false);
+    }
+  });
   const fail:CritiqueResult = {pass:false, problems:["false_action"],note:"not booked"};
   const ok:CritiqueResult = {pass:true,problems:[],note:""};
   it("a successful unrelated tool does not prove a booking, save or pitch", () => {

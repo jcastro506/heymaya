@@ -455,6 +455,11 @@ export function watchedCard(text: string | null) {
   return row && [row.firstSecond, row.firstThree].some(x => typeof x === "string" && x.trim().length >= 3) ? row : null;
 }
 
+/** A face in a clip doesn't identify the creator. Describe the shot instead. */
+export function assumesAbsentCreator(text: string): boolean {
+  return /\b(?:you (?:aren't|weren't|are not|were not|never appear) (?:on camera|on[ -]?screen|in (?:the )?(?:frame|clip|video|shot))|you're (?:not (?:on camera|on[ -]?screen|in (?:the )?frame)|off[ -]?camera)|missing your face|your face (?:is missing|isn't (?:there|in (?:the )?frame|visible)))\b/i.test(text.replace(/’/g, "'"));
+}
+
 export function missingEvidence(text: string, watched: boolean): boolean {
   return !watched && /\b(i (?:just )?(?:watched|saw)|you (?:open|start|opened|started) (?:with|on|by)|opening (?:shot|frame)|on screen (?:you|they)|i can see (?:you|them)|your (?:first|last) (?:shot|frame))\b/i.test(text);
 }
@@ -661,6 +666,7 @@ export const run = internalAction({
       "Use the given ownPost or public metadata, and compare views with their usual only if both values exist. Label a cached count as a snapshot.",
       "Use viewReading for comparisons. When multiple is at least 2, say roughly how many times their usual views this got. If normal is null, skip the comparison. Age at reading can differ from age now.",
       "A big spike with unknown external distribution needs one short question about promotion or a reshare. A dip needs one change based on a stronger comparable post and a plain admission that views alone can’t separate distribution from scrolling.",
+      "Describe what a viewer can see. Never infer whether a person is the account owner or whether the creator is absent. For a dip, end with one specific change to try in the next opening.",
       "Name a concrete observation and a possible explanation, never a certainty. If a question is needed, include it in message as well as question.",
     ].join("\n") : OPINION_SKILL;
     const prefix = buildPrefix({ creator, directives, skill, personal: g.personal, voice: g.voice, history: g.history });
@@ -723,7 +729,14 @@ export const run = internalAction({
     const dossierVoice = creator.dossier as { voice?: unknown; persona?: unknown } | undefined;
     const causes = a.mode === "own" ? supportedHypotheses(out.hypotheses, citable) : [];
     const judgedEvidence = { ...evidence, toolTrace:investigation, causesWithEvidence:causes };
-    const judge = async (text: string) => (missingEvidence(text, Boolean(card)) ? { pass:false, problems:["unsupported_claim" as const], note:"Footage unavailable. Use only accessible evidence." } : tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "over the length cap" } : await critique(ctx, { creatorId: creator._id, kind: a.mode === "own" ? "explain" : "opinion", text, evidence: judgedEvidence, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directives.map((d) => d.verbatim), causesEvidenced: false }));
+    const judge = async (text: string) => {
+      if (missingEvidence(text, Boolean(card)))
+        return { pass:false, problems:["unsupported_claim" as const], note:"Footage unavailable. Use only accessible evidence." };
+      if (a.mode === "own" && assumesAbsentCreator(text))
+        return { pass:false, problems:["unsupported_claim" as const], note:"Describe the opening and suggest one concrete change. Don't infer who is or isn't in the clip." };
+      if (tooLong(text)) return { pass:false, problems:["too_long" as const], note:"over the length cap" };
+      return await critique(ctx, { creatorId: creator._id, kind: a.mode === "own" ? "explain" : "opinion", text, evidence: judgedEvidence, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directives.map((d) => d.verbatim), causesEvidenced: false });
+    };
     const plain = async (purpose: string, extra: string) => {
       if (!await current()) return null;
       const rw = await ask(purpose, extra);
