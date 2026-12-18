@@ -29,7 +29,7 @@ export const nativeFetch: typeof fetch = async (target, init) => {
     const event = JSON.parse(body);
     if (event.event_type !== "message.received" || event.data?.sender_handle?.handle !== SENDER ||
         event.data?.chat?.id !== "fchat" + SENDER.substring(1) || event.data?.parts?.length !== 1 ||
-        event.data.parts[0].type !== "text" || !/^(STOP|hey Maya! 👋 \(code [A-Z0-9]{6}\))$/.test(event.data.parts[0].value)) reject();
+        event.data.parts[0].type !== "text" || !/^(STOP|my scratched blue mug|hey Maya! 👋 \(code [A-Z0-9]{6}\))$/.test(event.data.parts[0].value)) reject();
   } else {
     if (headers.get("authorization") !== "Bearer fake-linq") reject();
     if (target === SITE + "/fake/linq/v3/messages") {

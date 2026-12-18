@@ -21,6 +21,8 @@
 
 import { cleanNamePart } from "../lib/personName";
 import { needsInvite } from "../onboarding/access";
+import { FIRST_INVITE } from "../onboarding/firstText";
+import { firstTip } from "../onboarding/starter";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { type MutationCtx } from "../_generated/server";
@@ -218,7 +220,18 @@ export const claimPairingByPhone = internalMutation({
     if (stopped !== undefined || creator.messagingPausedAt !== undefined) return { paired: true, creatorId: creator._id };
     const firstRead = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", creator._id).eq("dedupeKey", `first_read:${creator._id}`)).first();
     await ctx.db.patch(creator._id, { conversationalOnboardingAt: creator.conversationalOnboardingAt ?? now });
-    if (await openWithRead(ctx, creator, firstRead, "imessage")) {
+    if (creator.beta && !creator.handles.tiktok) {
+      // A direct answer to the signed pairing event. No wait for a writer,
+      // empty account import, watchlist, or scheduled second introduction.
+      const idea = creator.starterIdea ? await ctx.db.get(creator.starterIdea) : null;
+      const body = idea?.creatorId === creator._id && idea.status === "hearted" && idea.project?.stage === "planned"
+        ? "hey, it’s Maya 👋 " + firstTip(idea)
+        : creator.starterIdea ? "hey, it’s Maya 👋 what are you working on today?" : FIRST_INVITE;
+      await ctx.runMutation(internal.core.messages.send, {
+        creatorId: creator._id, surface: "imessage", body, dedupeKey: `hello:${creator._id}`,
+        proactive: false, kind: "hello", awaitingAnswer: false,
+      });
+    } else if (await openWithRead(ctx, creator, firstRead, "imessage")) {
       // Her read was waiting for them: it is the opening now, introduced once.
     } else if (firstRead) {
       // Her read already went out (they paired again): the intro goes, the read isn't repeated.
@@ -230,7 +243,7 @@ export const claimPairingByPhone = internalMutation({
       await ctx.scheduler.runAfter(HELLO_PACE.typingAfterMs, internal.core.imessage.typing, { creatorId: creator._id });
       await ctx.scheduler.runAfter(HELLO_PACE.baseMs + Math.floor(Math.random() * HELLO_PACE.jitterMs), internal.onboarding.hello.send, { creatorId: creator._id });
     }
-    if (creator.handles.tiktok || !creator.starterIdea) await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
+    if (creator.handles.tiktok || (!creator.beta && !creator.starterIdea)) await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
     await ctx.runMutation(internal.core.jobs.wakeDeliveries, { creatorId: creator._id });
     await ctx.scheduler.runAfter(0, internal.core.scheduler.drainJobs, { kinds: ["deliver_message"] });
     return { paired: true, creatorId: creator._id };

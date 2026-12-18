@@ -3,7 +3,12 @@
  * No vendor calls, prior-post claims, or invented milestones.
  */
 import { v } from "convex/values";
-import { mutation } from "../lib/functions";
+import { internalMutation, mutation } from "../lib/functions";
+import type { MutationCtx } from "../_generated/server";
+import { internal } from "../_generated/api";
+import { pausedByThem } from "../core/paused";
+import { burstOf } from "../core/burst";
+import { direction, firstAnswer, firstSequence, FIRST_EXAMPLE, FIRST_INVITE, type StartingPoint } from "./firstText";
 import { creatorForIdentity } from "../core/identity";
 import { recordAction } from "../core/act";
 import type { Doc } from "../_generated/dataModel";
@@ -16,12 +21,17 @@ export type Subject = "change" | "routine" | "pick";
 
 export function cleanSubject(raw: string): string | null {
   const text = raw.trim().replace(/ +/g, " ");
-  if (text.length < 2 || text.length > 65 || !/\p{L}/u.test(text) ||
-    /[\p{Cc}\p{Cf}<>@{}]|https?:|www\.|\d{6}/iu.test(text)) return null;
+  if (
+    text.length < 2 ||
+    text.length > 65 ||
+    !/\p{L}/u.test(text) ||
+    /[\p{Cc}\p{Cf}<>@{}]|https?:|www\.|\d{6}/iu.test(text)
+  )
+    return null;
   return text;
 }
 
-export function firstShoot(kind: Subject, subject: string, style: Camera) {
+export function firstShoot(kind: Subject, subject: string, style: Camera, chosen?: StartingPoint) {
   const presentation = {
     hands: "Keep the camera on your hands or the objects. Put the opening line on screen. No talking needed.",
     voice: "Keep your face out of frame. Record the opening line over the clips afterward.",
@@ -31,7 +41,7 @@ export function firstShoot(kind: Subject, subject: string, style: Camera) {
     change: {
       hook: "One thing I’d change about " + subject,
       shots: [
-        "Show " + subject + " before you touch anything. Hold still for two seconds.",
+        "Show " + direction(subject) + " before you touch anything. Hold still for two seconds.",
         "Get close to the one detail you’re changing. Film the switch.",
         "Return to the first angle so the difference is easy to see.",
       ],
@@ -40,7 +50,7 @@ export function firstShoot(kind: Subject, subject: string, style: Camera) {
     routine: {
       hook: "The part of " + subject + " I’d never skip",
       shots: [
-        "Start halfway through the step that matters most. Cut just before the result.",
+        "Film one step of " + direction(subject) + ". Cut just before the result.",
         "Back up one step. Show what you do right before it in a single close-up.",
         "Finish the first shot. Add one short line about why you keep that step.",
       ],
@@ -49,20 +59,75 @@ export function firstShoot(kind: Subject, subject: string, style: Camera) {
     pick: {
       hook: "If I could keep just one of " + subject + "…",
       shots: [
-        "Put two options side by side in the same light.",
+        "Put " + direction(subject) + " side by side in the same light.",
         "Show the one difference that actually matters when you use them.",
         "Move your pick into the center. Give the deciding reason in a few words.",
       ],
       why: "Make a real choice on camera. The reveal answers the question in the first frame.",
     },
   }[kind];
-  return { ...options, presentation, shotList: options.shots.join("\n") + "\n" + presentation };
+  const candidate = chosen ?? firstAnswer(subject);
+  const plan =
+    candidate && "scene" in candidate && candidate.format === kind && candidate.subject === subject.toLowerCase()
+      ? firstSequence(candidate)
+      : options;
+  return { ...plan, presentation, shotList: plan.shots.join("\n") + "\n" + presentation };
 }
 
 export function firstTip(idea: Doc<"ideas">): string {
   const first = idea.shotList?.split("\n")[0];
-  return first ? first + " I saved the other two shots in Today. You can send me a rough cut here." :
-    "I saved your first idea in Today. Send me a rough cut here if you want a second opinion.";
+  return first
+    ? first + " I saved the other two shots in Today. You can send me a rough cut here."
+    : "I saved your first idea in Today. Send me a rough cut here if you want a second opinion.";
+}
+
+type Setup = { subject: string; format: Subject; camera: Camera; minutes: 10 | 30 | 60 };
+
+async function save(
+  ctx: MutationCtx,
+  c: Doc<"creators">,
+  choice: Setup,
+  plan: ReturnType<typeof firstShoot>,
+  remember: boolean,
+) {
+  const now = Date.now();
+  const ideaId = await ctx.db.insert("ideas", {
+    creatorId: c._id,
+    status: "hearted",
+    fit: "yes",
+    evidenceLinks: [],
+    savedAt: now,
+    seenAt: now,
+    version: {
+      from: "starter",
+      hook: plan.hook,
+      why: plan.why,
+      onScreenText: choice.camera === "hands" ? plan.hook : undefined,
+      format: choice.format,
+    },
+    fitWhy: plan.why,
+    shotList: plan.shotList,
+    messageText: plan.presentation,
+    effort: { camera: choice.camera, minutes: 10, atHome: true },
+    project: { stage: "planned", startedAt: now, changedAt: now },
+    produced: { skillVersion: "first-shoot/2", model: "creator choice", thresholdsVersion: "n/a" },
+    createdAt: now,
+  });
+  // The app explicitly asks for usual preferences. The phone answer describes
+  // only this particular video, and never changes long-term preferences.
+  await ctx.db.patch(c._id, {
+    starterIdea: ideaId,
+    creativeChangedAt: now,
+    updatedAt: now,
+    ...(remember ? { creativePrefs: { minutes: choice.minutes, camera: choice.camera, updatedAt: now } } : {}),
+  });
+  await recordAction(ctx, {
+    creatorId: c._id,
+    kind: "idea.start",
+    objectId: ideaId,
+    summary: "chose a three-shot first video",
+  });
+  return ideaId;
 }
 
 export const create = mutation({
@@ -76,20 +141,114 @@ export const create = mutation({
     const subject = cleanSubject(a.subject);
     if (!subject) return { ok: false, error: "Use a short description without links, handles or private details." };
     const plan = firstShoot(a.format, subject, a.camera);
-    const now = Date.now();
-    const ideaId = await ctx.db.insert("ideas", {
-      creatorId: c._id, status: "hearted", fit: "yes", evidenceLinks: [], savedAt: now, seenAt: now,
-      version: { from: "starter", hook: plan.hook, why: plan.why, onScreenText: a.camera === "hands" ? plan.hook : undefined, format: a.format },
-      fitWhy: plan.why, shotList: plan.shotList, messageText: plan.presentation,
-      effort: { camera: a.camera, minutes: 10, atHome: true },
-      project: { stage: "planned", startedAt: now, changedAt: now },
-      produced: { skillVersion: "first-shoot/1", model: "creator choice", thresholdsVersion: "n/a" },
-      createdAt: now,
-    });
-    await ctx.db.patch(c._id, {
-      starterIdea: ideaId, creativeChangedAt: now, creativePrefs: { minutes: a.minutes, camera: a.camera, updatedAt: now }, updatedAt: now,
-    });
-    await recordAction(ctx, { creatorId: c._id, kind: "idea.start", objectId: ideaId, summary: "chose a three-shot first video" });
+    const ideaId = await save(ctx, c, { ...a, subject }, plan, true);
     return { ok: true, ideaId };
+  },
+});
+
+/** Only one topic reply, directly following the first invitation. The reply
+ * and the project are admitted in one transaction, scoped to this contact
+ * revision. A competing app action, stale worker or command must not create
+ * a second plan. Unrecognized responses go to normal conversation. */
+export const fromText = internalMutation({
+  args: { creatorId: v.id("creators"), messageId: v.id("messages") },
+  returns: v.boolean(),
+  handler: async (ctx, a): Promise<boolean> => {
+    const c = await ctx.db.get(a.creatorId);
+    if (
+      !c?.beta ||
+      !c.channel.paired ||
+      c.channel.kind !== "imessage" ||
+      c.handles.tiktok ||
+      !["active", "trialing", "comped"].includes(c.plan.status)
+    )
+      return false;
+    const replyKey = `first-shot:${a.messageId}`;
+    if (
+      await ctx.db
+        .query("messages")
+        .withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", a.creatorId).eq("dedupeKey", replyKey))
+        .first()
+    )
+      return true;
+    if (c.starterIdea || c.channel.optedOutAt !== undefined || pausedByThem(c)) return false;
+    const rows = (
+      await ctx.db
+        .query("messages")
+        .withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id))
+        .order("desc")
+        .take(12)
+    ).reverse();
+    const prior = rows.filter((m) => m.direction === "out" && !m.withdrawnAt).at(-1);
+    const last = rows.at(-1);
+    if (
+      !prior ||
+      !last ||
+      last._id !== a.messageId ||
+      prior.memoryExcludedAt ||
+      prior.failedReceiptAt ||
+      !prior.deliveredAt ||
+      prior.surface !== "imessage" ||
+      (prior.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ||
+      last._creationTime < prior._creationTime ||
+      Date.now() - prior._creationTime > 24 * 60 * 60_000
+    )
+      return false;
+    const initial = prior.kind === "hello" && prior.dedupeKey === `hello:${c._id}` && prior.body === FIRST_INVITE;
+    const example = prior.dedupeKey?.startsWith("first-shot:") && prior.body === FIRST_EXAMPLE;
+    if (!initial && !example) return false;
+    const incoming = burstOf(rows, last._id);
+    if (
+      !incoming.length ||
+      incoming.length > 3 ||
+      incoming.at(-1)?._id !== last._id ||
+      incoming.some(
+        (m) =>
+          m.kind !== "inbound" ||
+          m.surface !== "imessage" ||
+          m.direction !== "in" ||
+          m.fileId ||
+          m.fileMime ||
+          m.draftIncomingUntil ||
+          m.draftIssue ||
+          m.withdrawnAt ||
+          m.memoryExcludedAt ||
+          (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0),
+      )
+    )
+      return false;
+    const choice = firstAnswer(incoming.map((m) => m.body).join("\n"));
+    if (!choice || (example && "text" in choice && choice.text === FIRST_EXAMPLE)) return false;
+    if (
+      await ctx.db
+        .query("ideas")
+        .withIndex("by_creator_status", (q) => q.eq("creatorId", c._id).eq("status", "hearted"))
+        .first()
+    )
+      return false;
+    const plan = "scene" in choice ? firstShoot(choice.format, choice.subject, choice.camera, choice) : null;
+    const body =
+      "text" in choice
+        ? choice.text
+        : plan!.shots[0] +
+          (choice.camera === "voice"
+            ? " Add the voiceover after."
+            : choice.camera === "face"
+              ? " Say the opener to camera."
+              : "") +
+          " I saved all three shots in Today.";
+    const result = await ctx.runMutation(internal.core.messages.send, {
+      creatorId: c._id,
+      surface: "imessage",
+      kind: "reply",
+      proactive: false,
+      answering: last._id,
+      body,
+      dedupeKey: replyKey,
+    });
+    if (result.sent && plan && "scene" in choice) {
+      await save(ctx, c, { ...choice, minutes: 10 }, plan, false);
+    }
+    return true;
   },
 });

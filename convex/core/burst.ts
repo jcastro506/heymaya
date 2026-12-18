@@ -24,6 +24,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "./llm";
 import { REGISTRY } from "../agent/registry";
 import { classifyInbound } from "../agent/inbound";
+import { firstAnswer } from "../onboarding/firstText";
 
 /**
  * An explicit request for silence ends this exchange. It is distinct from STOP or
@@ -282,6 +283,11 @@ export const checkHush = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), text: v.string() },
   handler: async (ctx, a): Promise<{ hush: boolean }> => {
     try {
+      // A complete literal filming subject cannot be a request to pause.
+      // Skip the secondary model for that closed grammar only. A refusal,
+      // qualifier we don't recognize or additional sentence still gets checked.
+      const point = firstAnswer(a.text);
+      if (point && "scene" in point) return { hush: false };
       const busy = await ctx.runQuery(internal.core.burst.busyWith, { creatorId: a.creatorId, now: Date.now() });
       if (!mightBeHush(a.text, busy)) return { hush: false };
       const r = await callModel(ctx, { creatorId: a.creatorId, purpose: "hush_check", model: REGISTRY.screener.primary, messages: [{ role: "system", content: HUSH_PROMPT }, { role: "user", content: a.text.slice(0, 200) }], temperature: 0, maxTokens: 3, apiKey: process.env.OPENROUTER_API_KEY ?? "" });

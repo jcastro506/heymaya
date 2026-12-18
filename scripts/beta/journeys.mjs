@@ -27,7 +27,7 @@ function test(file, cohort) {
       "--maxWorkers=1",
       "--minWorkers=1",
       "--no-color",
-      ...(file === "transport" ? ["--reporter=json"] : []),
+      ...(file !== "cohort" ? ["--reporter=json"] : []),
     ],
     {
       cwd: root,
@@ -40,7 +40,7 @@ function test(file, cohort) {
   if (r.error) throw r.error;
   if (r.status !== 0) {
     // Inputs in these files are synthetic. Keep raw rows out of the aggregate report.
-    if (file === "transport") {
+    if (file !== "cohort") {
       try {
         const { testResults } = JSON.parse(r.stdout);
         for (const suite of testResults)
@@ -61,7 +61,7 @@ function test(file, cohort) {
     }
     const replay =
       cohort === undefined
-        ? "node_modules/.bin/vitest run tests/beta/journeys/transport.test.ts"
+        ? "node_modules/.bin/vitest run tests/beta/journeys/" + file + ".test.ts"
         : "node scripts/beta/journeys.mjs --cohort=" + cohort;
     throw Error("Reproduce using " + replay);
   }
@@ -114,10 +114,28 @@ assert.equal(totals.paired + totals.unpaired, totals.creators);
 assert.equal(totals.stopReceipts, totals.stopped);
 assert.equal(totals.duplicateStartsBlocked, totals.queuedFinds);
 assert.equal(totals.holds.other ?? 0, 0);
+assert(totals.plannedByText > 0 && totals.plannedInApp > 0);
+assert.equal(totals.plannedByText + totals.plannedInApp, totals.firstShoots);
+const initial = JSON.parse(test("firstText"));
+assert(
+  initial.success && initial.numPassedTests > 0 && initial.numPassedTests === initial.numTotalTests,
+  "first exchange failed or skipped",
+);
 const transport = JSON.parse(test("transport"));
 assert(transport.success && transport.numPassedTests > 0);
 assert.equal(transport.numPassedTests, transport.numTotalTests, "unsigned or skipped transport test");
 console.error("Passed " + transport.numPassedTests + " signed phone, failure and account checks");
 process.stdout.write(
-  JSON.stringify({ mode: "offline", revision: 2, seeds, totals, transportTests: transport.numPassedTests }, null, 2) + "\n",
+  JSON.stringify(
+    {
+      mode: "offline",
+      revision: 3,
+      seeds,
+      totals,
+      openingTests: initial.numPassedTests,
+      transportTests: transport.numPassedTests,
+    },
+    null,
+    2,
+  ) + "\n",
 );

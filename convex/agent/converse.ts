@@ -275,6 +275,16 @@ export const run = internalAction({
         if (handled) await deliverNow(ctx as never);
         return {ok:handled,reason:"pilot deals"};
       }
+      if (route.route === "text" && !args.handledNote &&
+          (prior?.kind === "hello" || prior?.dedupeKey?.startsWith("first-shot:"))) {
+        const handled = await ctx.runMutation(internal.onboarding.starter.fromText, {
+          creatorId: creator._id, messageId: target._id,
+        });
+        if (handled) {
+          await deliverNow(ctx as never);
+          return {ok: true, reason: "first shoot in Messages"};
+        }
+      }
     }
     // Specialist text routes return before the normal reply tail. Capture their decisions too.
     if (route.route === "text") await ctx.scheduler.runAfter(120_000, internal.agent.remember.afterTurn, { creatorId: creator._id, messageId: target._id });

@@ -489,6 +489,7 @@ export const beforePart = internalMutation({
       : (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ? "contact permission changed"
       : a.phone && (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage") ? "phone pairing changed"
       : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"
+      : c.beta && m.kind === "hello" && !m.proactive && await staleFirstText(ctx, c, m, now) ? "opening has passed"
       : await interruptedReply(ctx, m) ? "a newer message interrupted this reply"
       : m.proactive ? await startRule(ctx, c, m, now, m) : null;
     if (reason) {
@@ -817,3 +818,13 @@ export const exists = internalQuery({
   handler: async (ctx, a): Promise<boolean> =>
     Boolean(await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", a.creatorId).eq("dedupeKey", a.dedupeKey)).first()),
 });
+
+// A pairing response is requested, so it can answer a late-night signup.
+// Never deliver a delayed opener over a real conversation or after a pause.
+async function staleFirstText(ctx: QueryCtx, creator: Doc<"creators">, message: Doc<"messages">, now: number) {
+  if (pausedByThem(creator) || creator.channel.optedOutAt !== undefined || now - message.ts > 5 * 60_000) return true;
+  const rows = await ctx.db.query("messages").withIndex("by_creator_and_ts", q =>
+    q.eq("creatorId", creator._id)).order("desc").take(12);
+  return rows.some(row => row._creationTime > message._creationTime && !row.withdrawnAt &&
+    (row.direction === "in" && row.kind !== "pairing" || row.direction === "out" && row.kind === "reply"));
+}

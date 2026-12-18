@@ -26,7 +26,11 @@ async function setup(count: number) {
   }
   await w.settle();
   for (const c of users) {
-    expect(await c.app.query(api.onboarding.start.progress, {})).toMatchObject({ starter: true, paired: true, beta: true });
+    expect(await c.app.query(api.onboarding.start.progress, {})).toMatchObject({
+      starter: true,
+      paired: true,
+      beta: true,
+    });
     const history = await w.history(c);
     expect(history.map((m) => m.kind)).toEqual(["pairing", "hello"]);
     expect(history[1].deliveredAt).toBeDefined();
@@ -36,7 +40,9 @@ async function setup(count: number) {
 
 async function healthy(w: World) {
   const { queue, scheduled } = await w.audit();
-  expect(queue.filter((j) => !["succeeded"].includes(j.status)).map((j) => [j.kind, j.status, j.lastError])).toEqual([]);
+  expect(queue.filter((j) => !["succeeded"].includes(j.status)).map((j) => [j.kind, j.status, j.lastError])).toEqual(
+    [],
+  );
   expect(scheduled.length).toBeGreaterThan(0);
 }
 
@@ -51,7 +57,7 @@ describe("pilot via signed phone events", () => {
     expect(await w.incoming(a, "group", "What now?", { group: true })).toBe(200);
     expect(await w.incoming(a, "pair-1", a.body)).toBe(200);
     await w.settle();
-    expect(w.attempts).toHaveLength(4);
+    expect(w.attempts).toHaveLength(2);
     vi.setSystemTime(Date.now() + HOUR);
     for (const [c, text] of [
       [a, "What should I film today?"],
@@ -143,7 +149,7 @@ describe("signed queue races", () => {
     await w.settle();
     expect((await w.history(c)).map((m) => m.kind)).toEqual(["pairing", "hello"]);
     expect(w.attempts.map((a) => a.key.split(":")[0])).not.toContain("raw");
-    expect(w.attempts).toHaveLength(2);
+    expect(w.attempts).toHaveLength(1);
     await healthy(w);
   }, 20000);
 
@@ -192,7 +198,11 @@ describe("signed queue races", () => {
     expect((await b.app.query(api.ui.idea, { id: b.ideaId }))?.project?.stage).toBe("planned");
     expect(await b.app.query(api.ui.idea, { id: a.ideaId })).toBeNull();
     for (const c of [a, b])
-      expect((await w.history(c)).filter((m) => m.direction === "out" && !m.proactive && m.deliveredAt)).toHaveLength(1);
+      expect(
+        (await w.history(c)).filter(
+          (m) => m.direction === "out" && m.kind !== "hello" && !m.proactive && m.deliveredAt,
+        ),
+      ).toHaveLength(1);
     await healthy(w);
   }, 20000);
 });
@@ -296,7 +306,11 @@ describe("signed phone media through the job queue", () => {
     expect(
       q.every(
         (e) =>
-          e.creatorId === a.creatorId && e.vendor === "gemini" && e.succeeded && e.completionTokens === 100 && e.costUsd > 0,
+          e.creatorId === a.creatorId &&
+          e.vendor === "gemini" &&
+          e.succeeded &&
+          e.completionTokens === 100 &&
+          e.costUsd > 0,
       ),
     ).toBe(true);
     const rows = await w.history(a);
@@ -449,7 +463,9 @@ describe("permission changes in flight", () => {
       [a.phone, undefined],
       [b.phone, a.creatorId],
     ] as const)
-      expect((await w.t.action(internal.core.imessage.sendRaw, { to, owner, text: "Old confirmation" })).ok).toBe(false);
+      expect((await w.t.action(internal.core.imessage.sendRaw, { to, owner, text: "Old confirmation" })).ok).toBe(
+        false,
+      );
     expect(w.downloads.size).toBe(0);
     expect(w.counters()).toMatchObject({
       attempts: afterStop.attempts,
@@ -545,7 +561,8 @@ describe("writer outage while two creators are waiting", () => {
     expect(ledger.length).toBeLessThanOrEqual(6);
     expect(
       ledger.every(
-        (e) => e.vendor === "openrouter" && !e.succeeded && e.costSource === "unknown" && e.failureKind === "provider_error",
+        (e) =>
+          e.vendor === "openrouter" && !e.succeeded && e.costSource === "unknown" && e.failureKind === "provider_error",
       ),
     ).toBe(true);
     errors.mockRestore();
@@ -592,15 +609,30 @@ describe("late provider events", () => {
       w,
       users: [a, b],
     } = await setup(2);
+    // A pilot opener is now one bubble. Exercise an explicit two-bubble
+    // answer as well so a provider failure of a later part is still covered.
+    const second = await w.t.mutation(internal.core.messages.send, {
+      creatorId: b.creatorId,
+      surface: "imessage",
+      body: "Try the wide shot first.\n---\nThen hold the close-up.",
+      proactive: false,
+      kind: "reply",
+      dedupeKey: "multipart-regression",
+    });
+    check(second.messageId && second.sent, "missing multipart reply");
+    await w.t.run((ctx) =>
+      ctx.scheduler.runAfter(0, internal.core.scheduler.drainJobs, { kinds: ["deliver_message"] }),
+    );
+    await w.settle();
     const before = w.attempts.length;
     const rows = [];
     for (const [c, index, code] of [
       [a, 0, 3001],
       [b, 1, 2024],
     ] as const) {
-      const hello = (await w.history(c))[1];
-      rows.push(hello._id);
-      const receipt = w.accepted.get(hello._id + ":" + index);
+      const row = index === 0 ? (await w.history(c))[1]._id : second.messageId;
+      rows.push(row);
+      const receipt = w.accepted.get(row + ":" + index);
       check(receipt, "missing bubble");
       vi.setSystemTime(Date.now() + HOUR);
       const failed = {

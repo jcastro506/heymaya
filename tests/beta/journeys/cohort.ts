@@ -36,6 +36,24 @@ const subjects = [
   "my desk",
   "the morning walk",
 ];
+const openingSubjects = [
+  "my chipped mug",
+  "a messy desk",
+  "my iced coffee",
+  "my new sneakers",
+  "a cat",
+  "my breakfast",
+  "my workout mat",
+  "this lipstick",
+  "my sketchbook",
+  "a morning routine",
+  "my cold brew",
+  "this bag",
+  "my bookshelf",
+  "my guitar",
+  "a snack",
+  "my sleepy dog",
+];
 const candidate = ["scout", "comment", "review", "trend", "post_read", "for_you", "plan", "checkin"] as const;
 const formats = ["change", "routine", "pick"] as const;
 const cameras = ["face", "hands", "voice"] as const;
@@ -105,6 +123,7 @@ function attendance(c: Account, seed: number) {
     timezone,
     quietHours,
     connected,
+    textFirst: connected && profile !== "quiet" && (seed + c.seat * 11) % 7 !== 0,
     brief,
     film,
     post,
@@ -131,6 +150,8 @@ function report() {
     unpaired: 0,
     paired: 0,
     firstShoots: 0,
+    plannedByText: 0,
+    plannedInApp: 0,
     briefRetries: 0,
     foreignRequestsBlocked: 0,
     staleChangesBlocked: 0,
@@ -240,7 +261,8 @@ async function enroll(w: World, seed: number, seats: number, counts: Counts) {
       (await app.mutation(api.ui.updateSettings, { pace: person.pace, quietHours: person.quietHours })).ok,
       "settings failed",
     );
-    if (profile !== "dropoff") {
+    if (profile !== "dropoff" && !person.textFirst) {
+      counts.plannedInApp++;
       const first = await app.mutation(api.onboarding.starter.create, brief);
       check(first.ok && first.ideaId, "missing first shoot");
       person.idea = first.ideaId;
@@ -265,6 +287,44 @@ async function enroll(w: World, seed: number, seats: number, counts: Counts) {
     if (seat % 5 === 0) await w.settle();
   }
   await w.settle();
+  // New invitees can go straight to Messages. Alternate between actual
+  // subjects, one-off camera preferences and replayed carrier envelopes.
+  // Keep a smaller cohort using the optional native planner for comparison.
+  const direct = people.filter((c) => c.textFirst);
+  for (let batch = 0; batch < direct.length; batch += 5) {
+    const group = direct.slice(batch, batch + 5);
+    vi.setSystemTime(Date.now() + 5_000);
+    for (const c of group) {
+      const opening = (await w.history(c)).at(-1);
+      check(opening?.kind === "hello" && opening.deliveredAt && !opening.body.includes("---"), "missing opening");
+      const subject = openingSubjects[(c.seat * 11 + seed) % openingSubjects.length];
+      const text = subject + ", " + { hands: "hands only", face: "on camera", voice: "voiceover" }[c.brief.camera];
+      const id = "subject-" + c.seat;
+      check((await w.incoming(c, id, text)) === 200, "subject rejected");
+      if (c.seat % 3 === 0) {
+        check((await w.incoming(c, id, text, { eventId: "retry-" + id })) === 200, "subject replay rejected");
+        counts.duplicateEvents++;
+      }
+    }
+    await w.settle();
+    for (const c of group) {
+      const projects = await c.app.query(api.ui.ideas, {});
+      check(projects?.length === 1, failAt(c, 0, "one text should produce one plan"));
+      c.idea = projects[0].id;
+      const opened = await c.app.query(api.ui.idea, { id: c.idea });
+      const reply = (await w.history(c)).at(-1);
+      check(opened?.project?.stage === "planned" && opened.shotList?.split("\n").length === 4, "incomplete phone plan");
+      check(
+        reply?.kind === "reply" && reply.deliveredAt && reply.body.startsWith(opened.shotList.split("\n")[0]),
+        "phone/app mismatch",
+      );
+      const retry = await c.app.mutation(api.onboarding.starter.create, c.brief);
+      check(retry.ideaId === c.idea, "the native planner overwrote the phone plan");
+      counts.plannedByText++;
+      counts.firstShoots++;
+      counts.briefRetries++;
+    }
+  }
   if (seats === SEATS) {
     check((await w.t.action(internal.onboarding.beta.issue, {})) === null, "51st seat opened");
     counts.capacityChecks++;
@@ -306,7 +366,10 @@ async function work(c: Person, day: number, counts: Counts) {
     check((await mark()).ok && (await mark()).ok, failAt(c, day, "post replay failed"));
     const view = await c.app.query(api.ui.idea, { id: ideaId });
     check(!!view?.postedAt && !view.project && !view.matchedPostId, failAt(c, day, "user report mislabelled"));
-    check(!(await c.app.mutation(api.ui.project, { ideaId, stage: "planned" })).ok, failAt(c, day, "posted work reopened"));
+    check(
+      !(await c.app.mutation(api.ui.project, { ideaId, stage: "planned" })).ok,
+      failAt(c, day, "posted work reopened"),
+    );
     counts.postRetries++;
   };
   if (c.profile === "returner" && day === 1) {
@@ -364,7 +427,10 @@ async function controls(w: World, people: Person[], day: number, counts: Counts)
     const say = stop ? "STOP" : resume ? "RESUME" : c.diary[day].question;
     check((await w.incoming(c, id, say)) === 200, failAt(c, day, "input refused"));
     if (stop || c.diary[day].replay) {
-      check((await w.incoming(c, id, say, { eventId: "redelivery-" + id })) === 200, failAt(c, day, "redelivery refused"));
+      check(
+        (await w.incoming(c, id, say, { eventId: "redelivery-" + id })) === 200,
+        failAt(c, day, "redelivery refused"),
+      );
       counts.duplicateEvents++;
     }
     events++;
@@ -380,7 +446,9 @@ async function controls(w: World, people: Person[], day: number, counts: Counts)
     const settings = await c.app.query(api.ui.settings, {});
     const stopped = day === c.optOut;
     check(
-      settings && settings.optedOut === stopped && settings.paused === (stopped || (c.profile === "pause" && day === 3)),
+      settings &&
+        settings.optedOut === stopped &&
+        settings.paused === (stopped || (c.profile === "pause" && day === 3)),
       failAt(c, day, "pause state did not reach the app"),
     );
     if (stopped) {
@@ -481,7 +549,7 @@ function verifyContacts(c: Person, rows: Doc<"messages">[], counts: Counts) {
   const greetings = out.filter((m) => m.kind === "hello");
   check(greetings.length === Number(c.connected), failAt(c, 0, "missing or duplicate greeting"));
   counts.setupMessages += greetings.length;
-  counts.answeredMessages += out.filter((m) => !m.proactive).length;
+  counts.answeredMessages += out.filter((m) => !m.proactive && m.kind !== "hello").length;
   counts.inboundRows += rows.filter((m) => m.direction === "in").length;
   const finds = rows.filter((m) => m.direction === "out" && m.proactive && !m.request && m.kind !== "hello");
   const delivered = finds.filter((m) => m.deliveredAt !== undefined).sort((a, b) => a.deliveredAt! - b.deliveredAt!);
@@ -617,14 +685,20 @@ async function inspect(w: World, people: Person[], days: number, counts: Counts)
     counts.exportPages++;
     check(counts.exportPages < 150, "pagination loop");
   } while (after);
-  check(exportedMessages === dump.messages.length && exportedIdeas === expected.size, "export pagination omitted records");
+  check(
+    exportedMessages === dump.messages.length && exportedIdeas === expected.size,
+    "export pagination omitted records",
+  );
   counts.exports++;
   const purge = people.find((c) => c.profile === "stop")!;
   const attempts = w.attempts.length;
   check((await purge.app.mutation(api.account.deletion.requestDelete, { confirm: "DELETE" })).ok, "delete rejected");
   await w.settle();
   check(w.attempts.length === attempts, "contact after deletion");
-  check(!(await w.t.run((ctx) => ctx.db.get(purge.creatorId))) && !(await w.history(purge)).length, "incomplete deletion");
+  check(
+    !(await w.t.run((ctx) => ctx.db.get(purge.creatorId))) && !(await w.history(purge)).length,
+    "incomplete deletion",
+  );
   check(!(await purge.app.query(api.ui.idea, { id: purge.idea! })), "deleted data visible");
   check(!!(await sample.app.query(api.ui.idea, { id: sample.idea! })), "neighbor harmed by deletion");
   counts.purged++;

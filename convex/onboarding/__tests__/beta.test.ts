@@ -92,7 +92,7 @@ describe("private invitation and first shoot", () => {
     expect(await a.mutation(api.onboarding.starter.create, brief)).toEqual(first);
     expect((await b.query(api.ui.ideas, {}))).toHaveLength(0);
     expect((await a.query(api.ui.ideas, {}))).toHaveLength(1);
-    expect(await a.query(start.progress, {})).toMatchObject({ posts: 0, starter: true, firstShot: expect.stringContaining("my desk") });
+    expect(await a.query(start.progress, {})).toMatchObject({ posts: 0, starter: true, firstShot: expect.stringContaining("your desk") });
     expect(await a.query(start.reading, {})).toBeNull();
     const link = await a.mutation(api.core.pairing.createPairingLink, {});
     expect(link.ok).toBe(true);
@@ -104,7 +104,7 @@ describe("private invitation and first shoot", () => {
     await t.action(internal.onboarding.hello.send, { creatorId });
     const messages = await t.run(ctx => ctx.db.query("messages").collect());
     expect(messages).toHaveLength(1);
-    expect(messages[0].body).toContain("my desk");
+    expect(messages[0].body).toContain("your desk");
     expect(messages[0].body).not.toMatch(/watching your posts|connect your TikTok/i);
     expect((await t.run(ctx => ctx.db.query("jobs").collect())).map(j => j.kind)).not.toContain("first_read");
     expect(await a.query(start.progress, {})).toMatchObject({ paired: true, starter: true });

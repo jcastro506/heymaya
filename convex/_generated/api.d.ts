@@ -234,6 +234,7 @@ import type * as onboarding_evidence from "../onboarding/evidence.js";
 import type * as onboarding_firstGlance from "../onboarding/firstGlance.js";
 import type * as onboarding_firstGlanceRules from "../onboarding/firstGlanceRules.js";
 import type * as onboarding_firstRead from "../onboarding/firstRead.js";
+import type * as onboarding_firstText from "../onboarding/firstText.js";
 import type * as onboarding_firstWeekMetrics from "../onboarding/firstWeekMetrics.js";
 import type * as onboarding_hello from "../onboarding/hello.js";
 import type * as onboarding_hold from "../onboarding/hold.js";
@@ -542,6 +543,7 @@ declare const fullApi: ApiFromModules<{
   "onboarding/firstGlance": typeof onboarding_firstGlance;
   "onboarding/firstGlanceRules": typeof onboarding_firstGlanceRules;
   "onboarding/firstRead": typeof onboarding_firstRead;
+  "onboarding/firstText": typeof onboarding_firstText;
   "onboarding/firstWeekMetrics": typeof onboarding_firstWeekMetrics;
   "onboarding/hello": typeof onboarding_hello;
   "onboarding/hold": typeof onboarding_hold;
