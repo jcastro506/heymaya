@@ -1,5 +1,7 @@
 # Beta delivery record
 
+**[Membership proposal](MEMBERSHIP.md)** · The pilot remains free for up to 50 adults. The proposed offer afterward is one $19.99 monthly membership with all features. No price is live for the pilot and nobody converts automatically.
+
 Read [the plan](PLAN.md) first. This log distinguishes source changes from deployment and evidence. All times are UTC on 16 December 2026 unless otherwise noted. No distribution or invitations implied.
 
 ## 0 · Setup and baseline
@@ -38,7 +40,7 @@ The 20-case development run expert-1797394764277 completed. Existing rubric 18/2
 
 ## Single membership · scope update
 
-Every new pilot pass now unlocks all tools, using the existing full entitlement internally. Invited creators see one complimentary Maya membership with no upgrade or checkout. The media kit begins private. Brand discovery waits for interest. Pilot email sending is off even when a paid deployment enables it. No change to legacy subscriptions or prices. The 215 focused onboarding, payments and partnership tests passed. Paid economics will be reported separately.
+Every new pilot pass now unlocks all tools, using the existing full entitlement internally. Invited creators see one complimentary Maya membership with no upgrade or checkout. The media kit begins private. Brand discovery waits for interest. Pilot email sending is off even when a paid deployment enables it. No change to legacy subscriptions or prices. The 215 focused onboarding, payments and partnership tests passed.
 
 ## 4 · A brief someone can use
 
@@ -131,7 +133,7 @@ The same original eight-second file returned all four correct intervals again. O
 
 ### Phone, app and operating checks · December 17
 
-- The [cost model](ECONOMICS.md) evaluates 48 combinations of volume, purchasing assumptions and fees. One membership is the working hypothesis. No price was activated. Vendor receipts, estimates, omitted costs and unknowns have separate meanings. Operator reporting requires the configured Clerk subject, suppresses small groups and omits creator content.
+- The [historical cost model](ECONOMICS.md) evaluated 48 combinations of volume, purchasing assumptions and fees. No price was activated. Vendor receipts, estimates, omitted costs and unknowns have separate meanings. Operator reporting requires the configured Clerk subject, suppresses small groups and omits creator content.
 - The folded M now appears in the app, website and contact assets. Inspect the [identity proof](../../design/brand/index.html). Today opens the current project at its next step. A new Ideas library separates unfinished, saved, new and passed material. You shows the actual messaging and filming choices. The simulator caught a swipe that also opened an idea. Verified both swipe directions, taps, filtering, the vertical scroll gesture and large type after fixing it. The library, filming and posting journeys used fictional data.
 - Ten project UI cases passed on iOS 18.2 and 26.5. The next ten library cases passed on iOS 18.2, with 39 focused native tests. Integrated archive at fbeccee6 passed guards, typecheck and 2,107 tests in 256 files with two pre-existing skips. Simulator evidence does not measure carrier delivery, real audience response or creator satisfaction.
 - [Sharing and widget isolation](SHARE.md), [Google permissions](GOOGLE_CALENDAR.md) and bounded cover reuse now follow the signed-in owner. Replacing or disconnecting the Google grant invalidates earlier work. Support requests no longer forward recent phone messages. The prior path could do so with a configured operator chat. We did not examine anyone's messages or establish that a forward occurred.
@@ -171,7 +173,7 @@ Remaining release evidence includes an independent quality review, current vendo
 - The built web app passed five pages at seven viewport sizes in Chromium and WebKit, including a 320-pixel phone. Separate checks covered keyboard operation, reduced motion, the landing demo, support, billing and use without scripts.
 - The [live-model exercise](EXPERT.md) used a development backend, isolated accounts and simulated delivery. The full run completed 20/20, with 13/20 passing the factual rubric, 13/20 tone, 11/20 both and three flagged for claims. After revisions, eight selected cases completed 8/8, with 5/8 passing the factual rubric, 4/8 tone, 3/8 both and two flagged. Both runs used harness 3, rubric 9. These different samples cannot establish an improvement. Neither is a creator study.
 - The two flags prompted another revision. A broad growth question with a clear measured difference can use sample sizes and typical duration directly. This avoids paid transcript and writing calls, and makes the lack of growth evidence explicit. The new comparison passed both judges on a fresh run. For draft feedback the old harness missed observations saved directly to the attachment. Harness 4 checks for them before falling back to a prediction. The historical results stand. A human should review unsupported observations and judge usefulness independently.
-- The [operator report](USAGE.md) covers opt-in milestones, week-four returns and shared public reads. The [price study](ECONOMICS.md) compares one membership across volumes, fee assumptions and real provider samples. The invitation pilot remains complimentary. Model and cost estimates need live provider limits, billing and creator feedback.
+- The [operator report](USAGE.md) covers opt-in milestones, week-four returns and shared public reads. The [earlier price study](ECONOMICS.md) compared one membership across volumes, fee assumptions and real provider samples. The invitation pilot remains complimentary. Model and cost estimates need live provider limits, billing and creator feedback.
 
 Keep enrollment closed during [staging verification](STAGING.md). Physical device and TestFlight checks, live phone and attachment delivery, TikTok authorization and a supervised creative review remain separate from these results.
 
@@ -209,4 +211,10 @@ Keep enrollment closed during [staging verification](STAGING.md). Physical devic
 - [PR 484](https://github.com/jcastro506/heymaya/pull/484) reached closed staging at `6d900025`. The live Messages check returned a timestamp and allowed signals, then reused the result on a repeat click. Weekly costs and small-group suppression worked together. The new action and eight other signed-out calls returned no data. All 28 app signatures and 12 app links matched.
 - [Draft feedback](DRAFTS.md) now includes the on-screen or spoken line in a private reaction when available. A rejected set of options can become one checked caption on the existing rewrite. The creator remains the editor.
 - In two consecutive live development reruns of the same two drafts, the explicit request got a useful suggestion and caption once, then a refusal. Both attempts used one watch, one initial generation, one rewrite and two reviews for that request. Neither two-case run received a combined pass under the existing rubric. Its extra caption and music expectations matter, and a refusal still misses the creator’s request.
-- On the final repeat, both cases passed the factual threshold, neither passed tone and the judges flagged zero claims. The direct request received a specific suggestion and a single caption after one rewrite. The existing checks also flagged emoji use and the caption ending. Keep these small repeats separate from the 20-case score. Local tests passed 3,232 cases in 295 files, with two earlier skips.
+- On the final repeat, both cases passed the factual threshold, neither passed tone and the judges flagged zero claims. The direct request received a specific suggestion and a single caption after one rewrite. The existing checks also flagged emoji use and the caption ending. Keep these small repeats separate from the 20-case score.
+
+## Closed staging and membership scope · December 18
+
+- [PR 485](https://github.com/jcastro506/heymaya/pull/485) merged into closed staging at `dfae1118`. Local tests passed 3,232 cases across 295 files, with two earlier skips. Separate runs passed all 63 simulator journeys and 167 native tests.
+- Enrollment stays paused. Confirm [line health](OPERATIONS.md#closed-pilot), installation on an authorized iPhone, a live Messages round trip and [external beta approval](APPLE_HANDOFF.md#before-inviting-creators) before inviting the first five adults.
+- The [membership estimate](MEMBERSHIP.md) now covers only model usage (routed tokens, direct Gemini video review and embeddings), Zernio, ScrapeCreators and Linq iMessage. Linq uses estimated line and contact costs until a complete quote replaces them. Router funding, payment fees and all other expenses are excluded.

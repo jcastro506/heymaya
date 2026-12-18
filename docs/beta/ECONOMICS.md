@@ -1,12 +1,21 @@
-# One membership for Maya
+# Membership costs and historical scenarios
 
-**Keep the first 50 adult places free.** Include all features that are ready, with optional brand work and no card, trial or automatic renewal. Keep existing paid subscriptions and identifiers intact. These scenarios make no changes to billing, external accounts or release settings.
+**[Current membership proposal](MEMBERSHIP.md)** · Keep the invitation pilot free for up to 50 adults. Afterward, test **one $19.99 monthly membership** with all features. The price is not live. No card or automatic paid conversion applies to the pilot.
 
-**After the pilot, test willingness to pay $29.99 monthly for one membership.** This is an internal hypothesis. Before publishing a price, verify the phone contract, distribution terms and costs for people who actually use the product. Ask about the value of a finished video and the price that would keep someone from returning. Include beginners and people who stopped posting. An audience interested in a free pilot may decline a paid product.
+The current estimate includes exactly four costs.
 
-The decision depends on the following three findings from the model.
+1. Model usage includes routed tokens, direct Gemini video review and embeddings.
+2. Zernio covers connected TikTok accounts.
+3. ScrapeCreators covers public research credits consumed.
+4. Linq iMessage uses a [planning estimate](../../scripts/beta/economics/inputs.mjs) of $260 a month for the first line, plus reserves of $260 per additional line and $0.50 per contact. A complete quote replaces all three amounts.
 
-- At 1,000 paying members, a conditional 15% Apple commission and bulk research credits, the estimated cost including reserves is **$6.94 per seat**. A $29.99 price leaves **61.9% of gross billings** after modeled payment fees and service costs. The planning target is 60%. At $24.99 the same workload leaves 57.2%. Choose that lower price if demand warrants it and service cost falls to **$6.2475 or less** per payer.
+Exclude router funding, payment fees and every other expense. The amount left after these four costs still has to cover the rest of the business.
+
+## Historical full-service scenarios
+
+The earlier model below tested a $29.99 monthly price and alternatives against a broader operating budget. Its fees, reserves, margins and calculator defaults belong to that exercise only. Use [Membership](MEMBERSHIP.md) for the current calculation.
+
+- At 1,000 paying members, a conditional 15% Apple commission and bulk research credits, the estimated cost including reserves is **$6.94 per seat**. A $29.99 price leaves **61.9% of gross billings** after modeled payment fees and service costs. The planning target was 60%. At $24.99 the same workload leaves 57.2%.
 - With the standard first-year 30% Apple commission, $29.99 leaves **46.9%**. A 60% target permits just **$2.999** of service cost. Confirm the route and eligibility before promising a margin. The mathematical $69.39 target price in that case is an affordability warning.
 - The long tail matters more than a cheaper writer. A mix with 5% extreme use and 20% heavy use drops the modeled margin to **44.8%**. Slowing background work alone lifts it to 47.9%. If this mix materializes, review optional spending and quality with creators before charging. Keep direct help, consent, export, deletion and support available.
 
@@ -26,7 +35,7 @@ A 30-day window beginning December 17 starts with five people, reaches 15 on day
 
 The staged case includes 1,235 creator-days, about 1,380 source minutes, 26 GB of private uploads and 7,185 inbound and outbound parts. These are workload assumptions. Its $706.70 comprises $338.25 of recurring prices, $268.45 of modeled usage and $100 of reserves. For the same assumptions without the $260 phone plan and $25 contact reserve, the remaining service allocation is $421.70. Add the complete phone quote once it is available. The 50-person pilot has zero revenue. A margin percentage and break-even price do not apply.
 
-**Proposed operating envelope** — Set aside $900 for the staged month once supplier terms are confirmed. Review the projection at $630 and again at $765. If the projected cash need exceeds $900, hold new admissions, investigate unknown costs and reduce low-value background refreshes first. Keep already promised work available. This is a suggested operating decision, with no automatic stop or spending authorization. The heavy case shows how easily the envelope could be exceeded. The estimate excludes team time, support labor, taxes and other unpriced items below.
+**Historical budget example** — The staged month assumed $900, with reviews at $630 and $765. The heavy case exceeded that amount. The estimate excluded team time, support labor, taxes and other unpriced items below. It did not authorize spending or set an automatic stop.
 
 The staged forecast uses about 38,770 research credits. Two retail packs leave 11,229 credits after rounding up expected use. Exceeding that balance would require another $47. Carry unused credits forward and check the balance before onboarding the next group.
 
@@ -51,7 +60,7 @@ Edit the [named assumptions](../../scripts/beta/economics/inputs.mjs) to replace
 
 ## What a paid seat has to cover
 
-In this section every seat pays $29.99 a month unless indicated. The comparison uses the conditional 15% Apple fee, one US workspace, 10% new accounts, 20% connected analytics accounts and the mixed profile. All seats are paired, every one participates, and all scheduled work remains on. No price or top-up override is assumed. January 1, 2027 starts the paid window.
+This historical comparison assumed $29.99 a month per seat unless indicated, a conditional 15% Apple fee, one US workspace, 10% new accounts, 20% connected analytics accounts and the mixed profile. All seats were modeled as paired and active, with scheduled work on. January 1, 2027 was the hypothetical start date.
 
 | Seats | Credit purchase | Monthly service | Cost per seat | Margin on gross | Break-even price | Price for 60% |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
