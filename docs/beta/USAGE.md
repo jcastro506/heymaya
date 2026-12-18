@@ -17,7 +17,7 @@ Volunteers at 7–27 days contribute their first seven days. Those at 28–34 da
 
 ## Check cost and reuse
 
-Closed staging has a $15 daily threshold for recorded costs. The panel warns at $12, or $84 of the seven-day $105 threshold. These are indicators on the report. They do not cap spending or send alerts. Fixed fees and unknown costs still need a separate reconciliation. The website counters and operator allowlist stayed off at the December 18 check.
+Closed staging has a $15 daily threshold for recorded costs. The panel warns at $12, or $84 of the seven-day $105 threshold. These are indicators on the report. They do not cap spending or send alerts. Fixed fees and unknown costs still need a separate reconciliation. The December 18 staging check used an explicitly authorized, verified Clerk account. An ordinary login could not see reports before the grant. After the grant, the same login could read seven-day costs and the masked pilot report. Signed-out reads still returned no records. The website counters stayed off.
 
 Choose **Last 7 complete days** for the previous seven full UTC days.
 

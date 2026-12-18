@@ -40,7 +40,11 @@ export const CRITIC_TIMEOUT_MS = 15_000;
 
 /** Catch the distinctive self-description example even when the model swaps its noun. */
 export const reusesVoiceExample = (text: string): boolean => /\byep[,.] software\b[\s\S]{0,120}\bstill watched\b/i.test(text);
-export const assertsUnprovenCause = (text: string): boolean => /\b(worked|performed|took off|blew up|went viral) because\b|\b(?:views?|shares?|likes?|new followers?) (?:just |solely )?(?:because of|thanks to)\b|\bwhich is why\b.{0,100}\b(views|reach|followers)\b|\bthat'?s (really )?how people (find|follow)\b|\bwhat actually pulls? people in\b|\bbrands will notice\b|\bwill (do well|perform|take off)\b/i.test(text);
+/** A measured outcome supports a comparison, never a claim about what caused it.
+ * Keep "I can't see views because the account is private" distinct from a
+ * quantified result or movement followed by a causal explanation. */
+const explainsOutcome = /\b(?:(?:\d+(?:[.,]\d+)*[km]?|thousand|million|billion) (?:views?|shares?|likes?|(?:new )?followers?)|(?:views|shares|likes|followers) (?:rose|fell|dropped|spiked|doubled|tripled|went through the roof)) (?:just |solely )?because\b/i;
+export const assertsUnprovenCause = (text: string): boolean => explainsOutcome.test(text) || /\b(worked|performed|took off|blew up|went viral) because\b|\b(?:views?|shares?|likes?|new followers?) (?:just |solely )?(?:because of|thanks to)\b|\bwhich is why\b.{0,100}\b(views|reach|followers)\b|\bthat'?s (really )?how people (find|follow)\b|\bwhat actually pulls? people in\b|\bbrands will notice\b|\bwill (do well|perform|take off)\b/i.test(text);
 /** A hedge doesn't turn a speculative ranking mechanism or account verdict into evidence. */
 export function inventedRanking(text:string) {
   return /\b(?:tiktok|the algorithm|the platform) (?:might |will |is |has |only |usually |probably |tends to |can |apparently |likely |often |generally |typically |just |still )*(?:rank(?:s|ed|ing)?|test(?:s|ed|ing)?|punish(?:es|ed|ing)?|penaliz\w*|bur(?:y|ied|ies)|push(?:ed|es|ing)?|suppres\w*|reward(?:s|ed|ing)?|reset(?:s|ting)?)\b|\bdistribution (?:is )?(?:just )?reset(?:s|ting)?\b|\byou(?:['’]re| are) (?:almost |certainly |definitely |probably |clearly |not |being )*shadow[ -]?banned\b/i.test(text);

@@ -285,3 +285,9 @@ MAYA_WRITER_SET=second MAYA_WRITER_TRIAL=current npx vitest run --config tests/b
 ```
 
 Review the [operator report](USAGE.md) weekly. It can show counts, cost coverage and scheduled shared reads while withholding small groups. It cannot score the quality of a private conversation. Use voluntary feedback and controlled trials to assess that.
+
+### Metered development example · December 18
+
+The 20-case [Expert Bench](EXPERT.md) run on harness 4 used separate, unpaired test accounts. Their recorded service entries totaled **$0.17820** before evaluation judges. This includes $0.13833 in model calls routed through OpenRouter outside the review steps, $0.01835 in reply checks, $0.01213 in direct Gemini usage and $0.00940 in other entries. The 40 additional grading calls recorded $0.01514. The four line items are rounded independently.
+
+This is a trace of 98 service ledger entries for those test accounts. It excludes shared work without an account, carrier charges, fixed subscriptions and unrecorded costs. Some replies use deterministic code, public evidence can be cached and the cases are selected for evaluation. Do not turn that average into a monthly price. Reconcile real usage across the whole ledger and vendor statements as the pilot grows.
