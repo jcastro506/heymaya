@@ -27,3 +27,15 @@ it("renders withheld groups without claiming a draft, a useful reply or a phone 
   expect(html).toContain("Pairing status at opt-in is withheld");
   expect(html).not.toMatch(/<td>0<|undefined|null|helpful|opened|success/i);
 });
+
+it("shows week four returns with the original active denominator only for the full window",()=>{
+  const data = {entry:null,pairing:null,projectCreated:null,markedFilmed:null};
+  const retention = {firstWeek:15,returned:8};
+  const render = (horizon:7|28, value:typeof retention|null) =>
+    renderToStaticMarkup(createElement(OnboardingProgress,{data,horizon,retention:value}));
+  expect(render(7,retention)).not.toContain("Week four");
+  expect(render(28,retention)).toContain("8 of 15 creators who worked on a video in days 1–7 did so again in days 22–28");
+  const withheld = render(28,null);
+  expect(withheld).toContain("return counts are withheld");
+  expect(withheld).not.toMatch(/0 of|undefined|null/);
+});

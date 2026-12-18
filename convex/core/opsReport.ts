@@ -48,7 +48,6 @@ const usd = (n: number) => Math.round(n * 1e9) / 1e9;
 const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
 
 class Bucket {
-  private owners = new Set<string>();
   private histogram = Array.from({length: LATENCY.length + 1}, () => 0);
   events = 0;
   outcomes = 0;
@@ -67,7 +66,6 @@ class Bucket {
   seconds = 0;
   durationSamples = 0;
   add(c: Observation) {
-    if (c.owner && this.owners.size < MIN_GROUP) this.owners.add(c.owner);
     this.events++;
     if (c.usd === null) this.unpriced++;
     // A returned credit count still needs a negotiated dollar conversion.
@@ -88,9 +86,6 @@ class Bucket {
       const i = LATENCY.findIndex(limit => c.latency! <= limit);
       this.histogram[i < 0 ? LATENCY.length : i]++;
     }
-  }
-  visible() {
-    return this.owners.size === 0 || this.owners.size >= MIN_GROUP;
   }
   private percentile(fraction: number) {
     if (!this.timeSamples) return null;
@@ -123,9 +118,15 @@ export function accumulator() {
   const vendors = new Map<Cost["vendor"], Bucket>();
   const groups = new Map<Observation["cohort"], Bucket>();
   const purposes = new Map<Observation["purpose"], Bucket>();
-  // Suppress the entire purpose partition when another visible breakdown
-  // would let someone isolate a small remainder by subtraction.
+  // Five owners in each vendor and each group can still leave a single
+  // person at their intersection. Count each owner once per cell across pages.
+  const serviceGroups = new Map<string, Set<string>>();
   const cells = new Map<string, Set<string>>();
+  function remember(map:Map<string,Set<string>>, key:string, owner:string) {
+    const owners = map.get(key) ?? new Set<string>();
+    if (owners.size < MIN_GROUP) owners.add(owner);
+    map.set(key, owners);
+  }
   function add(rows: Observation[]) {
     for (const row of rows) {
       fleet.add(row);
@@ -139,10 +140,9 @@ export function accumulator() {
       purpose.add(row);
       purposes.set(row.purpose, purpose);
       if (row.owner) {
-        const key = [row.vendor, row.cohort, row.purpose, Boolean(count(row.seconds))].join("/");
-        const owners = cells.get(key) ?? new Set<string>();
-        if (owners.size < MIN_GROUP) owners.add(row.owner);
-        cells.set(key, owners);
+        const serviceGroup = row.vendor + "/" + row.cohort;
+        remember(serviceGroups, serviceGroup, row.owner);
+        remember(cells, [serviceGroup, row.purpose, Boolean(count(row.seconds))].join("/"), row.owner);
       }
     }
   }
@@ -152,7 +152,7 @@ export function accumulator() {
     const budget: "unset"|"reached"|"watch"|"unknown"|"within" = !limitUsd ? "unset" : totals.knownUsd >= limitUsd ? "reached" :
       totals.knownUsd >= limitUsd * .8 ? "watch" : !complete || totals.unpriced ? "unknown" : "within";
     // Do not expose the complement of a small group through totals or another slice.
-    const visible = fleet.visible() && [...groups.values(), ...vendors.values()].every(b => b.visible());
+    const visible = [...serviceGroups.values()].every(owners => owners.size >= MIN_GROUP);
     const showPurposes = complete && visible && [...cells.values()].every(owners => owners.size >= MIN_GROUP);
     return {
       complete, limitUsd, budget, totals, breakdowns: visible,

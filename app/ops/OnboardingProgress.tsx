@@ -2,7 +2,9 @@ import type { PilotReport } from "@/convex/ops";
 
 type Window = NonNullable<PilotReport["week"]>;
 
-export function OnboardingProgress({data, horizon}: {data: Window["onboarding"]; horizon: Window["horizon"]}) {
+export function OnboardingProgress({data, horizon, retention}: {
+  data: Window["onboarding"]; horizon: Window["horizon"]; retention?: Window["retention"];
+}) {
   const rows = [
     ["New pairing", data.pairing],
     ["Project created", data.projectCreated],
@@ -29,5 +31,9 @@ export function OnboardingProgress({data, horizon}: {data: Window["onboarding"];
       “Marked filmed” requires a first footage report at that step. Skipping straight to editing doesn’t count.
       These steps can involve different projects. Earlier study records may lack these details.
       Work outside Maya may leave no evidence.</p>
+    {horizon === 28 && retention !== undefined && (retention ?
+      <p><strong>Week four</strong> · {retention.returned} of {retention.firstWeek} creators who worked on a video in days 1–7
+        did so again in days 22–28. This includes updating a project, sharing a draft or reporting a post.</p> :
+      <p>Week four return counts are withheld to protect small groups.</p>)}
   </>;
 }

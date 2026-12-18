@@ -229,10 +229,10 @@ export const countsPage = internalQuery({
     const page = await ctx.db
       .query("vendorHealth")
       .withIndex("by_vendor_at", (q) => q.eq("vendor", "scrapecreators").gte("at", a.since).lt("at", a.until))
-      .paginate({ cursor: a.cursor ?? null, numItems: 500 });
+      .paginate({ cursor: a.cursor ?? null, numItems: 500, maximumBytesRead: 1_000_000 });
     const counts = totals();
     for (const row of page.page) {
-      if (row.check !== "read" || !row.detail?.counts) continue;
+      if (row.check !== "read" || !row.detail?.counts || row.detail.creatorId !== undefined) continue;
       const job = row.detail.job;
       if (job === "sampler" || job === "sweep") merge(counts[job as keyof Summary], { ...row.detail.counts, batches: 1 });
     }

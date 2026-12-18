@@ -294,6 +294,49 @@ describe("pilot report",()=>{
       month:{participants:10,repeat:5,counts:{sharedDraft:5,posted:5,pass:null,open:null}}});
     expect(Object.keys(result.week!.counts)).toEqual([...marks]);
   });
+  it("compares creator work in weeks one and four of the same active grant",()=>{
+    const rows = group(20,28);
+    for (const [i,r] of rows.entries()) {
+      r.days = i<5 ? [{day:i===0?27:21,flags:["editing"]},{day:6,flags:["started"]}] :
+        i<10 ? [{day:0,flags:["sharedDraft"]},{day:20,flags:["ready"]},{day:21,flags:["editGuide"]},{day:28,flags:["posted"]}] :
+        i<15 ? [{day:7,flags:["started"]},{day:21,flags:["posted"]}] :
+        [{day:0,flags:["messageIn","open"]},{day:22,flags:["messageDelivered","suggestion"]}];
+    }
+    const report = pilotSummary(rows,25,start);
+    expect(report.month).toMatchObject({participants:20,repeat:15,retention:{firstWeek:10,returned:5}});
+    expect(report.week).toBeNull();
+    expect(pilotSummary(rows,25,start-1).week?.retention).toBeNull();
+    expect(pilotSummary(rows,25,start+7*DAY_MS).month).toBeNull();
+    expect(JSON.stringify(report.month?.retention)).not.toMatch(/private|since|day|creator|slot|revision/i);
+  });
+  it("counts distinct days even for duplicate flags and protects nested repeat totals",()=>{
+    const rows = group(15,28);
+    for (const [i,r] of rows.entries()) {
+      r.days = i<10 ? [{day:0,flags:["posted"]},{day:0,flags:["posted"]}] : [];
+      if (i<5) r.days.push({day:21,flags:["posted"]});
+    }
+    expect(pilotSummary(rows,20,start).month).toMatchObject({repeat:5,repeatPost:5,retention:{firstWeek:10,returned:5}});
+    rows[10].days = [{day:9,flags:["started"]},{day:10,flags:["editing"]}];
+    expect(pilotSummary(rows,20,start).month).toMatchObject({repeat:6,repeatPost:null,retention:null});
+  });
+  it.each([[10,4],[10,6],[21,5]])("withholds a sparse return, absence or entry complement for %i active and %i returning",(active,returned)=>{
+    const rows = group(25,28);
+    for (const [i,r] of rows.entries()) {
+      r.days = i<active ? [{day:0,flags:["started"]}] : [];
+      if (i<returned) r.days.push({day:21,flags:["posted"]});
+    }
+    expect(pilotSummary(rows,30,start).month?.retention).toBeNull();
+  });
+  it("withholds retention if a visible first-week milestone would reveal a small difference",()=>{
+    const rows = group(20,28);
+    for (const [i,r] of rows.entries()) {
+      r.days = i<15 ? [{day:i<10?0:8,flags:i<6?["started","projectCreated"]:["started"]}] : [];
+      if (i<5) r.days.push({day:21,flags:["sharedDraft"]});
+    }
+    const month = pilotSummary(rows,25,start).month!;
+    expect(month.onboarding.projectCreated?.timing?.firstDay).toBe(6);
+    expect(month.retention).toBeNull();
+  });
   it("measures each first observed milestone independently, including boundary days and missing evidence",()=>{
     const month = pilotSummary(milestones(),40,start).month!;
     const timing = {firstDay:5,restOfWeek:5,afterwards:5};

@@ -9,6 +9,7 @@ import type { PilotReport, Report } from "@/convex/ops";
 import type { Period } from "@/convex/core/opsReport";
 import type { Mark } from "@/convex/lib/usage";
 import { OnboardingProgress } from "./OnboardingProgress";
+import { DiscoverySummary } from "./DiscoverySummary";
 import "./ops.css";
 
 const periods = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 complete days"]] as const;
@@ -84,6 +85,7 @@ function Ledger() {
     {pending && <p role="status">Adding recorded usage…</p>}
     {error && <p role="alert">{error}</p>}
     {result && <CostReport report={result}/>}
+    {result && period === "week" && <DiscoverySummary counts={result.discovery}/>}
   </section>;
 }
 
@@ -180,7 +182,7 @@ function PilotWindow({report:r}:{report:NonNullable<PilotReport["week"]>}) {
   const published = r.counts.posted;
   return <div>
     <h3>First {r.horizon} days · {r.participants} creators</h3>
-    {r.onboarding && <OnboardingProgress data={r.onboarding} horizon={r.horizon}/>}
+    {r.onboarding && <OnboardingProgress data={r.onboarding} horizon={r.horizon} retention={r.retention}/>}
     <div className="ops-metrics">
       <div><span>Reported a post</span><strong>{published ?? "—"}</strong></div>
       <div><span>Work on multiple days</span><strong>{r.repeat ?? "—"}</strong></div>

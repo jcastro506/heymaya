@@ -2,7 +2,7 @@
  * fragments, arbitrary labels, billing identities or unbounded fleet scans. */
 import {v} from "convex/values";
 import {internal} from "./_generated/api";
-import {action, internalQuery, query} from "./_generated/server";
+import {action, internalQuery, query, type ActionCtx} from "./_generated/server";
 import {accumulator, bounds, budgetUsd, compactCost, type Observation} from "./core/opsReport";
 import {readRecent} from "./core/timedJobs";
 import {isOperator} from "./lib/operator";
@@ -44,7 +44,34 @@ export const ledgerPage = internalQuery({
 });
 
 type Summary = ReturnType<ReturnType<typeof accumulator>["result"]>;
-export type Report = Summary & {start: number; end: number; excludedOtherEnvironments: boolean};
+type Discovery = {successful:number; cached:number; upstream:number; subscriptions:number};
+export type Report = Summary & {start: number; end: number; excludedOtherEnvironments: boolean; discovery:Discovery|null};
+
+// Operational reads only. No source names, membership, creator-scoped requests
+// or per-job splits. Refuse a partial scan instead of extrapolating a hit rate.
+async function weeklyDiscovery(ctx:ActionCtx, since:number, until:number):Promise<Discovery|null> {
+  if (["spec","recorded"].includes(process.env.SCRAPE_FIXTURES ?? "")) return null;
+  let cursor:string|undefined;
+  const total = {successful:0,cached:0,upstream:0,subscriptions:0};
+  for (let i=0;i<4;i++) {
+    const page = await ctx.runQuery(internal.scout.discovery.countsPage,{since,until,cursor});
+    for (const c of [page.counts.sampler,page.counts.sweep]) {
+      if (c.successful > c.requested || c.successful > c.subscriptions || c.successful !== c.cached+c.upstream) return null;
+      total.successful += c.successful;
+      total.cached += c.cached;
+      total.upstream += c.upstream;
+      total.subscriptions += c.subscriptions;
+    }
+    if (!page.next) {
+      if (!Object.values(total).every(Number.isSafeInteger) || total.successful < 2*MIN_GROUP) return null;
+      const cells = [total.cached,total.upstream,total.subscriptions-total.successful];
+      return cells.some(n => n !== 0 && n < MIN_GROUP) ? null : total;
+    }
+    if (cursor === page.next) break;
+    cursor = page.next;
+  }
+  return null;
+}
 
 export const report = action({
   args: {period},
@@ -62,7 +89,11 @@ export const report = action({
       cursor = page.cursor;
     }
     const daily = budgetUsd(process.env.MAYA_LEDGER_DAILY_USD);
-    return {start, end, excludedOtherEnvironments, ...costs.result(complete, daily, days)};
+    // Discovery records belong to this deployment and have no environment
+    // column. A mixed ledger cannot establish a clean comparison.
+    const discovery = a.period === "week" && !excludedOtherEnvironments && complete ?
+      await weeklyDiscovery(ctx,start,end).catch(()=>null) : null;
+    return {start, end, excludedOtherEnvironments, discovery, ...costs.result(complete, daily, days)};
   },
 });
 
@@ -70,6 +101,10 @@ type Sample = Doc<"pilotUsage">;
 
 function maskedCount(total:number, n:number): number|null {
   return n >= MIN_GROUP && total-n >= MIN_GROUP ? n : null;
+}
+
+function smallRemainder(total:number|null, part:number|null) {
+  return total !== null && part !== null && total !== part && total-part < MIN_GROUP;
 }
 
 // Publish a partition only if every non-empty cell has enough people.
@@ -95,6 +130,23 @@ function milestone(days:Sample["days"][], mark:Mark, count:number|null, horizon:
   return {observed:count, noEvidence:days.length-count, timing:timing(first,horizon)};
 }
 
+const creatorWork = new Set<Mark>(["started","projectCreated","filmed","markedFilmed","editing","ready","sharedDraft","posted"]);
+
+// Compare the same volunteers in the first and fourth weeks of one grant.
+// Receiving an edit guide counts toward repeat work but cannot establish a return.
+function workRetention(workDays:number[][], repeat:number|null, milestones:ReturnType<typeof timing>[]) {
+  const active = workDays.filter(days => days.some(day => day < 7));
+  const firstWeek = maskedCount(workDays.length, active.length);
+  if (firstWeek === null) return null;
+  const returned = maskedCount(firstWeek, active.filter(days => days.some(day => day >= 21 && day < 28)).length);
+  if (returned === null) return null;
+  // Published first-week milestones are subsets of the denominator. Every
+  // return is also repeat work. Withhold both figures for a small remainder.
+  if (smallRemainder(repeat,returned)) return null;
+  if (milestones.some(t => t && smallRemainder(firstWeek,t.firstDay+t.restOfWeek))) return null;
+  return {firstWeek, returned};
+}
+
 function sliceOf(rows:Sample[], horizon:7|28) {
   if (rows.length < 2*MIN_GROUP) return null;
   const observations = rows.map(r => r.days.filter(d => Number.isInteger(d.day) && d.day >= 0 && d.day < horizon));
@@ -105,10 +157,7 @@ function sliceOf(rows:Sample[], horizon:7|28) {
   function protect(parent:Mark, children:Mark[]) {
     const total = counts[parent];
     if (total === null) return;
-    for (const child of children) {
-      const n = counts[child];
-      if (n !== null && total !== n && total-n < MIN_GROUP) counts[child] = null;
-    }
+    for (const child of children) if (smallRemainder(total,counts[child])) counts[child] = null;
   }
   protect("started",["projectCreated","filmed","markedFilmed","editing","ready"]);
   protect("filmed",["markedFilmed","editing","ready"]);
@@ -118,10 +167,12 @@ function sliceOf(rows:Sample[], horizon:7|28) {
   // subtraction from the published total would reveal a small complement.
   if (counts.posted === null || counts.linkedPost === null ||
       maskedCount(counts.posted,counts.linkedPost) === null) counts.linkedPost = null;
-  const posts = observations.map(days => days.filter(d => d.flags.includes("posted")).map(d => d.day));
+  const posts = observations.map(days => [...new Set(days.filter(d => d.flags.includes("posted")).map(d => d.day))]);
   const postDays = posts.map(days => Math.min(...days));
-  const repeat = observations.filter(days => days.filter(d => d.flags.some(m =>
-    ["started","filmed","editing","ready","posted","sharedDraft","editGuide"].includes(m))).length >= 2).length;
+  const workDays = observations.map(days => days.filter(d => d.flags.some(m => creatorWork.has(m))).map(d => d.day));
+  const repeat = maskedCount(rows.length, observations.filter((days,i) => new Set([
+    ...workDays[i], ...days.filter(d => d.flags.includes("editGuide")).map(d => d.day),
+  ]).size >= 2).length);
   // Only people who joined unpaired could have a first pairing in this
   // window. A later re-pair cannot count as a new onboarding success.
   const hasPair = (days:Sample["days"]) => days.some(d=>d.flags.includes("paired"));
@@ -140,20 +191,24 @@ function sliceOf(rows:Sample[], horizon:7|28) {
   const publishers = rows.filter((_,i) => posts[i].length > 0);
   const answered = (value: Sample["feeling"]) => publishers.filter(r => r.feeling === value).length;
   const reporting = counts.posted !== null && publishers.length >= 2*MIN_GROUP;
+  const firstPost = reporting ? timing(postDays,horizon) : null;
+  const projectCreated = milestone(observations,"projectCreated",counts.projectCreated,horizon);
+  const markedFilmed = milestone(observations,"markedFilmed",counts.markedFilmed,horizon);
+  const repeatPost = reporting ? maskedCount(publishers.length,posts.filter(p => p.length > 1).length) : null;
   return {
     horizon, participants:rows.length, counts,
-    repeat:maskedCount(rows.length,repeat),
+    repeat,
+    retention:horizon===28 ? workRetention(workDays,repeat,[firstPost,projectCreated?.timing ?? null,markedFilmed?.timing ?? null]) : null,
     appOnly:pairing ? maskedCount(rows.length,noPairing) : null,
     onboarding:{
       entry,
       pairing:milestone(eligible,"paired",pairing ? maskedCount(eligible.length,newlyPaired) : null,horizon),
-      projectCreated:milestone(observations,"projectCreated",counts.projectCreated,horizon),
-      markedFilmed:milestone(observations,"markedFilmed",counts.markedFilmed,horizon),
+      projectCreated, markedFilmed,
     },
-    repeatPost:reporting ? maskedCount(publishers.length,posts.filter(p => p.length > 1).length) : null,
+    repeatPost:smallRemainder(repeat,repeatPost) ? null : repeatPost,
     draftThenPosted:reporting && counts.sharedDraft !== null && maskedCount(counts.sharedDraft,draftThenPosted) !== null ?
       maskedCount(publishers.length,draftThenPosted) : null,
-    firstPost:reporting ? timing(postDays,horizon) : null,
+    firstPost,
     feeling:reporting ? partition({proud:answered("proud"),unsure:answered("unsure"),no:answered("no"),missing:answered(undefined)}) : null,
   };
 }
