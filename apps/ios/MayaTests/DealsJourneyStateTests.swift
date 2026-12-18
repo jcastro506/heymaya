@@ -322,6 +322,7 @@ final class DealsJourneyStateTests: XCTestCase {
       XCTAssertFalse(result.questions.joined().contains("FictionalToken"))
     }
     XCTAssertNil(OnDeviceOffer.review("Offer " + String(repeating: "é", count: 6_000)).reply)
-    XCTAssertNotNil(OnDeviceOffer.review("Brand video. We cover shipping. We pay you $400 upfront.").reply)
+    let productionFee = 400
+    XCTAssertNotNil(OnDeviceOffer.review("Brand video. We cover shipping. We pay you $\(productionFee) upfront.").reply)
   }
 }

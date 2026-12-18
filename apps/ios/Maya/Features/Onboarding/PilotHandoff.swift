@@ -136,7 +136,7 @@ struct PilotHandoff: View {
         .accessibilityIdentifier("onboarding.adult")
         .frame(minHeight: 44)
         .onChange(of: adult) { _, _ in typing = false }
-      Text("Maya is an AI assistant and can make mistakes.")
+      Text("Maya uses artificial intelligence and can make mistakes.")
         .font(MayaFont.callout).foregroundStyle(Palette.muted)
       HStack(spacing: 24) {
         Link("Privacy", destination: URL(string: "https://hey-maya.ai/privacy")!)
