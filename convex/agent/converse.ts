@@ -42,7 +42,7 @@ import { partnershipsOpen } from "../partnerships/store";
 import { intent as dealsIntent } from "../partnerships/pilotChat";
 import { respectEmojiHabit } from "./voice";
 import { clip } from "../lib/clip";
-import { sharedVideo } from "./sharedVideo";
+import { ownsResolvedVideo, sharedVideo } from "./sharedVideo";
 
 /**
  * On a plan without partnerships she says so once and never writes a pitch (live 2026-09-12: "yes send it"
@@ -320,9 +320,10 @@ export const run = internalAction({
         return { ok: true, reason: "could not expand short link" };
       }
       const prior=recent.filter(x=>x._id!==target._id && !x.withdrawnAt).at(-1);
-      const prompted=prior?.dedupeKey?.startsWith("boost-ask:") && target.ts-prior.ts<600_000 && /^https?:\/\/\S+$/i.test(target.body.trim());
+      const prompted=prior?.dedupeKey?.startsWith("boost-ask:") && prior.deliveredAt && !prior.failedReceiptAt &&
+        !prior.memoryExcludedAt && prior.deliveredAt <= Date.now() && target.ts-prior.ts<600_000 && /^https?:\/\/\S+$/i.test(target.body.trim());
       if (link.platform==="tiktok" && link.postId && (disclosedBoost(target.body) || prompted)) {
-        const answer = await ctx.runMutation(internal.core.learning.fromLink,{creatorId:creator._id,postId:link.postId,messageId:target._id});
+        const answer = await ctx.runMutation(internal.core.learning.fromLink,{creatorId:creator._id,postId:link.postId,url:link.url,messageId:target._id});
         await ctx.runMutation(internal.core.messages.send,{creatorId:creator._id,surface:creator.channel.kind??"imessage",
           body:answer.body,dedupeKey:"boost:"+target._id,proactive:false,answering:target._id,kind:"reply"});
         await deliverNow(ctx as never);
@@ -341,8 +342,8 @@ export const run = internalAction({
           return { ok: true, reason: "creator asked to link a post" };
         }
       }
-      const mine = route.own || Boolean(link.handle && link.handle === creator.handles.tiktok?.replace(/^@/,"").toLowerCase())
-        || (link.postId ? Boolean(await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId })) : false);
+      const mine = link.platform === "tiktok" ? ownsResolvedVideo(link,creator.handles.tiktok)
+        : route.own || (link.postId ? Boolean(await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId })) : false);
       const r = await ctx.runAction(internal.agent.opinion.run, { creatorId: creator._id, messageId: target._id, mode: mine ? "own" : "link", link });
       return { ok: r.ok, reason: r.reason };
     }

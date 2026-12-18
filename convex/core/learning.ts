@@ -7,6 +7,7 @@ import type { Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { internalQuery, type MutationCtx } from "../_generated/server";
 import { mutation, internalMutation } from "../lib/functions";
+import { matchOwnPost } from "./ideaActs";
 import { creatorForIdentity } from "./identity";
 import { normalReach } from "../connections/sync";
 import { normalViews, settled } from "./normal";
@@ -146,18 +147,23 @@ export const promotion = mutation({
 
 /** No model-selected post ID. A creator must send an exact link and disclose the boost. */
 export const fromLink = internalMutation({
-  args:{creatorId:v.id("creators"),postId:v.string(),messageId:v.id("messages")},
+  args:{creatorId:v.id("creators"),postId:v.string(),url:v.optional(v.string()),messageId:v.id("messages")},
   handler:async(ctx,a):Promise<Result>=>{
     const c=await ctx.db.get(a.creatorId);
     const m=await ctx.db.get(a.messageId);
     const fail={ok:false,body:"I can’t verify which of your posts to mark. You can select it in Your numbers."};
     if (!c || !validSource(c, m)) return fail;
-    const p=await ctx.db.query("ownPosts").withIndex("by_creator_post",q=>q.eq("creatorId",c._id)
-      .eq("platform","tiktok").eq("postId",a.postId)).first();
-    if (!p || (p.promotionChangedAt??0)>m.ts && p.promotedAt===undefined) return fail;
+    const links=m.body.match(/https?:\/\/\S+/gi);
+    if (links?.length!==1) return fail;
+    const submitted=links[0].replace(/[.,!?)]+$/,"");
+    const short=/^https:\/\/(?:(?:vm|vt)\.tiktok\.com\/|(?:www\.|m\.)?tiktok\.com\/t\/)[\w-]+\/?(?:[?#].*)?$/i.test(submitted);
+    const p=await matchOwnPost(ctx,c,short ? a.url??"" : submitted);
+    if (!p || p.platform!=="tiktok" || p.postId!==a.postId ||
+        (p.promotionChangedAt??0)>m.ts && p.promotedAt===undefined) return fail;
     const previous=await ctx.db.query("messages").withIndex("by_creator_and_ts",q=>q.eq("creatorId",c._id).lt("ts",m.ts)).order("desc").first();
     if (!disclosedBoost(m.body) && !(previous?.direction==="out" && previous.dedupeKey?.startsWith("boost-ask:") &&
-        !previous.withdrawnAt && m.ts-previous.ts<600_000 && /^https?:\/\/\S+$/i.test(m.body.trim()))) return fail;
+        !!previous.deliveredAt && previous.deliveredAt <= m._creationTime && !previous.withdrawnAt && !previous.failedReceiptAt &&
+        !previous.memoryExcludedAt && (previous.contactEpoch??0)===(c.contactEpoch??0) && m.ts-previous.ts<600_000 && /^https?:\/\/\S+$/i.test(m.body.trim()))) return fail;
     return setPromotion(ctx,c,p,true,revision(p));
   },
 });

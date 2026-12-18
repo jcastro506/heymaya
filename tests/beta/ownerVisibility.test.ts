@@ -326,6 +326,43 @@ describe("a post remains the same evidence in Messages and delayed work", () => 
     },
   );
 
+  it("requires the same handle, kind, complete video ID and host before showing private numbers",async()=>{
+    const w=await pilot();
+    await w.connect();
+    await w.add({source:"zernio",connected:report});
+    const lookup=(url:string)=>w.t.query(internal.connections.numbers.forUrl,{creatorId:w.creatorId,url});
+    for(const href of [URL, URL.replace("www.","m.").replace("tt_ivy","TT_Ivy")+"/?ref=hi",URL.replace("www.","")+"#share"]) {
+      expect((await lookup(href))?.headline.basis).toBe("connected");
+    }
+    for(const href of [URL.replace("tt_ivy","someone"),URL.replace("video","photo"),URL+"9",URL+"xyz",
+      URL.replace("tiktok.com","tiktok.com.example.org"), "https://www.instagram.com/reel/"+POST,
+      URL.replace("tt_ivy","wrong/../@tt_ivy"),"https://example.org/?to="+URL]) {
+      expect(await lookup(href)).toBeNull();
+    }
+    await w.add({source:"zernio",connected:report});
+    expect(await lookup(URL)).toBeNull();
+  });
+
+  it.each([
+    [URL,true],
+    [URL.replace("tt_ivy","someone"),false],
+    [URL+"abc",false],
+    [URL+"?share=test",true],
+    ["https://vm.tiktok.com/abcd",true],
+    [URL+" "+URL,false],
+    ["https://example.org/?to="+URL,false],
+  ] as const)("rechecks the original promotion disclosure for %s",async(raw,ok)=>{
+    const w=await pilot();
+    await w.connect();
+    const id=await w.add({source:"zernio",connected:report});
+    const messageId=await w.t.run(ctx=>ctx.db.insert("messages",{
+      creatorId:w.creatorId, direction:"in", surface:"imessage", kind:"inbound",ts:NOW,body:"I boosted this. "+raw,
+    }));
+    const changed=await w.t.mutation(internal.core.learning.fromLink,{creatorId:w.creatorId,postId:POST,messageId,url:URL});
+    expect(changed.ok).toBe(ok);
+    expect((await w.t.run(ctx=>ctx.db.get(id)))?.promotedAt!==undefined).toBe(ok);
+  });
+
   it("can open a draft for a current visible video", async () => {
     vi.stubEnv("LINQ_LINE_NUMBER", "+12025550111");
     const w = await pilot();

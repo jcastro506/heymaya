@@ -1,11 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import { asksToAdapt, sharedVideo } from "../sharedVideo";
+import { asksToAdapt, ownsResolvedVideo, sharedVideo } from "../sharedVideo";
 import { parseLink } from "../inbound";
 import { inventedRanking } from "../critic";
 import { metadataFor, snapshotReply, watchedCard, missingEvidence } from "../opinion";
 import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
 
 describe("sharing a TikTok from a phone", () => {
+  it("only classifies the resolved author and exact post as the creator's",()=>{
+    const direct=parseLink("https://www.tiktok.com/@Ivy/video/301?query=tracking")!;
+    expect(ownsResolvedVideo(direct,"@IVY")).toBe(true);
+    for (const ref of [direct, {...direct,handle:"jo"},{...direct,postId:"30"},{...direct,url:direct.url.replace("@Ivy","@jo")}]) {
+      expect(ownsResolvedVideo(ref,"someone")).toBe(false);
+      if(ref!==direct)expect(ownsResolvedVideo(ref,"ivy")).toBe(false);
+    }
+    for(const suffix of ["wrong","/oops",".abc","-1","..12"])expect(parseLink(direct.url+suffix)).toBeNull();
+    expect(parseLink(direct.url+".")?.postId).toBe("301");
+    expect(parseLink(direct.url+"?tag=abc")?.postId).toBe("301");
+  });
+
   const short = parseLink("this! https://vm.tiktok.com/ZMabc123/?private=stuff")!;
   it("expands a bounded chain, strips referrals, and does not fetch an already complete link",async () => {
     const req = vi.fn<typeof fetch>()

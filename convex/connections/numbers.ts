@@ -159,6 +159,15 @@ export const forUrl = internalQuery({
     const allowed = await visiblePost(ctx, creator);
     const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId",a.creatorId))
       .order("desc").take(120)).map(allowed).filter((row): row is Doc<"ownPosts"> => row !== null);
+    if (creator.beta) {
+      // The complete permalink decides. A public reference can use any
+      // numeric tail and must never inherit the account's private report.
+      const key = (url: string) => url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([a-z0-9._]{1,40}\/(?:video|photo)\/\d+)\/?(?:[?#]\S*)?$/i)?.[1].toLowerCase();
+      const requested = key(a.url.trim());
+      if (!requested) return null;
+      const matches = rows.filter(r => key(r.url) === requested);
+      return matches.length === 1 ? numbersFor(matches[0], rows, a.now ?? Date.now()) : null;
+    }
     const norm = (u: string) => u.replace(/\?.*$/, "").replace(/\/$/, "").toLowerCase();
     const id = postIdFromUrl(a.url);
     const p = rows.find((r) => norm(r.url) === norm(a.url)) ?? (id ? rows.find((r) => r.postId === id || postIdFromUrl(r.url) === id) : undefined) ?? null;

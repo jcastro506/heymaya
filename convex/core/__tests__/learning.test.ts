@@ -89,12 +89,37 @@ describe("a small experiment, not a diagnosis",()=>{
     expect((await app.mutation(api.core.learning.promotion,{id,on:true,revision:0})).ok).toBe(false);
     expect((await app.query(api.ui.analytics,{}))?.experiment?.shorter.median).toBe(402);
   });
+  it.each(["waiting","failed","removed","repaired","late"] as const)("cannot infer a promotion from a link when the question was %s",async reason=>{
+    const {t,app,send,posts,me}=await setup();
+    const first=await send("I boosted my last post. does that matter?");
+    await t.action(internal.agent.converse.run,{creatorId:me,messageId:first});
+    const menu=await t.run(ctx=>ctx.db.query("messages").withIndex("by_creator_and_dedupe",q=>
+      q.eq("creatorId",me).eq("dedupeKey","boost-ask:"+first)).unique());
+    expect(menu).toBeTruthy();
+    await t.run(ctx=>ctx.db.patch(menu!._id,{
+      deliveredAt:reason==="waiting"?undefined:now+(reason==="late"?100:1),
+      failedReceiptAt:reason==="failed"?now+2:undefined,
+      contactEpoch:reason==="repaired"?99:0,
+      memoryExcludedAt:reason==="removed"?now+2:undefined,
+    }));
+    vi.setSystemTime(now+12);
+    const {url, postId}=post(me,2);
+    const messageId=await send(url);
+    vi.setSystemTime(now+200);
+    const result=await t.mutation(internal.core.learning.fromLink,{creatorId:me,postId,url,messageId});
+    expect(result.ok).toBe(false);
+    expect((await app.query(api.ui.post,{id:posts[2]}))?.promoted).toBe(false);
+  });
   it("asks for a link in Messages, applies it only to that post, and cannot reverse a later app correction on replay",async()=>{
     const {t,app,send,posts,me}=await setup();
     const query=await send("I boosted my last post. does that matter?");
     const run=async(messageId:Id<"messages">)=>t.action(internal.agent.converse.run,{creatorId:me,messageId});
     await run(query);
     expect((await app.query(api.ui.post,{id:posts[0]}))?.promoted).toBe(false);
+    const menu=await t.run(ctx=>ctx.db.query("messages").withIndex("by_creator_and_dedupe",q=>
+      q.eq("creatorId",me).eq("dedupeKey","boost-ask:"+query)).unique());
+    expect(menu).toBeTruthy();
+    await t.run(ctx=>ctx.db.patch(menu!._id,{deliveredAt:now+1}));
     vi.setSystemTime(now+12);
     const target=await send(post(me,2).url);
     await run(target);

@@ -34,7 +34,7 @@ const COMMANDS: Array<{ command: CommandName; re: RegExp }> = [
   { command: "delete", re: /^\s*(i\s+(want to|wanna|would like to|'?d like to|need to)\s+|i'?d like to\s+|can you\s+|how do i\s+|please\s+)?(delete|close|cancel)\s+(my\s+)?(maya\s+)?(account|everything)\s*(please)?\s*[.!?]*\s*$/i },
 ];
 
-const TIKTOK_RE = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\/(?:@([\w.-]+)\/video\/(\d+)|t\/[\w-]+|[\w-]+)\/?/i;
+const TIKTOK_RE = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\/(?:@([\w.-]+)\/video\/(\d+)|t\/[\w-]+|[\w-]+)\/?(?=$|[?#\s!,'")\]]|\.(?=\s|$))/i;
 const IG_RE = /https?:\/\/(?:www\.)?instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/i;
 
 export function parseLink(text: string): ParsedLink | null {

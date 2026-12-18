@@ -1,6 +1,16 @@
+import { handleOf } from "../connections/access";
 import { parseLink, type ParsedLink } from "./inbound";
 
 const HOSTS = new Set(["www.tiktok.com", "tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]);
+
+/** A resolved author outranks the initial short link or a coincidentally
+ * matching video id. A positive here still needs the live grant check. */
+export function ownsResolvedVideo(link: ParsedLink, owner?: string): boolean {
+  if (link.platform !== "tiktok" || !link.handle || !link.postId) return false;
+  const handle = handleOf(owner);
+  const url = link.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([a-z0-9._]{1,40})\/video\/(\d+)\/?(?:[?#]\S*)?$/i);
+  return !!handle && !!url && handleOf(link.handle) === handle && handleOf(url[1]) === handle && url[2] === link.postId;
+}
 
 /** A phone share often points to /t/… or vm.tiktok.com. Only use the redirect to learn the canonical post id. */
 export async function sharedVideo(link: ParsedLink, request: typeof fetch = fetch): Promise<ParsedLink | null> {
