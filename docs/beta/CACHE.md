@@ -98,6 +98,8 @@ The last two require ffmpeg and ffprobe. Google's [Files API](https://ai.google.
 
 ## From a public search to one person's idea · December 18
 
+For a verified public video whose default stream exceeds the 19 MiB watch limit, the [TikTok reader](../../convex/integrations/scrapeCreators/platforms/tiktok.ts) can select one smaller rendition from the [same public detail response](https://docs.scrapecreators.com/v2/tiktok/video/). It requires the same media ID, a positive byte count within the limit and an HTTPS TikTok CDN address. It favors the best resolution up to the original, breaking ties on size. Existing limits still apply to the bytes actually received. This adds no lookup, transcoding or extra cached address. Restricted posts remain unavailable.
+
 Screen first. [Scout](../../convex/scout/scout.ts) uses at most two distinct candidate TikToks per active pilot day, across public account breakouts, topics, sounds and exploratory posts. Each non-preview attempt reserves one slot before I/O, including a hit or a failed read. A group using one sound earns no extra slots. A rejected writer or an unavailable reviewer cannot create a lower-quality replacement in the background library.
 
 The [public viewer](../../convex/scout/viewer.ts) checks an exact TikTok URL, post and owner. Discovery requires a public, non-simulated receipt under 15 minutes old, a known duration up to 150 seconds and an eligible caption. No private fallback. The 24-hour reusable observation includes a neutral opening, intervening actions and an ending if visible. Its fingerprint includes the public identity, publish time, duration, caption, watch prompt and model versions. A price, reaction or result for the creator cannot be inferred from the clip.
