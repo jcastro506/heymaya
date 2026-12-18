@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# The only way Convex is deployed from this repo. See docs/CREATOR_SPRINT_PLAN.md §20.3.
-#
-#   npm run deploy:staging   -> the Convex staging project (branch `creator`, later `staging`)
+#   npm run deploy:staging   -> the staging-only wrapper in docs/beta/STAGING.md
 #   npm run deploy:prod      -> the Convex production project (branch `creator-main`, later `main`)
 #
 # Scar tissue: on 2026-08-11 a bare `npx convex deploy` run from the staging branch shipped
 # 27 unreleased commits to production, because that command ignores CONVEX_DEPLOYMENT.
-# This script is the guard. `npm run convex:deploy-guard` blocks the bare command entirely.
+# The npm alias also blocks the bare command. Direct CLI invocations bypass it.
 set -euo pipefail
 
 target="${1:-}"
 case "$target" in
-  staging)    key_var="CONVEX_DEPLOY_KEY_STAGING";    allowed_branches="creator staging" ;;
+  staging)
+    shift
+    exec bash "$(dirname "$0")/convex-staging.sh" "$@"
+    ;;
   production) key_var="CONVEX_DEPLOY_KEY_PRODUCTION"; allowed_branches="creator-main main" ;;
   *) echo "usage: $0 staging|production" >&2; exit 2 ;;
 esac
+
+if [[ -n "${MODEL_FAKE:-}${EVAL_FAKES:-}" ]]; then
+  echo "Remove fake model settings before deploying." >&2
+  exit 1
+fi
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
 if ! grep -qw -- "$branch" <<<"$allowed_branches"; then
