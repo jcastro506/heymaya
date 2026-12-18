@@ -57,6 +57,21 @@ The harness supplies prospective findings to the real message admission function
 
 Signed replays exposed a duplicate pairing error, a stale RESUME reopening a stopped conversation, a deletion farewell that bypassed STOP and a missing failure callback for the first bubble of a multipart send. Each path now has a regression test. The test clock also had to stop jumping to the next delayed task while an upload or writer was still in flight. Otherwise a simulated retry could run before the test had a chance to restore the provider.
 
+## Final review at dispatch · December 18
+
+Revision 4 ran on a clean snapshot of 154a22a9. All 20 cohorts, 35 opening checks and 16 phone and failure checks passed. Each cohort injects weekly review candidates without a matching weekly assessment. Every one of the 868 reviews that reached the dispatcher was withdrawn. The separate weekly worker tests cover supported reviews, including a change of mind after the job starts.
+
+| Result over 28,000 creator-days | Count |
+| --- | --- |
+| Accounts and work | 1,000 accounts, 800 paired, 599 phone plans and 301 app plans. 800 marked filmed and 600 reported a first post |
+| Inbound | 4,678 signed events, 739 duplicate events, 3,939 unique inbound rows |
+| Proactive | 36,066 proposals, 32,639 held before scheduling, 3,427 queued. 977 withdrawn before delivery including the 868 reviews. 2,450 delivered. All 3,427 attempted replays of queued proposals were blocked |
+| Transport | 800 setup texts, 3,039 direct replies, 100 STOP receipts, 6,429 accepted message parts across categories |
+| Isolation | 1,800 foreign requests and 800 stale edits blocked, 20 exports over 540 pages, 20 isolated purges |
+| Jobs | 10,345 settled jobs, 16,732 observed scheduled tasks, no failures or unexpected network calls |
+
+The number of proposals reaching the queue can increase when an earlier message is withdrawn. The simulated timing, behavior and consent choices were scripted. These totals are checks on decisions, not a forecast of how often creators want to hear from Maya.
+
 ## Both ways to a first shoot · December 18
 
 Revision 3 ran in an isolated snapshot with the signed opening and the optional in-app starter. All 20 cohorts, 29 first-exchange cases and 16 additional phone and outage checks passed. Six more language cases passed in the subsequent integrated suite. The 1,000 accounts include deliberately unpaired, app-only and early exit fixtures. The runner starts some plans before pairing to retain coverage of earlier accounts. The current iPhone invitation goes to Messages first.
