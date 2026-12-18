@@ -25,6 +25,7 @@ import {
 } from "../schemas";
 import { num, str, mediaUrl, firstNum, normalizeVideoDurationSec } from "../normalize";
 import { clientOf, rawResult, type EndpointDeps } from "../deps";
+import { INLINE_MAX_BYTES } from "../../gemini/client";
 
 /* ---- TikTok ---- */
 
@@ -412,6 +413,44 @@ export function detailVisibility(detail: unknown): "public" | "restricted" | "un
     author?.secret === 0 ? "public" : "unknown";
 }
 
+const playback = z.object({
+  uri: z.string().min(1),
+  data_size: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  url_list: z.array(z.string()),
+});
+
+/** A short public clip can still exceed the public watch limit. Pick one
+ * smaller encoding from the same detail response, without another lookup,
+ * a download endpoint or storing the full set of expiring links. */
+function publicPlayback(post: NormalizedPost): string | null {
+  const video = (post.raw as z.infer<typeof TikTokVideoSchema>).video;
+  const primary = playback.safeParse(video?.play_addr).data;
+  if (!primary || primary.data_size <= INLINE_MAX_BYTES || mediaUrl(primary) !== post.videoUrl ||
+      !Array.isArray(video?.bit_rate)) return post.videoUrl;
+
+  let best: { url: string; pixels: number; size: number } | undefined;
+  for (const row of video.bit_rate) {
+    const play = playback.safeParse(row?.play_addr).data;
+    if (!play || play.uri !== primary.uri || play.data_size > INLINE_MAX_BYTES ||
+        play.width > primary.width || play.height > primary.height) continue;
+    const pixels = play.width * play.height;
+    if (best && (pixels < best.pixels || (pixels === best.pixels && play.data_size >= best.size))) continue;
+    const url = play.url_list.find((value) => {
+      try {
+        const u = new URL(value);
+        return u.protocol === "https:" && !u.username && !u.password && !u.port &&
+          /\.tiktokcdn(?:(?:-us|-eu)?\.com|\.us|\.eu)$/.test(u.hostname);
+      } catch {
+        return false;
+      }
+    });
+    if (url) best = { url, pixels, size: play.data_size };
+  }
+  return best?.url ?? post.videoUrl;
+}
+
 function normalizeTikTokPosts(raw: unknown): NormalizedPost[] {
   const parsed = TikTokPostsResponseSchema.parse(raw);
   const list = parsed.aweme_list ?? parsed.itemList ?? parsed.items ?? [];
@@ -749,7 +788,11 @@ export const tiktok = {
     if (!list[0]) return null;
     const visibility = detailVisibility(detail);
     if (visibility === "restricted") return null;
-    return {...list[0], visibility};
+    const post = list[0];
+    const videoUrl = visibility === "public" && post.mediaType === "video"
+      ? publicPlayback(post)
+      : post.videoUrl;
+    return { ...post, videoUrl, visibility };
   },
   async comments(
     handle: string,
