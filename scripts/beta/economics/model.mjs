@@ -47,6 +47,7 @@ export function scenario(options = {}) {
   check(free ? c.payerShare === 0 : Math.round(c.people * c.payerShare) > 0, "Invalid payer share");
   check([1, 10].includes(c.detailCredits), "Expected 1 or 10 detail credits");
   check(Object.hasOwn(MIX, c.profile), "Unknown demand mix");
+  check(["standard", "reserve"].includes(c.mediaBudget), "Unknown media budget");
   check(["current", "conserve"].includes(c.cadence), "Invalid cadence");
   inRange(c.writerFactor, 0.5, 5, "writerFactor");
   check(Object.hasOwn(TEXT_MODELS, c.textModel), "Unknown text model");
@@ -78,9 +79,12 @@ export function scenario(options = {}) {
 
 // Durations are sizing assumptions. Real billing uses model-reported token
 // counts, including thought tokens. No expected prompt-cache discount.
-function observation(seconds, date, { lite = false, low = false, fps = 1, output = 850 } = {}) {
-  const visual = (low ? 66 : 258) * seconds * fps;
-  const audio = 32 * seconds;
+function observation(c, seconds, date, { lite = false, low = false, fps = 1, output = 850 } = {}) {
+  // Gemini 3 default and low use ~70 tokens per frame, plus ~25 per audio second.
+  // The earlier planning allowance is reproducible for comparison only.
+  const standard = c.mediaBudget === "standard";
+  const visual = (standard ? 70 : low ? 66 : 258) * seconds * fps;
+  const audio = (standard ? 25 : 32) * seconds;
   const model = lite ? "gemini-3.1-flash-lite" : "gemini-3.8-flash";
   return tokenPrice(model, 650 + visual + audio, output, audio, date);
 }
@@ -143,11 +147,11 @@ function demand(c, p, population, newcomers, date) {
   const writerCalls = text * (1 + 213 / 661 + 0.15) + links + edits + scout + reviews + contact + newcomers;
   const smallerFallback =
     (2 * tokenPrice("deepseek/deepseek-v4-flash", 2000, 300) + tokenPrice("openai/gpt-oss-120b", 2000, 300)) / 3;
-  const lite = observation(p.seconds, date, { lite: true, low: true, output: 500 });
-  const detailed = observation(p.seconds, date);
+  const lite = observation(c, p.seconds, date, { lite: true, low: true, output: 500 });
+  const detailed = observation(c, p.seconds, date);
   // The lighter fallback inherits the same request resolution and FPS. Count
   // a second provider attempt only where the reserve assumes one was billed.
-  const draft = (seconds, fps, fallback) => observation(seconds, date, {
+  const draft = (seconds, fps, fallback) => observation(c, seconds, date, {
     lite: fallback, fps, output: c.finishOutput,
   });
   const drafts = fallback => (clips - short) * draft(p.seconds, 1, fallback)
@@ -171,7 +175,7 @@ function demand(c, p, population, newcomers, date) {
     scoutMetadataReads,
     scoutWatches,
     savedScoutWatches: scoutCandidates - scoutWatches,
-    scoutWatchUsd: scoutWatches * (detailed + c.retry * observation(p.seconds, date, { lite: true, output: 500 })),
+    scoutWatchUsd: scoutWatches * (detailed + c.retry * observation(c, p.seconds, date, { lite: true, output: 500 })),
     requestedPitches: pitches,
     webCredits: used * p.web,
     manualChecks,
@@ -205,7 +209,7 @@ function demand(c, p, population, newcomers, date) {
     openRouterSmall: classifier,
     openRouterExtra: c.retry * (writerCalls * writerFallback + smallCalls * smallerFallback),
     directWatch: high * detailed + low * lite + drafts(false),
-    directExtra: c.retry * (high * observation(p.seconds, date, { lite: true, output: 500 })
+    directExtra: c.retry * (high * observation(c, p.seconds, date, { lite: true, output: 500 })
       + low * lite + drafts(true)),
     embedding: embedTokens * tokenPrice("gemini-embedding-2", 1, 0),
     // Component of the model subtotal, useful for checking acquisition loads.

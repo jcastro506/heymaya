@@ -33,7 +33,7 @@ describe("nothing they agree to make is left without a time (2026-09-06)", () =>
     expect(again!.existing).toBe(true);
     expect(again!.blockId).toBe(p!.blockId);
     expect((await t.run((ctx) => ctx.db.query("calendarBlocks").collect())).length).toBe(1);
-    expect(offerText(p!.start, TZ, "the shoe rack list")).toMatch(/is free for "the shoe rack list"\. block it/);
+    expect(offerText(p!.start, TZ, "the shoe rack list")).toMatch(/could you film "the shoe rack list" .*\? i can block it/);
   });
 
   it("checks the selected phone calendar for proposals and direct booking requests", async () => {
@@ -88,7 +88,8 @@ describe("nothing they agree to make is left without a time (2026-09-06)", () =>
       const out = (await t.run((ctx) => ctx.db.query("messages").collect())).filter((m) => m.direction === "out");
       const offer = out.find((m) => (m.buttons ?? []).some((b) => b.id.startsWith("block:")));
       expect(offer, "the offer with block buttons").toBeTruthy();
-      expect(offer!.body).toMatch(/is free for/);
+      expect(offer!.body).toMatch(/could you film "the shoe rack list" .*\?/i);
+      expect(offer!.body).not.toMatch(/is free|open slot/i);
       const blocks = await t.run((ctx) => ctx.db.query("calendarBlocks").collect());
       expect(blocks.length).toBe(1);
       expect(blocks[0].ideaId).toBe(ideaId);

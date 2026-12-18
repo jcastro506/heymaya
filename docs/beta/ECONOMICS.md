@@ -13,7 +13,7 @@ Exclude router funding, payment fees and every other expense. The amount left af
 
 ## Historical full-service scenarios
 
-The earlier model below tested a $29.99 monthly price and alternatives against a broader operating budget. Its fees, reserves, margins and calculator defaults belong to that exercise only. Use [Membership](MEMBERSHIP.md) for the current calculation.
+The earlier model below tested a $29.99 monthly price and alternatives against a broader operating budget. It retains the earlier video token allowance. The [current video estimate](MEMBERSHIP.md#what-the-video-checks-measured) uses the Gemini 3 default and compares two live samples. Its fees, reserves, margins and calculator defaults belong to that exercise only. Use [Membership](MEMBERSHIP.md) for the current calculation.
 
 - At 1,000 paying members, a conditional 15% Apple commission and bulk research credits, the estimated cost including reserves is **$6.94 per seat**. A $29.99 price leaves **61.9% of gross billings** after modeled payment fees and service costs. The planning target was 60%. At $24.99 the same workload leaves 57.2%.
 - With the standard first-year 30% Apple commission, $29.99 leaves **46.9%**. A 60% target permits just **$2.999** of service cost. Confirm the route and eligibility before promising a margin. The mathematical $69.39 target price in that case is an affordability warning.

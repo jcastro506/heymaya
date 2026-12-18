@@ -202,7 +202,14 @@ it.skipIf(!live)(
       costs: (await ctx.db.query("costEvents").collect()).map((x) => [
         x.kind,
         x.costUsd,
-        x.succeeded,
+        x.succeeded ?? null,
+        x.units,
+        x.unit ?? null,
+        x.costSource,
+        x.promptTokens ?? null,
+        x.completionTokens ?? null,
+        x.mediaSeconds ?? null,
+        x.latencyMs ?? null,
       ]),
       publications:
         (await ctx.db.query("messages").collect()).length +

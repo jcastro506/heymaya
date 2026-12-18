@@ -160,6 +160,8 @@ export const DEFAULTS = {
   quiet: "steady",
   topicOverlap: "none",
   pack: "retail",
+  // Preserve older full-service budgets. The membership forecast selects Gemini 3 defaults.
+  mediaBudget: "reserve",
   openingCredits: 0,
   tavilyIncluded: 0,
   detailCredits: 1,

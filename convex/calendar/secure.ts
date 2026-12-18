@@ -23,7 +23,7 @@ export function offerText(start: number, tz: string, hook: string, opts: { urgen
   const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(start).toLowerCase().replace(":00", "");
   const lead = opts.urgency === "now" ? `this one goes stale in a few days, so ` : "";
   const why = opts.why ? ` (${opts.why})` : "";
-  return `${lead}${day} ${time} is free for "${clip(hook, 60)}"${why}. block it and i'll remind you before?`;
+  return `${lead}could you film "${clip(hook, 60)}" ${day} at ${time}${why}? i can block it and remind you.`;
 }
 
 /**
