@@ -39,6 +39,8 @@ targets:
     sources:
       - path: Maya
       - path: Shared
+      - path: Privacy/Maya/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # The widget's views, compiled into the app too so MayaTests can render them to pictures.
       - path: MayaWidget/UI
       # Debug-only preview data (launch argument -MayaFixtures); stripped from Release below.
@@ -100,6 +102,8 @@ targets:
     sources:
       - path: MayaShare
       - path: Shared
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.heymaya.maya.share
@@ -131,6 +135,8 @@ targets:
     sources:
       - path: MayaWidget
       - path: Shared
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # The app's colours and flower, so the widget looks like the app (one definition).
       - path: Maya/Design/Palette.swift
       - path: Maya/Design/FlowerMark.swift
