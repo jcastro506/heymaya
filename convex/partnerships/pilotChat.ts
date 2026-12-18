@@ -34,6 +34,7 @@ export type Change = {
 };
 export type Intent =
   | Change
+  | { op: "eligibility"; useMyCount: boolean }
   | {
       op: "qualification";
       fact: "us" | "other" | "clearRegion" | "campsite" | "clearBooking";
@@ -192,15 +193,26 @@ export function intent(body: string, inDeals = false): Intent | null {
   )
     return { op: "status" };
   if (
-    /\bwork\b/.test(s) &&
-    !/\b(?:paid|brand|video|ugc|sponsored|creator)\b/.test(s)
-  )
-    return null;
-  if (
     /\b(?:sponsor(?:ed)?|paid (?:post|promo)|#ad)\b/.test(s) &&
     /\b(?:accepting|opening|hiring|means?|proof|saw|mentioned)\b/.test(s)
   )
     return { op: "sponsor" };
+  // A question about account size is advice, never a request for discovery.
+  if (
+    /\b(?:brand (?:deals?|partnerships?|collabs?)|(?:work with|collab(?:orate)? with|pitch|reach out to) (?:a )?brands?|brands? (?:work|collab(?:orate)?) with|paid partnerships?|sponsors?|sponsorships?|get sponsored|ugc)\b/.test(s) &&
+    /\b(?:too small|(?:small|tiny|new|no) (?:accounts?|audiences?|creators?|following)|followers?|(?:big|large) following)\b/.test(s) &&
+    /\b(?:can|could|should|do|does|am|is|are|will|would|how many|need|enough|qualify|eligible)\b/.test(s) &&
+    !/\b(?:rates?|price|charge|how much|contract|disclose)\b/.test(s)
+  )
+    return {
+      op: "eligibility",
+      useMyCount: /\b(?:my (?:tiktok )?(?:followers?|following|audience|account)|am i too small|do i have enough followers)\b/.test(s),
+    };
+  if (
+    /\bwork\b/.test(s) &&
+    !/\b(?:paid|brand|video|ugc|sponsored|creator)\b/.test(s)
+  )
+    return null;
   if (prompt.test(s) && !body.includes("?")) return { op: "weekly" };
   if (
     ask.test(s) ||
@@ -303,6 +315,18 @@ export const SPONSOR =
   "A tag in a promotional post is a lead. It doesn’t prove who paid or whether they’re hiring. Look for a current application or a creator contact on the brand’s own site.";
 export const SEND =
   "You choose what goes out. In Deals, review the draft, then open Gmail or Mail and send it yourself. I haven’t emailed anyone.";
+
+export function eligibility(useMyCount: boolean, followers?: number) {
+  const start = !useMyCount
+    ? "You can pitch with a small account."
+    : followers === undefined
+      ? "I can’t see a recent count, but you can pitch now."
+      : `I last saw ${followers.toLocaleString("en-US")} TikTok ${followers === 1 ? "follower" : "followers"}. You can pitch now.`;
+  return (
+    start +
+    " Follower rules vary by brand. For a paid demo on their page, your sample can matter more than reach.\n\nPick something you own. Film the problem, use the product, then show what changed."
+  );
+}
 
 export function suggestion(v: DealsView, now: number) {
   const first =

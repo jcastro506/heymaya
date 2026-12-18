@@ -21,6 +21,9 @@ describe("the reply path is judged", () => {
   it("catches causal certainty that views cannot prove", () => {
     expect(assertsUnprovenCause("that post worked because strangers knew the stakes")).toBe(true);
     expect(assertsUnprovenCause("brands will notice fast")).toBe(true);
+    expect(assertsUnprovenCause("Close to a million views because of that immediate laugh.")).toBe(true);
+    expect(assertsUnprovenCause("It blew up because the hook was funny.")).toBe(true);
+    expect(assertsUnprovenCause("The opening made me laugh. Views alone can’t tell us why people shared it.")).toBe(false);
     expect(assertsUnprovenCause("which is why it stayed around 1k views")).toBe(true);
     expect(assertsUnprovenCause("my read is the clear stakes make this easier to follow")).toBe(false);
   });

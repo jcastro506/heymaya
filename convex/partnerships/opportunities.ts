@@ -37,6 +37,7 @@ import {
   type Options,
 } from "./choice";
 import { checkedAt, verify } from "./verification";
+import { requestedFollowers } from "./fitEvidence";
 import {
   BUSY,
   commit,
@@ -50,6 +51,7 @@ import {
   type Session,
 } from "./opportunityState";
 import {
+  eligibility,
   HELP,
   intent,
   Operation,
@@ -651,6 +653,10 @@ export const fromMessage = internalMutation({
       return { ...respond(ok(reviewOffer(text))), privateOffer: true };
     if (command.op === "sponsor") return respond(ok(SPONSOR));
     if (command.op === "location") return respond(ok(WHERE));
+    if (command.op === "eligibility") {
+      const count = command.useMyCount ? await requestedFollowers(ctx, c) : undefined;
+      return respond(ok(eligibility(command.useMyCount, count)));
+    }
     if (command.op === "help") return respond(ok(HELP));
     if (command.op === "send") return respond(ok(SEND));
     if (inbound.length > 1) return null;

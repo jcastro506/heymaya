@@ -80,15 +80,33 @@ export function spokenCount(n:number, qualifier = "about") {
   return rounded === n ? label : qualifier + " " + label;
 }
 
-export function concernReply(posts:Post[],now:number) {
+export function reachReading(posts:Post[],now:number) {
   const pool=eligibleVideos(posts,now).filter(p=>p.metricsAsOf<=now+60_000 && now-p.metricsAsOf<7*DAY_MS);
   const recent=pool.find(p=>now-p.createTime<=7*DAY_MS);
-  const history=recent ? pool.filter(p=>p.createTime<recent.createTime && p.metricsAsOf>=p.createTime+2*DAY_MS) : [];
-  const usual=normalViews(history,"tiktok",now);
-  const comparison=recent ? "Last I checked, your latest had "+spokenCount(recent.metrics.views)+
-    (recent.metrics.views===1 ? " view" : " views")+
-    (usual && settled(recent,recent.metricsAsOf) ? ". The median for your previous "+usual.n+" settled videos was "+spokenCount(usual.value, "around")
-      : settled(recent,recent.metricsAsOf) ? "" : " and was still under two days old")+"." : "";
+  if (!recent) return null;
+  const history=pool.filter(p=>p.createTime<recent.createTime && settled(p,p.metricsAsOf));
+  // A count taken on day one doesn't become a two-day count just because
+  // the creator asked again on day three.
+  return {
+    views: recent.metrics.views,
+    ageHoursAtReading: Math.floor((recent.metricsAsOf-recent.createTime)/3_600_000),
+    ageHoursNow: Math.floor((now-recent.createTime)/3_600_000),
+    previousMedian: settled(recent,recent.metricsAsOf) ? normalViews(history,"tiktok",now) : null,
+  };
+}
+
+export function concernReply(posts:Post[],now:number) {
+  const reading=reachReading(posts,now);
+  let comparison="";
+  if (reading) {
+    const count=spokenCount(reading.views)+(reading.views===1 ? " view" : " views");
+    const usual=reading.previousMedian;
+    comparison=reading.ageHoursAtReading < 48
+      ? "I saw "+count+" on your latest in its first two days. "+
+        (reading.ageHoursNow<48 ? "It’s still early." : "I don’t have a newer count.")
+      : "Last I checked, your latest had "+count+"."+
+        (usual ? " The median for your previous "+usual.n+" settled videos was "+spokenCount(usual.value, "around")+"." : "");
+  }
   return [
     ["Views alone can’t tell me if TikTok restricted your account.", comparison].filter(Boolean).join(" "),
     "In the post’s Analytics or More insights, is there a notice saying it’s ineligible for the For You feed? If so, tap it to see why and appeal.",

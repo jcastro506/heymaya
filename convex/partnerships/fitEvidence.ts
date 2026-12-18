@@ -113,8 +113,6 @@ function dealRegion(raw: string): FitEvidence["region"] {
     : "unknown";
 }
 
-/** Only the most recent connected observation can satisfy a follower
- * threshold. Never fall back to an earlier, higher count on a bad reading. */
 async function audience(ctx: Reader, s: Session, grant: Grant, now: number) {
   if (
     (s.d.topic !== "fashion" && s.d.topic !== "beauty") ||
@@ -123,9 +121,24 @@ async function audience(ctx: Reader, s: Session, grant: Grant, now: number) {
     (s.data.dealTypes.length && !s.data.dealTypes.includes("gifting"))
   )
     return;
+  return recentAudience(ctx, s.c, grant, now);
+}
+
+/** A direct question about their own count only reads existing analytics.
+ * Never start discovery, refresh the account or build a matching profile. */
+export async function requestedFollowers(ctx: Reader, c: Doc<"creators">) {
+  if (c.ownership !== "verified" || !c.handles.tiktok) return;
+  const grant = granted(await connectionFor(ctx, c._id), c);
+  if (!grant?.username) return;
+  return (await recentAudience(ctx, c, grant, Date.now()))?.followers;
+}
+
+/** Only the most recent connected observation can satisfy a follower
+ * threshold. Never fall back to an earlier, higher count on a bad reading. */
+async function recentAudience(ctx: Reader, c: Doc<"creators">, grant: Grant, now: number) {
   const rows = await ctx.db
     .query("followerSnapshots")
-    .withIndex("by_creator_day", (q) => q.eq("creatorId", s.c._id))
+    .withIndex("by_creator_day", (q) => q.eq("creatorId", c._id))
     .order("desc")
     .take(16);
   const current = rows

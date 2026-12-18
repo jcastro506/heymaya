@@ -146,8 +146,71 @@ describe("unposted footage",()=>{
     const {send,run,out,guides}=await setup();
     await run(await send("",true));
     expect((await out())[0]).not.toMatch(/caption|song|sound|edit|reminder/i);
+    expect((await out())[0]).toMatch(/yellow duck/i); // a vague reaction still needs its anchor
     expect((await guides())[0].guide.kind).toBe("read");
     expect(watchMedia).toHaveBeenCalledTimes(1);
+  });
+  it("texts a self-contained reaction once and keeps the literal scene in the private notes",async()=>{
+    const {send,run,out,guides}=await setup();
+    const why = "the duck falling out caught me off guard";
+    vi.mocked(callModel).mockImplementation(async (_,a)=>a.purpose==="edit_guide"
+      ? reply({title:"Duck delivery",steps:[{clip:1,beat:2,why}]})
+      : reply({pass:true,problems:[],note:""}));
+    const target = await send("",true);
+    await run(target);
+    await run(target);
+    expect(await out()).toEqual([expect.stringMatching(/^the duck falling out caught me off guard\.$/i)]);
+    expect((await guides())[0].guide.steps[0]).toMatchObject({scene:"a yellow duck falls out",why});
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(callModel).mock.calls.some(([,a])=>a.purpose==="finish")).toBe(false);
+  });
+  it("repairs a caption-only answer to a combined request, then checks both parts against the watched beat",async()=>{
+    const {send,run,out,t}=await setup();
+    const captions = [
+      {text:"special duck delivery",shape:"their-usual",why:"a play on the box"},
+      {text:"who mailed the duck?",shape:"question",why:"the surprise"},
+      {text:"yellow duck unboxing",shape:"search",why:"names the object"},
+    ];
+    const words = "is this any good?? also no idea what to caption it";
+    const reaction = "the duck falling out made me laugh";
+    const read = "open as the tape peels away.";
+    vi.mocked(callModel).mockImplementation(async (_,a)=>{
+      if (a.purpose==="finish") return reply({captions});
+      if (a.purpose==="finish_rewrite") return reply({reaction,read,captions});
+      return reply({pass:true,problems:[],note:""});
+    });
+    await run(await send(words,true));
+    const calls = vi.mocked(callModel).mock.calls.map(([,a])=>a);
+    const writer = calls.find(a=>a.purpose==="finish")!;
+    expect(writer.tools).toBeUndefined();
+    expect(writer.toolChoice).toBe("none");
+    expect(JSON.stringify(writer.messages)).toContain("the tape peels away");
+    expect(calls.filter(a=>a.purpose==="finish_rewrite")).toHaveLength(1);
+    const checks = calls.filter(a=>a.purpose==="critic");
+    expect(checks).toHaveLength(1);
+    const prompt = String(checks[0].messages.at(-1)?.content);
+    expect(prompt).toContain("a yellow duck falls out");
+    expect(prompt).toContain(words);
+    expect(prompt).toContain(reaction+". "+read+"\n---\n"+captions[0].text);
+    const [answer] = await out();
+    expect(answer).toMatch(/duck falling out made me laugh\. open as the tape peels away/i);
+    for(const c of captions) expect(answer.toLowerCase()).toContain(c.text);
+    expect(answer).not.toMatch(/song|sound|music|\d+ views|stand behind/);
+    expect(watchMedia).toHaveBeenCalledTimes(1);
+    expect(await t.run(ctx=>ctx.db.query("finishes").first())).toMatchObject({captions,sounds:[],lookups:[]});
+  });
+  it("withholds combined feedback if the rewrite loses the requested change after a rejected claim",async()=>{
+    const {send,run,out,t}=await setup();
+    const captions = [{text:"a duck arrived"},{text:"who sent this duck?"},{text:"duck unboxing"}];
+    vi.mocked(callModel).mockImplementation(async (_,a)=>{
+      if (a.purpose==="finish") return reply({reaction:"this will perform",read:"open at the tape",captions});
+      if (a.purpose==="finish_rewrite") return reply({reaction:"the duck surprised me",captions});
+      return reply({pass:true,problems:[],note:""});
+    });
+    await run(await send("thoughts and captions?",true));
+    expect((await out())[0]).not.toMatch(/perform|duck|tape/i);
+    expect(await t.run(ctx=>ctx.db.query("finishes").first())).toBeNull();
+    expect(vi.mocked(callModel).mock.calls.filter(([,a])=>a.purpose==="finish_rewrite")).toHaveLength(1);
   });
   it("reuses earlier analysis on a new turn and never claims to see an inaccessible file",async()=>{
     const {t,me,send,out}=await setup();

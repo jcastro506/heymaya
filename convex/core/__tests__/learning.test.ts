@@ -5,7 +5,7 @@ import { api, internal } from "../../_generated/api";
 import type { Doc,Id } from "../../_generated/dataModel";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { concernReply, disclosedBoost, experiment, reachConcern, spokenCount } from "../learning";
+import { concernReply, disclosedBoost, experiment, reachConcern, reachReading, spokenCount } from "../learning";
 import { normalReach } from "../../connections/sync";
 import { DAY_MS } from "../../lib/cutList";
 
@@ -73,6 +73,20 @@ describe("a small experiment, not a diagnosis",()=>{
     expect(r.split("\n---\n")).toHaveLength(2);
     expect(concernReply([],now)).not.toMatch(/\d/);
     expect(concernReply(rows(),now+10*DAY_MS)).not.toMatch(/\d/);
+  });
+  it("distinguishes a three-day-old post from its one-day-old reading",()=>{
+    const posts=rows();
+    posts[0].metricsAsOf=now-2*DAY_MS;
+    expect(reachReading(posts,now)).toEqual({
+      views:400,ageHoursAtReading:24,ageHoursNow:72,previousMedian:null,
+    });
+    const reply=concernReply(posts,now);
+    expect(reply).toMatch(/400 views.*in its first two days.*newer count/);
+    expect(reply).not.toMatch(/still early|under two days old|median/);
+    expect(reply).toMatch(/For You feed/);
+    posts[0].createTime=now-DAY_MS;
+    posts[0].metricsAsOf=now;
+    expect(concernReply(posts,now)).toMatch(/still early/);
   });
   it("distinguishes a disclosed boost from hypothetical, sponsored, negative or ambiguous questions",()=>{
     for(const s of ["i paid to promote my last post, does that mess up how you read my numbers?", "I boosted this.", "this post was promoted", "I used TikTok Promote on that"]) expect(disclosedBoost(s),s).toBe(true);

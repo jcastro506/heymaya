@@ -373,13 +373,14 @@ export function parseJson<T>(text: string): T | null {
 }
 
 /** ScrapeCreators returns metrics.viewCount, not stats. Keep public observations separate from a watch. */
-export function metadataFor(value: NormalizedPost | null, id?: string | null) {
+export function metadataFor(value: NormalizedPost | null, id?: string | null, fetchedAt?: number) {
   if (!value || (id && value.postId !== id)) return null;
   const views = value.metrics?.viewCount;
   const caption = typeof value.caption === "string" ? value.caption.slice(0, 350) : null;
   const duration = value.videoDurationSec ?? null;
   if (!caption && typeof views !== "number" && !duration) return null;
-  return { caption, duration, views: typeof views === "number" && views >= 0 ? views : null,
+  return { caption, duration, views: typeof views === "number" && Number.isSafeInteger(views) && views >= 0 ? views : null,
+    observedAt: fetchedAt ?? null,
     author: value.authorHandle,
     postedAt: value.postedAt && value.postedAt>0 ? value.postedAt*(value.postedAt<1e12?1000:1) : null,
     metrics: value.metrics };
@@ -400,29 +401,45 @@ function openingNote(card: Card | null) {
   return "";
 }
 
-/** A useful comparison when the writer is unavailable or its claim failed review.
- * Never substitute a count from somebody else's clip. A bare URL is not ownership.
- */
-export function snapshotReply(input:{
-  post:Pick<OwnPost,"views"|"createTime">|null;
+type SnapshotInput = {
+  post:(Pick<OwnPost,"views"|"createTime"> & Partial<Pick<OwnPost,"metricsAsOf">>)|null;
   metadata:ReturnType<typeof metadataFor>;handle?:string;normal:number|null;card:Card|null;now:number;
-}) {
-  const {post,metadata,handle,normal,card,now}=input;
+};
+
+/** Use the same observed numbers for the writer, the fallback and the isolated grading turn. */
+function viewReading({post,metadata,handle,normal,now}:SnapshotInput) {
   const matched=Boolean(handle && metadata?.author && metadata.author.toLowerCase().replace(/^@/,"")===handle.toLowerCase().replace(/^@/,""));
   const views=post?.views??metadata?.views;
+  if (views==null || !Number.isSafeInteger(views) || views<0) return null;
   const created=post?.createTime??metadata?.postedAt;
-  const at=created && created<=now ? (now-created)/3_600_000 : null;
-  const comparable=Boolean(post || matched) && normal!=null && Number.isFinite(normal) && normal>0 && at!==null && at>=48;
+  const observed=(post ? post.metricsAsOf : metadata?.observedAt)??now;
+  const at=created && created<=now ? Math.floor((now-created)/3_600_000) : null;
+  const then=created && created<=observed && observed<=now ? Math.floor((observed-created)/3_600_000) : null;
+  const usual=(post || matched) && normal!=null && Number.isFinite(normal) && normal>0 && then!=null && then>=48 ? normal : null;
+  return {
+    source: post ? "saved post" : "public post.info", views, normal:usual,
+    multiple:usual ? Number((views/usual).toFixed(2)) : null,
+    ageHoursNow:at, ageHoursAtReading:then, observedAt:observed,
+  };
+}
+
+/** A useful comparison when the writer is unavailable or its claim failed review. */
+export function snapshotReply(input:SnapshotInput) {
+  const {card}=input;
+  const reading=viewReading(input);
   const opener=openingNote(card);
-  if (views==null || !Number.isFinite(views) || views<0) return [opener,
+  if (!reading) return [opener,
     "I couldn’t verify a view count for this one. Can you send a screenshot of the post’s Analytics with private details cropped out?"].filter(Boolean).join(" ");
+  const {views,normal,ageHoursNow:at,ageHoursAtReading:then,multiple}=reading;
   const snapshot="Last I checked, this had "+spokenCount(views)+(views===1 ? " view" : " views")+
-    (comparable && normal ? normal>=1000 ? ". You usually get "+spokenCount(normal,"around") : " against your usual "+spokenCount(normal) : "")+".";
+    (multiple!=null && multiple>=2 && normal ? ". That’s about "+Number(multiple.toFixed(1))+"× your usual ("+spokenCount(normal,"around")+")"
+      : normal ? normal>=1000 ? ". You usually get "+spokenCount(normal,"around") : " against your usual "+spokenCount(normal) : "")+".";
   const reply=(next:string)=>[opener,snapshot].filter(Boolean).join(" ")+"\n---\n"+next;
   const limitation="Views alone can’t tell me how many saw it in their feed or scrolled past.";
   if (at!==null && at<48) return reply("It’s less than two days old. I’d give it more time before changing the edit. "+limitation);
-  if (!post && !matched) return reply(limitation+" I can’t match it to your account. Can you send the post’s Analytics with private details cropped out?");
-  if (comparable && normal && views>normal) {
+  if (then!==null && then<48) return reply("That count came from its first two days. What does the post’s Analytics show now?");
+  if (!normal) return reply(limitation+" I don’t have a fair comparison yet. Can you send the post’s Analytics with private details cropped out?");
+  if (views>normal) {
     return reply("Views alone can’t tell me why. Did you boost this one or notice anyone sharing it somewhere new?");
   }
   const hook=(card?.hook as {secondsToHook?:number}|undefined)?.secondsToHook;
@@ -446,7 +463,7 @@ export function missingEvidence(text: string, watched: boolean): boolean {
 // An expert test clone may fall back to an observed opening without making
 // a prediction. Return the observation only to that turn's internal grader.
 // Delivery, production accounts and prediction storage do not get this data.
-export type EvalWatch = {messageId:string; url:string; card:unknown};
+export type EvalWatch = {messageId:string; url:string; card:unknown; reading?:ReturnType<typeof viewReading>};
 
 export const run = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), mode: v.union(v.literal("link"), v.literal("own"), v.literal("video"), v.literal("image"), v.literal("audio")), link: v.optional(v.object({ platform: v.union(v.literal("tiktok"), v.literal("instagram")), url: v.string(), handle: v.union(v.string(), v.null()), postId: v.union(v.string(), v.null()) })) },
@@ -551,7 +568,7 @@ export const run = internalAction({
             // A cached watch cannot establish that a video is still available.
             const prior=own && value.videoUrl && !info.simulated ? await ctx.runQuery(internal.onboarding.watch.priorWatch,{creatorId:creator._id,ownPostId:own.id}) : null;
             if (prior) card=prior.card;
-            metadata=metadataFor(value,link.postId);
+            metadata=metadataFor(value,link.postId,info.fetchedAt);
             if (!card && value.videoUrl && !info.simulated) {
               let media=await fetchMedia(value.videoUrl);
               if(!media.ok && /media fetch 40[13]/.test(media.reason)){
@@ -559,7 +576,7 @@ export const run = internalAction({
                 const p=fresh.value;
                 metadata=null;
                 if(matches(p,fresh.fetchedAt) && p.videoUrl && !fresh.simulated) {
-                  metadata=metadataFor(p,link.postId);
+                  metadata=metadataFor(p,link.postId,fresh.fetchedAt);
                   media=await fetchMedia(p.videoUrl);
                 }
               }
@@ -637,10 +654,12 @@ export const run = internalAction({
       return { ok:true, reason:"adaptation needs context" };
     }
     const history = await ctx.runQuery(internal.agent.opinion.ownHistory, { creatorId: creator._id });
-    const fallback = a.mode==="own" ? snapshotReply({post:own,metadata,handle:creator.handles.tiktok,
-      normal:history.normal,card,now:Date.now()}) : ownPostFloor(null);
+    const snapshot={post:own,metadata,handle:creator.handles.tiktok,normal:history.normal,card,now:Date.now()};
+    const reading=a.mode==="own" ? viewReading(snapshot) : null;
+    const fallback = a.mode==="own" ? snapshotReply(snapshot) : ownPostFloor(null);
     const skill = a.mode === "own" ? EXPLAIN_POST_SKILL + "\n" + [
       "Use the given ownPost or public metadata, and compare views with their usual only if both values exist. Label a cached count as a snapshot.",
+      "Use viewReading for comparisons. When multiple is at least 2, say roughly how many times their usual views this got. If normal is null, skip the comparison. Age at reading can differ from age now.",
       "A big spike with unknown external distribution needs one short question about promotion or a reshare. A dip needs one change based on a stronger comparable post and a plain admission that views alone can’t separate distribution from scrolling.",
       "Name a concrete observation and a possible explanation, never a certainty. If a question is needed, include it in message as well as question.",
     ].join("\n") : OPINION_SKILL;
@@ -652,6 +671,7 @@ export const run = internalAction({
       theirWords: clip(target.body, 400),
       card: card ?? { unavailable: "No playable footage. Never describe frames, cuts or visuals." },
       publicSnapshot: metadata,
+      ...(reading ? {viewReading:reading} : {}),
       transcript,
       // Sprint 4e: the labelled numbers and the four-way read, or what the platform hides.
       ownPost: own ? { ...own, hoursOld: Math.round((Date.now() - own.createTime) / 3_600_000), metricsHoursOld: Math.round((Date.now() - own.metricsAsOf) / 3_600_000), numbers: await ctx.runQuery(internal.connections.numbers.forPost, { ownPostId: own.id }) } : null,
@@ -679,9 +699,9 @@ export const run = internalAction({
     let out = r.ok ? parseJson<Out>(r.content) : null;
     // B2: a cause survives only if it cites a pack key or a lookup that actually ran.
     if (!await current()) return changed;
-    const assessment = card && a.link && process.env.ENVIRONMENT_NAME === "local" &&
+    const assessment = (card || reading) && a.link && process.env.ENVIRONMENT_NAME === "local" &&
       creator.clerkUserId.startsWith("eval-run:expert-") && !creator.channel.paired && !creator.phone
-      ? {evalWatch: {messageId:target._id, url:a.link.url, card}} : {};
+      ? {evalWatch: {messageId:target._id, url:a.link.url, card, reading}} : {};
     const citable = [...(pack?.keys ?? []), ...investigation.filter(t => t.ok).map(t => t.tool),
       ...(card ? ["card"] : []), ...(transcript ? ["transcript"] : []), ...(metadata ? ["publicSnapshot"] : []),
       ...(own ? ["ownPost"] : []), ...(history.posts.length ? ["theirHistory"] : []), "theirWords"];

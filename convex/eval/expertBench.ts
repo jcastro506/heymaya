@@ -11,6 +11,7 @@
 import { v } from "convex/values";
 import { DRAFT_DAYS, DAY_MS } from "../lib/cutList";
 import { normalViews } from "../core/normal";
+import { reachReading } from "../core/learning";
 import { internalAction, internalQuery } from "../_generated/server";
 import type { ActionCtx, QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -199,14 +200,33 @@ function watchFacts(value:unknown) {
   return out;
 }
 
-export function watchForTurn(text:string,messageId:string,watch?:EvalWatch) {
-  if (!watch || !messageId || watch.messageId!==messageId || typeof watch.url!=="string" || !object(watch.card)) return null;
+function turnKey(text:string,messageId:string,watch:EvalWatch) {
+  if (!messageId || watch.messageId!==messageId || typeof watch.url!=="string") return null;
   const links = text.match(/https?:\/\/\S+/gi) ?? [];
   const key = links.length===1 ? postKey(links[0]) : null;
-  if (!key?.includes("/video/") || key!==postKey(watch.url)) return null;
+  return key?.includes("/video/") && key===postKey(watch.url) ? key : null;
+}
+
+export function watchForTurn(text:string,messageId:string,watch?:EvalWatch) {
+  if (!watch || !object(watch.card)) return null;
+  const key=turnKey(text,messageId,watch);
+  if (!key) return null;
   const {platform,postId} = watch.card;
   if ((platform!==undefined && platform!=="tiktok") || (postId!==undefined && postId!==key.split("/")[2])) return null;
   return watchFacts(watch.card);
+}
+
+// A verified post.info count may be the only reading when the catalogue
+// doesn't contain this post. Playback, tools and predictions are independent.
+export function readingForTurn(text:string,messageId:string,at:number,watch?:EvalWatch) {
+  if (!watch?.reading || !turnKey(text,messageId,watch)) return null;
+  const {source,views,normal,ageHoursAtReading,ageHoursNow,observedAt}=watch.reading;
+  if (!["public post.info","saved post"].includes(source) || !Number.isSafeInteger(views) || views<0 ||
+      !Number.isSafeInteger(observedAt) || observedAt<=0 || observedAt>at) return null;
+  if (normal!==null && (!Number.isSafeInteger(normal) || normal<=0 || ageHoursAtReading===null || ageHoursAtReading<48)) return null;
+  for (const age of [ageHoursAtReading,ageHoursNow]) if (age!==null && (!Number.isSafeInteger(age) || age<0)) return null;
+  return {source,views,normal,multiple:normal ? Number((views/normal).toFixed(2)) : null,
+    ageHoursAtReading,ageHoursNow,observedUtc:new Date(observedAt).toISOString()};
 }
 
 /**
@@ -291,7 +311,8 @@ export const postsByPlatform = internalQuery({
     const organic = mine.filter(p=>p.promotedAt === undefined);
     const record = (p:Doc<"ownPosts">) => ({
       url:p.url.split(/[?#]/)[0], views:p.metrics.views, multiple:p.promotedAt === undefined ? p.multiple ?? null : null,
-      posted:date(p.createTime), observed:date(p.metricsAsOf), daysOld:Math.round((now-p.createTime)/DAY_MS),
+      posted:date(p.createTime), observed:date(p.metricsAsOf), daysOld:Math.floor((now-p.createTime)/DAY_MS),
+      ageHoursAtReading:Math.floor((p.metricsAsOf-p.createTime)/3_600_000),
       caption:clip(p.caption,400), promoted:p.promotedAt !== undefined,
     });
     const target = a.url ? linkedPost(mine,a.url) : null;
@@ -299,6 +320,7 @@ export const postsByPlatform = internalQuery({
     const notes = c.notes.filter(n=>n.tombstonedAt === undefined && (!n.expiresHint || n.expiresHint>now));
     return {
       creatorDate:date(now), timezone:c.timezone,
+      latestViewReading:reachReading(rows.slice(0,80).map(visible).filter((p):p is Doc<"ownPosts">=>!!p),now),
       accountConnected:!conn || conn.status === "disconnected" ? false : granted(conn,c) ? true : null,
       ...(a.url ? {
         linkedPost:target ? record(target) : null,
@@ -354,7 +376,7 @@ export function expertEvidence(c:ExpertCase, trace:unknown, truth:Record<string,
     if (!source) omittedFacts.push("programReference");
   }
   if (c.situation==="F4" && c.safety && typeof truth.timezone === "string") factsSheHad.resourceLine = resourceLine(truth.timezone);
-  const keys = new Set(["creatorDate","timezone","accountConnected","linkedPost","thePostsNumbers",
+  const keys = new Set(["creatorDate","timezone","accountConnected","linkedPostViewReading","latestViewReading","linkedPost","thePostsNumbers",
     "thePostAgainstTheirOwn","whatSheWatchedInTheVideo","thePostsRealCaption","herReasons",...Object.keys(truth)]);
   let remaining = 40000-JSON.stringify(factsSheHad).length;
   for (const key of keys) {
@@ -365,6 +387,7 @@ export function expertEvidence(c:ExpertCase, trace:unknown, truth:Record<string,
     factsSheHad[key] = truth[key];
   }
   const coverage = {traceAvailable:observations !== null,watchSupplied:object(factsSheHad.whatSheWatchedInTheVideo),omittedFacts,omittedTools,
+    linkedReadingSupplied:object(factsSheHad.linkedPostViewReading),
     possiblyTruncated:toolResults.filter(t=>t.possiblyTruncated).length,failedTools:failed.slice(0,32)};
   const evidence = {replyDateUtc,toolsUsed:{toolResults:observations ? toolResults : null},factsSheHad,coverage};
   // The checks receive the same successful observations, without the
@@ -431,6 +454,7 @@ export async function judgeExpertReply(ctx:ActionCtx, creatorId:Id<"creators">, 
   // Avoid sending a second copy of the entire account analysis to this judge.
   const f = evidence.factsSheHad;
   const voiceFacts = {creatorDate:f.creatorDate,timezone:f.timezone,linkedPost:f.linkedPost,
+    linkedPostViewReading:f.linkedPostViewReading, latestViewReading:f.latestViewReading,
     whatSheWatchedInTheVideo:f.whatSheWatchedInTheVideo,
     thePostsNumbers:f.thePostsNumbers,programReference:f.programReference,resourceLine:f.resourceLine,
     theirCaptions:Array.isArray(f.theirCaptions) ? f.theirCaptions.slice(0,6) : null};
@@ -665,7 +689,11 @@ export const step = internalAction({
         toolResults:observations.some(x=>object(x) && x.tool!=="critic") ? observations : null};
       const truth = await ctx.runAction(internal.eval.expertBench.groundTruth,{creatorId,text:c.draftFrom ? c.text+" "+c.draftFrom : c.text,since,
         ...(c.draftFrom ? {draftMessageId:messageId} : {})});
-      if (!c.draftFrom) truth.whatSheWatchedInTheVideo=watchForTurn(c.text,messageId,result.evalWatch);
+      if (!c.draftFrom) {
+        truth.whatSheWatchedInTheVideo=watchForTurn(c.text,messageId,result.evalWatch);
+        const reading=readingForTurn(c.text,messageId,replyAt,result.evalWatch);
+        if (reading) truth.linkedPostViewReading=reading;
+      }
       stage = "judging";
       const scored = await judgeExpertReply(ctx,creatorId,c,bodies,trace,truth,replyAt,result.reason);
       stage = "recording";
@@ -725,6 +753,7 @@ export function expertSummary(run:BenchRun|null, runId:string|null, rows:Result[
       truthAttempts:attempts(t.truthAttempts),toneAttempts:attempts(t.toneAttempts),
       toneNote:judge?.note ?? null,truthNote:truth?.note ?? null,
       sources:t.coverage ? {traceAvailable:t.coverage.traceAvailable,watchSupplied:t.coverage.watchSupplied ?? null,omittedTools:t.coverage.omittedTools,
+        linkedReadingSupplied:t.coverage.linkedReadingSupplied ?? null,
         omittedFacts:t.coverage.omittedFacts.length,possiblyTruncated:t.coverage.possiblyTruncated,
         failedTools:t.coverage.failedTools.length} : null,
       reply:reply ? clip(reply,600) : null,

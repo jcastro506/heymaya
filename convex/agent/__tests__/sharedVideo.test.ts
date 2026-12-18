@@ -63,6 +63,7 @@ describe("public comparisons",()=>{
     const parts=splitParts(reply);
     expect(parts).toHaveLength(2);
     expect(parts[0]).toMatch(/mid-stride.*about 650K views.*around 4\.8K/);
+    expect(parts[0]).toContain("134× your usual");
     expect(parts[1]).toMatch(/can’t tell.*boost.*sharing.*\?$/);
     expect(reply).not.toMatch(/coral|coat|person|holding| I\.|647,821|4,833|caused/i);
     expect(snapshotReply({...input,card:{firstSecond:"Close-up of a lock turning."}})).toMatch(/tight.*shot/);
@@ -90,6 +91,15 @@ describe("public comparisons",()=>{
     expect(snapshotReply({...input,metadata:null})).not.toMatch(/\d/);
     expect(snapshotReply({...input,card:{firstSecond:"the box opens",textOverlay:{timing:"later"}}})).toMatch(/moving the on-screen line/);
     expect(snapshotReply({...input,normal:10})).toMatch(/boost.*sharing.*\?/);
+  });
+  it("does not treat the first day's measurement on an older post as a final result",()=>{
+    const now=1756928000000;
+    const reply=snapshotReply({
+      post:{views:2000,createTime:now-72*3600000,metricsAsOf:now-48*3600000},metadata:null,
+      card:null,normal:500,now,
+    });
+    expect(reply).toMatch(/2K views[\s\S]+count came from its first two days/);
+    expect(reply).not.toMatch(/usual|less than two days old|boost|×/);
   });
   it("rejects ranking speculation even with hedging",()=>{
     for (const x of ["TikTok tends to rank every video on its own early signals.","The algorithm probably pushed it.","You are almost certainly not shadowbanned.", "It's just distribution resetting."])

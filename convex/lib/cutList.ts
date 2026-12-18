@@ -497,9 +497,12 @@ export function editText(g: Guide, words = "", reused = false) {
   // the boundary. Don't read decimal timestamps back as a precise trim.
   const where = Number.isInteger(s.start) && Number.isInteger(s.end) ? showCut(s,1) : "";
   const scope = wantsFileChange(words) ? "i can’t edit, export or post your video." : "";
+  // Keep literal watch notes in the app. Only include the scene in a text
+  // when the reaction would otherwise lose its reference to the shot.
+  const selfContained = g.kind==="read" && terms(s.scene).some(word=>terms(s.why).includes(word));
   const first = g.kind==="choose" ? (clip ? "i’d keep "+clip+"." : "") :
     g.kind==="edit" ? (clip ? clip+" first"+(where ? ", "+where : "")+"." : "") :
-    (clip ? "i’d keep "+clip+". " : "")+s.scene.replace(/[.!]+$/u,"")+".";
+    [clip ? "i’d keep "+clip+"." : "", selfContained ? "" : s.scene.replace(/[.!]+$/u,"")+"."].filter(Boolean).join(" ");
   const advice = /[.!?]$/.test(s.why) ? s.why : s.why+".";
   const note = coverage(g.unavailable,g.omitted,g.sourceCount);
   if (reused && g.kind==="choose" && clip && !scope) {

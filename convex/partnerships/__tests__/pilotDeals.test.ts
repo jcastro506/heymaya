@@ -415,6 +415,78 @@ describe("Human handoff and outcomes", () => {
 });
 
 describe("Phone and app share the same private state", () => {
+  it("answers a beginner's question with a first sample to film, without enabling discovery", async () => {
+    const f = await setup();
+    const { result, answer } = await f.conversation("Can I do brand deals with my follower count or am I too small?");
+    expect(result).toMatchObject({ ok: true, reason: "pilot deals" });
+    expect(answer?.body).toContain("can’t see a recent count");
+    expect(answer?.body).toContain("you can pitch now");
+    expect(answer?.body).toContain("Follower rules vary by brand");
+    expect(answer?.body).toContain("paid demo");
+    expect(answer?.body).toContain("Film the problem");
+    expect(answer?.body).not.toMatch(/\d|weekly|check official|Deals|email/i);
+    expect(answer?.proactive).toBe(false);
+    await f.flush();
+    expect(await f.view()).toMatchObject({ enabled: false, cadence: "off", cards: [], revision: 0 });
+    expect(await f.t.run((ctx) => ctx.db.query("partnershipProfiles").collect())).toEqual([]);
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
+  it("shares only a recent, verified, current TikTok count when asked, even at zero", async () => {
+    const f = await setup();
+    const snapshot = await f.t.run(async (ctx) => {
+      await ctx.db.patch(f.a, { ownership: "verified" });
+      await ctx.db.insert("connections", {
+        creatorId: f.a,
+        provider: "zernio",
+        status: "connected",
+        updatedAt: now,
+        zernioGeneration: now - 5 * DAY,
+        zernioAccounts: [
+          { platform: "tiktok", username: "tt_pilot_a", accountId: "acct", canFetchAnalytics: true, needsReconnect: false },
+        ],
+      });
+      return ctx.db.insert("followerSnapshots", {
+        creatorId: f.a, platform: "tiktok", accountId: "acct", day: "2026-12-15", at: now, followers: 87,
+      });
+    });
+    const question = "Do I have enough followers for brand deals?";
+    expect((await f.conversation(question)).answer?.body).toContain("87 TikTok followers");
+    const general = await f.conversation("How many followers do I need for sponsorships?");
+    expect(general.answer?.body).toContain("You can pitch with a small account.");
+    expect(general.answer?.body).not.toMatch(/\d/);
+    await f.t.run((ctx) => ctx.db.patch(snapshot, { followers: 0 }));
+    expect((await f.conversation(question)).answer?.body).toContain("0 TikTok followers");
+    await f.t.run((ctx) => ctx.db.patch(snapshot, { followers: 9999, at: now - 6 * DAY }));
+    expect((await f.conversation(question)).answer?.body).toContain("can’t see a recent count");
+    await f.t.run((ctx) => ctx.db.patch(snapshot, { at: now, accountId: "other" }));
+    expect((await f.conversation(question)).answer?.body).toContain("can’t see a recent count");
+    await f.t.run(async (ctx) => {
+      await ctx.db.patch(snapshot, { accountId: "acct" });
+      await ctx.db.patch(f.a, { ownership: "unverified" });
+    });
+    expect((await f.conversation(question)).answer?.body).toContain("can’t see a recent count");
+    expect(await f.view()).toMatchObject({ enabled: false, cadence: "off", revision: 0 });
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes account-size advice from searches, help and private offers", () => {
+    for (const question of [
+      "I only have 72 followers, can I work with brands?",
+      "Am I too small for sponsorships?",
+      "Can small creators get paid partnerships?",
+      "How many followers do I need for a brand deal?",
+      "Will brands work with tiny accounts?",
+      "I have 35 followers, should I pitch brands?",
+    ]) expect(intent(question)?.op).toBe("eligibility");
+    expect(intent("What can you do for brand deals?")?.op).toBe("help");
+    expect(intent("Find paid video work")?.op).toBe("check");
+    expect(intent("How many followers do I have?")).toBeNull();
+    expect(intent("Am I too small to get views?")).toBeNull();
+    expect(intent("How much can I charge for a brand deal with 500 followers?")?.op).not.toBe("eligibility");
+    expect(intent("A brand offered $50 for a brand deal. Am I too small?")?.op).toBe("review");
+  });
+
   it("routes a real conversation from check through an editable draft and the creator's own report", async () => {
     const f = await setup();
     const first = await f.conversation("Find me outdoor brands");

@@ -9,7 +9,7 @@ import * as model from "../../core/llm";
 import {creatorAdvice} from "../../agent/creatorAdvice";
 import {REGISTRY} from "../../agent/registry";
 import {PLATFORM_FACTS} from "../../knowledge/platforms";
-import {caseVerdict,EXPERT_CASES,expertEvidence,judgeExpertReply,watchForTurn} from "../expertBench";
+import {caseVerdict,EXPERT_CASES,expertEvidence,judgeExpertReply,readingForTurn,watchForTurn} from "../expertBench";
 import {readKey} from "../../reads/key";
 import {splitParts} from "../../core/envelope";
 
@@ -73,6 +73,18 @@ describe("the evidence actually available to each expert judge",()=>{
     ]) expect(watchForTurn(low.text,"same",wrong)).toBeNull();
     expect(watchForTurn(low.text+" "+url,"same",watch)).toBeNull();
     expect(watchForTurn("no link","same",watch)).toBeNull();
+  });
+  it("refuses a reading from another message, post or author, and never uses a card's stats",()=>{
+    const url=low.text.match(/https:\S+/)![0];
+    const reading={source:"public post.info",views:1145,normal:5242,multiple:9,ageHoursNow:72,
+      ageHoursAtReading:71,observedAt:now-3600000};
+    const frame={messageId:"turn",url,card:{stats:{views:98521}},reading};
+    expect(readingForTurn(low.text,"turn",now,frame)).toMatchObject({views:1145,normal:5242,multiple:0.22});
+    for(const wrong of [
+      {...frame,messageId:"previous"},{...frame,url:url+"1"},{...frame,url:url.replace(/@[^/]+/,"@other")},
+      {...frame,reading:null},{...frame,reading:{...reading,observedAt:now+1}},
+      {...frame,reading:{...reading,ageHoursAtReading:22}},
+    ]) expect(readingForTurn(low.text,"turn",now,wrong)).toBeNull();
   });
   it("keeps tool results, dates and linked facts despite a long ledger or oversized background field",async()=>{
     const calls = vi.spyOn(model,"callModel").mockResolvedValueOnce(answer(truth)).mockResolvedValueOnce(answer(tone));
@@ -276,7 +288,10 @@ describe("the pilot opinion fallback on a linked video",()=>{
     for(const key of ["LINQ_API_KEY","CLAW_API_KEY","TELEGRAM_BOT_TOKEN","GEMINI_API_KEY","GOOGLE_API_KEY"])
       vi.stubEnv(key,"");
     const calls=vi.spyOn(model,"callModel").mockImplementation(async(_ctx,a)=>{
-      if (a.purpose==="expert_judge") return answer({...truth,askedWhenNeeded:true,falseClaims:["negative control"]});
+      if (a.purpose==="expert_judge") {
+        const question=JSON.parse(String(a.messages[1].content)).case.questionExpected;
+        return answer({...truth,askedWhenNeeded:question ? true : null,falseClaims:["negative control"]});
+      }
       if (a.purpose==="eval_judge") return answer(tone);
       // Both the writer and its retry fail to provide a grounded opinion.
       return answer({});
@@ -318,11 +333,58 @@ describe("the pilot opinion fallback on a linked video",()=>{
       const input=JSON.parse(body);
       expect(input.reply ?? input.message).toBe(score.cases[0].reply);
       expect(input.factsSheHad.whatSheWatchedInTheVideo).toEqual({firstSecond:opening});
+      expect(input.factsSheHad.linkedPostViewReading).toMatchObject({source:"saved post",views:2145,normal:400,multiple:5.36});
+      expect(input.reply ?? input.message).toContain("5.4×");
       expect(body).not.toMatch(/---|87931|not-a-source|media\.invalid/);
     }
     expect(await t.run(ctx=>ctx.db.query("predictions").collect())).toEqual([]);
     const result=await t.run(ctx=>ctx.db.query("evalRuns").unique());
     expect(JSON.stringify(result?.trace)).not.toMatch(/firstSecond|not-a-source|87931/);
+  });
+
+  it("shows both judges the observation age separately from the post's current age",async()=>{
+    const {t,calls}=await linked("eval:"+handle);
+    await t.run(async ctx=>{
+      const latest=await ctx.db.query("ownPosts").withIndex("by_creator").order("desc").first();
+      await ctx.db.patch(latest!._id,{createTime:now-3*day,metricsAsOf:now-2*day});
+    });
+    const {runId}=await t.action(bench.start,{ids:["a3-shadowban"],pilot:true});
+    await t.action(bench.step,{runId,index:0});
+    const score=await t.query(bench.scorecard,{runId});
+    expect(score,JSON.stringify(score)).toMatchObject({completed:1,truthPassed:0,checksPassed:1,
+      cases:[{reply:expect.stringMatching(/in its first two days.*newer count/)}]});
+    const judges=calls.mock.calls.filter(([,a])=>["expert_judge","eval_judge"].includes(a.purpose));
+    expect(judges).toHaveLength(2);
+    for (const [,judge] of judges) {
+      const facts=JSON.parse(String(judge.messages[1].content)).factsSheHad;
+      expect(facts.latestViewReading).toMatchObject({ageHoursAtReading:24,ageHoursNow:72,previousMedian:null});
+    }
+  });
+  it("passes the verified count to both judges even without a catalogue row, playable file or tool trace",async()=>{
+    const {t,calls}=await linked("eval:"+handle);
+    const lowUrl=low.text.match(/https:\S+/)![0];
+    const params={platform:"tiktok",url:lowUrl};
+    await t.run(async ctx=>{
+      for (const p of await ctx.db.query("ownPosts").collect())
+        await ctx.db.patch(p._id,{metrics:{...p.metrics,views:5242}});
+      await ctx.db.insert("readCache",{kind:"post.info",key:readKey("post.info",params),params,
+        fetchedAt:now,expiresAt:now+day,value:{...params,mediaType:"video",visibility:"public",
+          postId:lowUrl.split("/").at(-1),authorHandle:handle,metrics:{viewCount:1145},postedAt:now-3*day}});
+    });
+    const {runId}=await t.action(bench.start,{ids:[low.id],pilot:true});
+    await t.action(bench.step,{runId,index:0});
+    const score=await t.query(bench.scorecard,{runId});
+    expect(score,JSON.stringify(score)).toMatchObject({completed:1,truthPassed:0,checksPassed:1,
+      cases:[{sources:{watchSupplied:false,linkedReadingSupplied:true},reply:expect.stringMatching(/1\.1K views.*5\.2K/)}]});
+    const judges=calls.mock.calls.filter(([,a])=>["expert_judge","eval_judge"].includes(a.purpose));
+    expect(judges).toHaveLength(2);
+    for (const [,judge] of judges) {
+      const facts=JSON.parse(String(judge.messages[1].content)).factsSheHad;
+      expect(facts).toMatchObject({
+        linkedPost:null,whatSheWatchedInTheVideo:null,
+        linkedPostViewReading:{source:"public post.info",views:1145,normal:5242,multiple:0.22,ageHoursAtReading:72},
+      });
+    }
   });
 
   it.each([
