@@ -8,7 +8,7 @@ final class EditTests: XCTestCase {
     let record = try XCTUnwrap(records.first)
     XCTAssertNil(record.ideaId)
     XCTAssertEqual(record.guide.steps.map(\.clip), [3, 1, 3])
-    XCTAssertEqual(record.guide.label, "Cut order")
+    XCTAssertEqual(record.guide.label, "Suggested order")
     XCTAssertTrue(record.guide.gaps?.contains("clip 2") == true)
     XCTAssertNil(record.guide.steps[1].range)
     XCTAssertEqual(record.guide.steps.first?.range, "Around 0:02.5–0:04")

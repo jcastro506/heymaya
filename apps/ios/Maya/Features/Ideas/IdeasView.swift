@@ -22,7 +22,7 @@ struct IdeasView: View {
     Screen(title: "Ideas") {
       HStack(spacing: 16) {
         NavigationLink { EditsView() } label: {
-          Label("Edits", systemImage: "scissors").labelStyle(.titleAndIcon)
+          Label("Edit notes", systemImage: "note.text").labelStyle(.titleAndIcon)
         }.accessibilityIdentifier("ideas.edits")
         Button { addVideo = .planned } label: {
           Label("Add a video", systemImage: "plus").labelStyle(.iconOnly)

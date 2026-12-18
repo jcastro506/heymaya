@@ -20,7 +20,7 @@ struct EditRecord: Decodable, Identifiable, Equatable {
     var label: String {
       switch kind {
       case "choose": "Maya’s pick"
-      case "edit": steps.count > 1 ? "Cut order" : "Opening shot"
+      case "edit": steps.count > 1 ? "Suggested order" : "Suggested opener"
       default: "A moment to keep"
       }
     }
@@ -106,7 +106,7 @@ struct ProjectEditsLink: View {
         NavigationLink { EditsView(idea: idea) } label: {
           HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
-              Label("Edit notes", systemImage: "scissors")
+              Label("Edit notes", systemImage: "note.text")
                 .font(MayaFont.callout.weight(.semibold)).foregroundStyle(Palette.purple)
               let first = own.guide.steps.first
               Text(first?.scene ?? own.guide.title).font(MayaFont.headline).foregroundStyle(Palette.ink)
@@ -127,7 +127,7 @@ struct ProjectEditsLink: View {
         .accessibilityIdentifier("project.edits")
       } else if idea.inProgress && [.filmed, .editing, .ready].contains(idea.project?.step) {
         NavigationLink { EditsView() } label: {
-          Label("Edits from Messages", systemImage: "scissors")
+          Label("Edit notes from Messages", systemImage: "note.text")
             .font(MayaFont.headline).frame(minHeight: 44)
         }
         .accessibilityIdentifier("project.edits")
@@ -171,12 +171,12 @@ struct EditsView: View {
         case .value(.some):
           if records.isEmpty {
             if idea != nil {
-              EmptyNote(text: "No linked edits. Open Edits in Ideas to link a guide.")
+              EmptyNote(text: "No notes linked yet. Choose a suggestion in Ideas → Edit notes.")
             } else {
               VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: "scissors").font(.title).foregroundStyle(Palette.purple)
+                Image(systemName: "note.text").font(.title).foregroundStyle(Palette.purple)
                 Text("Stuck on a rough cut?").font(MayaFont.title)
-                Text("Text Maya up to four clips in Messages. Ask which shot to use first.")
+                Text("Text Maya up to four clips. She’ll suggest where to cut. You make the changes.")
                   .font(MayaFont.body)
               }.padding(.vertical, 10)
             }
@@ -187,14 +187,14 @@ struct EditsView: View {
             }
           }
         }
-        Text("Maya sends clips to a service for automated video and audio analysis. Deletion is scheduled after 7 days for clips and 30 days for guides. Texts are separate.")
+        Text("Maya uses an outside service to analyze video and audio. Clips are scheduled for deletion after 7 days and notes after 30 days. Texts are separate.")
           .font(MayaFont.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("edits.privacy")
       }
       .padding(20).padding(.bottom, 100)
     }
     .background(Palette.ground.ignoresSafeArea())
-    .navigationTitle("Edits")
+    .navigationTitle("Edit notes")
     .navigationBarTitleDisplayMode(.inline)
     .task(id: refresh) { await edits.run() }
     .task(id: records.isEmpty ? nil : refresh) {
@@ -275,23 +275,23 @@ private struct EditCard: View {
         if saving { ProgressView() }
         Button(role: .destructive) { deleting = true } label: {
           Image(systemName: "trash").frame(width: 44, height: 44)
-        }.accessibilityLabel("Delete edit guide").accessibilityIdentifier("edits.delete")
+        }.accessibilityLabel("Delete edit notes").accessibilityIdentifier("edits.delete")
       }.disabled(saving)
       if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
     }
     .onAppear { linkedPreview = record.ideaId }
-    .confirmationDialog("Delete this edit guide?", isPresented: $deleting, titleVisibility: .visible) {
-      Button("Delete guide", role: .destructive) {
+    .alert("Delete these edit notes?", isPresented: $deleting) {
+      Button("Delete notes", role: .destructive) {
         saving = true
         Task {
           defer { saving = false }
           if await Actions.deleteEdit(record) { Haptics.success(); removed() }
-          else { problem = "Couldn’t delete this guide. Try again." }
+          else { problem = "Couldn’t delete these notes. Try again." }
         }
       }.accessibilityIdentifier("edits.confirmDelete")
       Button("Cancel", role: .cancel) {}.accessibilityIdentifier("edits.cancelDelete")
     } message: {
-      Text("This removes the guide. The original file and your conversation are separate.")
+      Text("Your clips and messages stay as they are.")
     }
   }
 

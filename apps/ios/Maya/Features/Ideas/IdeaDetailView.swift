@@ -95,7 +95,7 @@ struct IdeaDetailView: View {
     .alert("Couldn’t finish that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
       Button("OK") { problem = nil }
     } message: { Text(problem ?? "") }
-    .confirmationDialog("Already posted this video?", isPresented: $confirmingPost, titleVisibility: .visible) {
+    .alert("Already posted this video?", isPresented: $confirmingPost) {
       Button("Mark as posted") { markPosted() }.accessibilityIdentifier("project.confirmPosted")
       Button("Cancel", role: .cancel) {}.accessibilityIdentifier("project.cancelPosted")
     } message: {

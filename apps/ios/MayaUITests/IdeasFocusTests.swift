@@ -36,6 +36,16 @@ final class IdeasFocusTests: XCTestCase {
     element.tap()
   }
 
+  private func dismissConfirmation(_ key: String, confirm: String, file: StaticString = #filePath, line: UInt = #line) {
+    let destructive = row(confirm, file: file, line: line)
+    // UIKit can replace SwiftUI's cancel action, dropping its identifier.
+    let cancel = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == 'Cancel'", key)).firstMatch
+    guard cancel.waitForExistence(timeout: 4) else { return XCTFail("Missing dialog cancel button", file: file, line: line) }
+    XCTAssertTrue(cancel.isHittable, file: file, line: line)
+    cancel.tap()
+    XCTAssertTrue(destructive.waitForNonExistence(timeout: 5), file: file, line: line)
+  }
+
   private func capture(_ name: String) {
     // SwiftUI exposes the destination before the navigation slide finishes.
     // Let the animation settle for review images only. Assertions use live elements.
@@ -61,7 +71,7 @@ final class IdeasFocusTests: XCTestCase {
     XCTAssertTrue(tip.waitForExistence(timeout: 5))
     capture("filming-notes")
     tap("project.advance")
-    XCTAssertTrue(row("project.advance").label.contains("Start editing"))
+    XCTAssertTrue(row("project.advance").label.contains("I’m editing it"))
     XCTAssertTrue(row("project.ask").label.contains("Messages"))
     XCTAssertFalse(shot.exists)
   }
@@ -80,8 +90,7 @@ final class IdeasFocusTests: XCTestCase {
     XCTAssertTrue(row("edits.privacy").label.contains("30 days"))
     capture("edit-order")
     tap("edits.delete")
-    row("edits.confirmDelete")
-    tap("edits.cancelDelete")
+    dismissConfirmation("edits.cancelDelete", confirm: "edits.confirmDelete")
     row("edits.cut.1")
   }
 
@@ -91,8 +100,7 @@ final class IdeasFocusTests: XCTestCase {
     XCTAssertTrue(row("project.privacy").label.contains("addresses"))
     capture("ready")
     tap("project.posted")
-    row("project.confirmPosted")
-    tap("project.cancelPosted")
+    dismissConfirmation("project.cancelPosted", confirm: "project.confirmPosted")
     row("project.posted")
     XCTAssertFalse(app.staticTexts["Marked as posted"].exists)
   }
@@ -132,7 +140,7 @@ final class IdeasFocusTests: XCTestCase {
     XCTAssertTrue(row("project.advance").isHittable)
     capture("large-type")
     tap("project.advance")
-    XCTAssertTrue(row("project.advance").label.contains("Start editing"))
+    XCTAssertTrue(row("project.advance").label.contains("I’m editing it"))
     XCTAssertFalse(app.buttons["project.posted"].exists)
   }
 }

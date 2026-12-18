@@ -28,7 +28,7 @@ enum ProjectStage: String, CaseIterable, Identifiable {
   var next: (String, Self)? {
     switch self {
     case .planned: ("I filmed it", .filmed)
-    case .filmed: ("Start editing", .editing)
+    case .filmed: ("I’m editing it", .editing)
     case .editing: ("My cut is ready", .ready)
     case .ready: nil
     case .parked: ("Pick it back up", .planned)
@@ -110,7 +110,7 @@ extension Idea {
     switch project?.step {
     case .planned: return shoot.shots.isEmpty ? "Plan this video" : "Open the shot list"
     case .filmed: return "Plan the edit"
-    case .editing: return "Continue the edit"
+    case .editing: return "Review my plan"
     case .ready: return "Do a final check"
     case .parked: return "Revisit this video"
     case nil: return "See the idea"

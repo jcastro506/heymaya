@@ -40,6 +40,15 @@ final class VideoJourneyTests: XCTestCase {
     element.tap()
   }
 
+  private func waitForAdvance(_ expected: String, file: StaticString = #filePath, line: UInt = #line) {
+    // The same button identity survives a status update. Wait for that
+    // update itself, without tapping twice or skipping a stage.
+    let action = button("project.advance", file: file, line: line)
+    let updated = expectation(for: NSPredicate(format: "label CONTAINS %@ AND enabled == true", expected), evaluatedWith: action)
+    let result = XCTWaiter.wait(for: [updated], timeout: 6)
+    XCTAssertEqual(result, .completed, "Expected \(expected), got \(action.label)", file: file, line: line)
+  }
+
   func testFirstShootOrExistingClips() {
     open("new")
     XCTAssertTrue(button("today.messages").isHittable)
@@ -72,13 +81,13 @@ final class VideoJourneyTests: XCTestCase {
     button("today.video")
     capture("planned")
     tap("today.video")
-    XCTAssertTrue(button("project.advance").label.contains("I filmed it"))
+    waitForAdvance("I filmed it")
     capture("detail")
     tap("project.advance")
-    XCTAssertTrue(button("project.advance").label.contains("Start editing"))
+    waitForAdvance("I’m editing it")
     capture("detail-filmed")
     tap("project.advance")
-    XCTAssertTrue(button("project.advance").label.contains("My cut is ready"))
+    waitForAdvance("My cut is ready")
     capture("detail-editing")
     tap("project.advance")
     button("project.posted")
@@ -99,7 +108,7 @@ final class VideoJourneyTests: XCTestCase {
     button("project.edits")
     capture("edit-card")
     tap("project.edits")
-    XCTAssertTrue(app.navigationBars["Edits"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.navigationBars["Edit notes"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Start with the swirl"].exists)
     capture("edit-guide")
   }
@@ -115,7 +124,7 @@ final class VideoJourneyTests: XCTestCase {
     button("project.blocker.clear")
     capture("blocker-menu")
     tap("project.blocker.clear")
-    XCTAssertTrue(button("project.advance").label.contains("Start editing"))
+    waitForAdvance("I’m editing it")
     tap("project.more")
     button("project.posted")
     capture("more-actions")
@@ -127,17 +136,17 @@ final class VideoJourneyTests: XCTestCase {
     XCTAssertFalse(app.buttons["today.video"].exists)
     capture("suggested")
     tap("today.idea")
-    XCTAssertTrue(button("project.advance").label.contains("Make this video"))
+    waitForAdvance("Make this video")
     capture("suggested-detail")
     tap("project.advance")
     button("project.stage")
-    XCTAssertTrue(button("project.advance").label.contains("I filmed it"))
+    waitForAdvance("I filmed it")
   }
 
   func testOwnFootageKeepsTheRealStageAndSafeChatFallback() {
     open("own")
     tap("today.video")
-    XCTAssertTrue(button("project.advance").label.contains("Start editing"))
+    waitForAdvance("I’m editing it")
     XCTAssertFalse(app.buttons["project.shots"].exists)
     tap("project.ask")
     XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
@@ -151,9 +160,9 @@ final class VideoJourneyTests: XCTestCase {
     XCTAssertFalse(app.buttons["today.video"].exists)
     capture("parked")
     tap("today.parked")
-    XCTAssertTrue(button("project.advance").label.contains("Pick it back up"))
+    waitForAdvance("Pick it back up")
     tap("project.advance")
-    XCTAssertTrue(button("project.advance").label.contains("I filmed it"))
+    waitForAdvance("I filmed it")
   }
 
   func testProposedTimeLeavesProjectFirst() {
@@ -177,7 +186,7 @@ final class VideoJourneyTests: XCTestCase {
     button("today.video")
     capture("type-large")
     tap("today.video")
-    XCTAssertTrue(button("project.advance").label.contains("Start editing"))
+    waitForAdvance("I’m editing it")
     capture("type-large-detail")
   }
 }
