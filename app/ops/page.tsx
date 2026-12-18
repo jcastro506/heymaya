@@ -10,15 +10,13 @@ import type { Period } from "@/convex/core/opsReport";
 import type { Mark } from "@/convex/lib/usage";
 import { OnboardingProgress } from "./OnboardingProgress";
 import { DiscoverySummary } from "./DiscoverySummary";
+import { TaskCosts, money } from "./TaskCosts";
 import "./ops.css";
 
 const periods = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 complete days"]] as const;
-const money = (n:number) => new Intl.NumberFormat("en-US", {
-  style:"currency", currency:"USD", maximumFractionDigits:n < 1 ? 6 : 2,
-}).format(n);
 const number = (n:number) => n.toLocaleString("en-US");
 const time = (ms:number|"over"|null) => ms === null ? "—" : ms === "over" ? ">120s" : "≤" + (ms / 1000) + "s";
-const budget = {unset:"Daily limit unset", reached:"At or over limit", watch:"At least 80% used",
+const budget = {unset:"No cost warning set", reached:"Review threshold reached", watch:"At least 80% of threshold",
   unknown:"Coverage incomplete", within:"Below 80%"} as const;
 const cohorts = {pilot:"Pilot", member:"Other creators", shared:"Shared work", sample:"Test accounts", unassigned:"Unassigned"};
 
@@ -99,7 +97,7 @@ function CostReport({report:r}:{report:Report}) {
       <div><span>Estimated USD</span><strong>{money(t.estimatedUsd)}</strong></div>
       <div><span>Missing costs</span><strong>{number(t.unpriced)}</strong></div>
     </div>
-    <p className="ops-notice">{budget[r.budget]}{r.limitUsd !== null && " · " + money(r.limitUsd) + " for this period"}
+    <p className="ops-notice">{budget[r.budget]}{r.limitUsd !== null && " · " + money(r.limitUsd) + " for this period · Warnings do not stop spending."}
       {r.highFailures && " · At least 5% of measured requests failed."}</p>
     {!r.complete && <p role="alert">Read limit reached. Totals cover part of this period.</p>}
     {r.excludedOtherEnvironments && <p>Records labeled for another environment were excluded.</p>}
@@ -114,6 +112,7 @@ function CostReport({report:r}:{report:Report}) {
           <td>{b.outcomes ? number(b.failed) + " / " + number(b.outcomes) : "—"}</td>
           <td>{time(b.p50Ms)}</td><td>{time(b.p95Ms)}</td></tr>)}</tbody>
       </table></div>
+      <TaskCosts report={r}/>
       <div className="ops-table"><table>
         <caption>By account group</caption>
         <thead><tr><th>Group</th><th>Entries</th><th>Known USD</th><th>Unpriced</th></tr></thead>
