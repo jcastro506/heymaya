@@ -6,6 +6,8 @@ Working decisions for the next build. This document describes the target control
 
 **Enrollment remains paused.** As of 18 December 2026, Apple processed [build 2111](APPLE_HANDOFF.md) for the existing internal TestFlight group only. A physical install, live phone round trip and external beta review are still outstanding.
 
+**Check the plan separately from health.** [Free shared lines](https://linqapp.com/cli) have a 20-contact ceiling and are intended for personal use. A listed contact still needs to initiate the exchange. Confirm the business arrangement and sender capacity with Linq before inviting creators. A web sandbox can expire independently. See [line setup](../LINQ.md#the-free-shared-line-for-personal-testing) and [phone costs](MEMBERSHIP.md#separate-a-free-phone-test-from-the-business-plan).
+
 **Check the sending line before the first test and each expansion.** Read both fields in Linq for the line configured on staging. Service status `ACTIVE` can coexist with a [phone reputation](https://docs.linqapp.com/channel/imessage/guides/phone-numbers/phone-reputation/) of `NEEDS_ATTENTION`. Hold new admissions in that case. Check delivery failures and opt-outs, then confirm recovery in Linq before proceeding. A status-only update leaves the [previous reputation](../../convex/imessage/linqEvents.ts) in place.
 
 The [webhook parser](../../convex/integrations/linq/client.ts) maps `NEEDS_ATTENTION` to `AT_RISK` and `DELIVERY_LIMITED` to `CRITICAL`. The [sending checks](../../convex/core/phoneRail.ts) cap proactive texts at one per creator per local day at risk and hold them entirely for critical health or a flagged line. The operator controls enrollment separately.

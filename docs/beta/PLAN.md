@@ -1,5 +1,7 @@
 # Maya for the first 50 creators
 
+**[Membership proposal](MEMBERSHIP.md)** · The invitation pilot is free for up to 50 adults. Afterward, test one membership with all features at **$19.99 a month**. Nobody converts automatically.
+
 Product and delivery plan · 16 December 2026 · baseline 88f15fc8 plus the existing local first-week and backtest edits. Written before product implementation. [Delivery record](PROGRESS.md) tracks actual results, exceptions and remaining gates separately. Earlier sprint docs are history where this plan deliberately changes direction.
 
 ## The decision
@@ -202,7 +204,7 @@ Josh asked to exercise Maya repeatedly under real conditions and to explore one 
 ### One membership and economics
 
 - Give all invited adults access to the full product, including optional brand work. Keep Deals secondary and user-initiated. Show a single complimentary membership. No trial clock, payment detail, automatic charge or silent email connection. Keep previous paid plans, identifiers, webhooks and existing subscriptions intact.
-- Model a single paid plan after beta using actual code paths, development spend, available vendor terms, and explicit assumptions where contracts are unknown. Test light, typical and heavy use, fixed costs, payment channel, utilization, failed work, acquisition-period costs and cost spikes. Include 50, 200 and 1,000 active accounts. Show the maximum budget at useful price points, price required for target margins and sensitivities. Make a recommendation with conditions that could change it. No price publication or billing changes during the free experiment.
+- Measure [four monthly costs](MEMBERSHIP.md) only. Count model usage (routed tokens, direct Gemini video review and embeddings), Zernio, ScrapeCreators and Linq iMessage. Estimate Linq with the line and per-contact reserves until a complete quote replaces the estimate. Exclude router funding, payment fees and all other costs. The [broader scenarios](ECONOMICS.md) are historical background.
 - Add a private, aggregate measurement path so assumptions about repeated usage can be replaced after the pilot. Reduce wasted calls before cutting quality. Never silently drop an inbound when work is too expensive. Provide a useful fallback and a clear explanation.
 
 ## 7a · Shared public research and private decisions
@@ -218,11 +220,11 @@ Added December 16 after Josh requested a cache design for thousands of creators.
 
 Additions requested before recruiting. These apply to existing features as well as new work. [Product operations](OPERATIONS.md) holds the decision table, including the observed website targets, the information needed to act on a lead, and the usage and cost evidence to collect.
 
-### 7b · Model selection, suppliers and contribution margin
+### 7b · Model selection, suppliers and membership costs
 
-- Give each feature a named route, the contents it needs, owner of the data, provider, cost unit, escalation condition, timeout, fallback and control to disable it. A cheap deterministic decision comes first for consent, delivery, counters and budgets. Put difficult judgment through comparable blind tests on the same fixtures. Log the model actually used, including fallbacks and billed failures. Include minutes watched, private uploads, public lookups, messages, hosting, fees and recurring commitments.
+- Give each feature a named route, the contents it needs, owner of the data, provider, cost unit, escalation condition, timeout, fallback and control to disable it. A cheap deterministic decision comes first for consent, delivery, counters and budgets. Put difficult judgment through comparable blind tests on the same fixtures. Log the model actually used, including fallbacks and billed failures. Keep broader operating expenses separate from the four membership costs.
 - Fix gaps before measurement. An unpriced call is unknown. Distinguish estimates from settled amounts, personal from shared work, paid from complimentary accounts and a cache hit from a retry. Check against vendor statements or usage APIs where available. Alert on unpriced events, sustained errors, queue age and projected overruns without including content. Protect requested replies, STOP, deletion and export during cost controls.
-- Deliver a repeatable forecast under one all-feature membership with sensitivity to adoption, acquisition, service overlap and long-tail cost. Show the monthly experiment budget and break-even points, separate from paid pricing. Test the forecast and reconcile sample workloads to the ledger.
+- Compare light, typical and heavy use under the proposed membership. Count shared work once. Reconcile sample workloads to the ledger and show how the monthly estimate per member changes with cohort size.
 
 ### 7c · Useful product measurement with privacy
 
@@ -304,5 +306,5 @@ Build this into the beta before opening the first invitations. Watchlists, keywo
 
 1. **Before the first invite**, keep the free adult pilot separate from the paid catalog. Require an affirmative choice before using third-party AI. Keep the progress study optional. Test withdrawal, STOP and account changes separately. Use the [operator guide](USAGE.md) to distinguish operations from product research.
 2. **At 5 and 15 seats**, check safety, delivery, source freshness and reported spend. Suppressed cells are unknown. A creator can give direct feedback without allowing ongoing analytics. Never fill gaps by inspecting private conversations.
-3. **At 50 seats**, measure repeat creation and fourth-week returns among eligible volunteers, then compare all-member service cost with optional feedback. No extrapolation from five people. Count all admitted seats when allocating costs. Confirm phone charges, payment fees and margin before making an offer.
-4. **Before charging**, compare one full membership at $24.99 and $29.99 with the value people report and actual willingness to buy. Keep people who stopped posting in the research. Avoid an automatic paid conversion. Repeat the [model comparison](ECONOMICS.md#which-model-should-write-the-texts) on unseen fictional scenarios after changing any route or privacy setting.
+3. **At 50 seats**, measure repeat creation and fourth-week returns among eligible volunteers. Allocate the four costs across all admitted seats. Keep optional feedback separate and avoid extrapolating from five people.
+4. **Before charging**, ask whether creators would pay $19.99 a month for the full membership. Include people who stopped posting. Require an explicit purchase. Repeat the [model comparison](ECONOMICS.md#which-model-should-write-the-texts) on unseen fictional scenarios after changing any route or privacy setting.
