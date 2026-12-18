@@ -17,15 +17,29 @@ export interface PlatformFact {
   verifiedOn: string; // YYYY-MM-DD
 }
 
+// The U.S. application window covers total video views. A video's qualified
+// views for rewards are a different measure. Review notes in docs/beta/REWARDS.md.
+export const REWARDS_MINIMUMS =
+  "10,000 real followers and 100,000 real views across your videos in the 30 days before applying";
+const rewards: PlatformFact = {
+  id: "tt-creator-rewards",
+  platform: "tiktok",
+  tags: ["monetization", "money", "paid", "creator rewards", "creativity program", "followers", "get paid", "eligibility"],
+  fact: `U.S. Creator Rewards minimums include ${REWARDS_MINIMUMS} (or before an invitation). Legal residence in an eligible country, age 18+ or local age of majority and an active Personal account in good standing are required. Business and Organization accounts are excluded. Eligible original public videos must be at least one minute long. Qualified views for earnings are separate. TikTok decides admission and payment. Rules vary and can change. Check Creator Rewards in TikTok Studio. Never infer eligibility or advise switching accounts.`,
+  source: "https://www.tiktok.com/legal/page/global/creator-rewards-program-us/en",
+  verifiedOn: "2026-12-18",
+};
+
+/** Keep both the short reply and the platform lookup on the same review
+ * window as the existing stale-fact alert. Future dates fail closed too. */
+export function creatorRewardsReference(at = Date.now()) {
+  const { verifiedOn, source, fact } = rewards;
+  const age = staleDays(verifiedOn, at);
+  return age >= 0 && age <= 60 ? { verifiedOn, source, fact } : null;
+}
+
 export const PLATFORM_FACTS: PlatformFact[] = [
-  {
-    id: "tt-creator-rewards",
-    platform: "tiktok",
-    tags: ["monetization", "money", "paid", "creator rewards", "creativity program", "followers", "get paid", "eligibility"],
-    fact: "At the March 2024 launch TikTok listed age 18+, 10,000 followers, 100,000 views in the prior 30 days and an eligible personal account in good standing. Historical example only. The requirements may have changed and vary by region. Check Creator Rewards in TikTok Studio for this account. The date below is when we checked the announcement, not a current rule.",
-    source: "https://newsroom.tiktok.com/introducing-the-new-creator-rewards-program/?lang=en",
-    verifiedOn: "2026-12-16",
-  },
+  rewards,
   {
     id: "tt-shop-affiliate",
     platform: "tiktok",
@@ -78,7 +92,9 @@ export function factsFor(topic: string, platform: "tiktok" | "instagram" | "both
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 3)
-    .map((x) => x.f);
+    .map(({ f }) => f === rewards && !creatorRewardsReference()
+      ? { ...f, fact: "Creator Rewards rules need a fresh check. Give no thresholds or eligibility verdict. Check the local program in TikTok Studio." }
+      : f);
 }
 
 /** Pure: whole days since a fact was verified. */

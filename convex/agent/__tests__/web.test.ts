@@ -8,7 +8,6 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
-import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
 import { scrubQuery } from "../web";
@@ -89,9 +88,22 @@ describe("the web tools, through her belt", () => {
     for (const tool of TOOLS) if (!tool.function.name.startsWith("partnership_")) expect(priceFor(tool.function.name, {}), tool.function.name).toBeDefined();
   });
 
-  it("platform_fact answers with the source and 'as of'", async () => {
+  it("platform_fact exposes dated U.S. Rewards terms only within the review window", async () => {
     const { a, ctx } = await setup();
-    const out = await runTool(ctx, a, { name: "platform_fact", args: { topic: "how many followers to get paid", platform: "tiktok", why: "w" } }, DEFAULT_BUDGET(), []);
-    expect(out).toMatch(/March 2024 launch.*10,000 followers.*may have changed.*as of 2026-12-16.*https:\/\/newsroom\.tiktok\.com/);
+    const lookup = () => runTool(ctx, a, { name: "platform_fact", args: { topic: "how many followers to get paid", platform: "tiktok", why: "w" } }, DEFAULT_BUDGET(), []);
+    const checked = Date.parse(PLATFORM_FACTS.find(f => f.id === "tt-creator-rewards")!.verifiedOn);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(checked);
+    try {
+      const out = await lookup();
+      expect(out).toMatch(/U\.S\. Creator Rewards.*10,000 real followers.*100,000 real views.*as of 2026-12-18.*https:\/\/www\.tiktok\.com\/legal\/page\/global\/creator-rewards-program-us\/en/);
+      for (const at of [checked - 1, checked + 61 * 86_400_000]) {
+        clock.mockReturnValue(at);
+        const stale = await lookup();
+        expect(stale).toMatch(/Creator Rewards.*fresh check.*TikTok Studio/);
+        expect(stale).not.toMatch(/10,000|100,000|2024 launch/);
+      }
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

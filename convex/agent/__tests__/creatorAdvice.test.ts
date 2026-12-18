@@ -6,6 +6,7 @@ import { internal } from "../../_generated/api";
 import schema from "../../schema";
 import { creatorAdvice } from "../creatorAdvice";
 import { comparison, facts } from "../profile";
+import { creatorRewardsReference, PLATFORM_FACTS } from "../../knowledge/platforms";
 
 describe("advice with money at stake", () => {
   it.each([
@@ -36,18 +37,62 @@ describe("advice with money at stake", () => {
     "i have 50 followers. is TikTok going to pay me?",
     "how many followers to get paid on tiktok, and how much?",
     "why has tiktok creator rewards stopped paying me?",
+    "how many followers do i need to get paid by TikTok in Canada?",
+    "how many followers before TikTok pays me from Australia?",
+    "how many followers to get paid by TikTok when I'm 16?",
+    "should i switch my Business account? how many followers for creator rewards?",
+    "how many followers to get paid by TikTok if i was rejected?",
+    "do I qualify for creator rewards and what's the follower minimum?",
+    "how many followers for TikTok One if I'm getting paid?",
+    "what's the follower minimum for Effect Creator Rewards?",
+    "how many followers before TikTok will pay me with the creator fund?",
+    "how many followers to get paid by TikTok subscriptions?",
+    "how many followers do i need to get paid for LIVE gifts on TikTok?",
   ])("leaves other requests to the contextual reply (%s)", (text) => {
     expect(creatorAdvice(text)).toBeNull();
   });
 
-  it.each(["what's the creator rewards follower minimum?", "how many followers before TikTok will pay me?"])(
-    "names the program and date and points back to eligibility",
+  const policy = PLATFORM_FACTS.find(f => f.id === "tt-creator-rewards")!;
+  const checked = Date.parse(policy.verifiedOn);
+  const day = 86_400_000;
+
+  it.each([
+    "what's the creator rewards follower minimum?",
+    "how many followers before TikTok will pay me?",
+    "how many followers do i need to get paid by tiktok?",
+    "how many followers do I need for Creator Rewards in the U.S.?",
+  ])(
+    "answers a simple application question in two brief texts with the U.S. scope and review date (%s)",
     (text) => {
-      const r = creatorAdvice(text);
+      const r = creatorAdvice(text, checked);
       expect(r?.reason).toBe("rewards");
-      expect(r?.body).toMatch(/Creator Rewards[\s\S]*2024[\s\S]*can change[\s\S]*Studio/);
+      const bubbles = r!.body.split("\n---\n");
+      expect(bubbles).toHaveLength(2);
+      expect(bubbles.every(b => b.length <= 165)).toBe(true);
+      expect(bubbles[0]).toMatch(/U\.S\. Creator Rewards.*10,000 real followers.*100,000 real views across your videos.*30 days before applying.*checked Dec 2026/);
+      expect(bubbles[1]).toMatch(/18\+.*Personal account.*good standing.*Original public videos.*at least a minute.*can change.*TikTok Studio.*region/);
+      expect(r?.body).not.toMatch(/2024|launch|switch|guarantee|you qualify|you’re eligible|you’ll (?:earn|get paid)|qualified views|per video/i);
     },
   );
+
+  it("shares a source and a UTC expiry boundary with the contextual tool", () => {
+    const ask = "how many followers for Creator Rewards?";
+    expect(creatorRewardsReference(checked)).toMatchObject({
+      source: "https://www.tiktok.com/legal/page/global/creator-rewards-program-us/en",
+      verifiedOn: policy.verifiedOn,
+      fact: expect.stringMatching(/10,000 real followers.*100,000 real views.*30 days.*invitation.*Business.*excluded.*Qualified views/),
+    });
+    const lastFresh = checked + 61 * day - 1;
+    expect(creatorRewardsReference(lastFresh)).not.toBeNull();
+    expect(creatorAdvice(ask, lastFresh)?.body).toContain("10,000");
+    for (const at of [checked - 1, lastFresh + 1, checked + 365 * day, NaN]) {
+      expect(creatorRewardsReference(at)).toBeNull();
+      const response = creatorAdvice(ask, at);
+      expect(response?.reason).toBe("rewards");
+      expect(response?.body).toMatch(/can’t confirm.*Creator Rewards.*TikTok Studio/);
+      expect(response?.body).not.toMatch(/\d|switch|you qualify/i);
+    }
+  });
 });
 
 describe("fair comparisons", () => {
