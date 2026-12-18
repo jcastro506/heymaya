@@ -4,7 +4,7 @@
 
 - See “Your TikTok assistant.” and a specific first-post exchange. The creator has ten minutes, ice, coffee, milk and a preference to stay off camera.
 - Play, pause or scrub an eight-second silent illustration. The creator records ice first and milk second. The edit uses a glimpse of the pour, the clink of ice and the same pour held to its finish. Maya gives notes. The creator edits and posts.
-- Open the shot list alongside the sample edit. The creator films two clips in order. The three cuts tell the story. Details about preferences, control, sharing and results are in the FAQ.
+- Open the shot list alongside the illustrated example. The creator films two clips in order. The three cuts tell the story. Details about preferences, control, sharing and results are in the FAQ.
 - Explore a fictional match for a cold brew roaster. The example separates a public contact from an actual commission. Pitch text is editable on the page without a form, persistence, analytics or send action. In the pilot, matches require opt-in and current source checks. A creator opens a draft in their own mail app and chooses whether to send.
 - Read invitation requirements, support, privacy and terms without signing in, sharing information, following an external link or enabling cookies. The beta takes no card. Existing paid subscriptions and the original billing-return path are separate.
 

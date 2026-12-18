@@ -36,7 +36,10 @@ describe("the invitation-only site", () => {
     expect(text).toContain("Your TikTok assistant.");
     expect(text).toContain("Can I start from zero?");
     expect(text).toContain("feedback on your rough cut");
-    expect(text).toContain("Try a sample edit");
+    expect(text).toContain("See Maya’s feedback");
+    expect(text).toContain("Maya suggests where to cut. You make the edit.");
+    expect(text).toContain("Maya never edits or posts your videos.");
+    expect(text).not.toMatch(/try a sample edit|your shot lists, edits|Maya (?:edits|renders|finishes) your/i);
     expect(text).toContain("No followers needed");
     expect(text).toContain("How does Maya learn my style?");
     expect(text).toMatch(/10 mins.*iced coffee.*no face/);
@@ -86,7 +89,7 @@ describe("the invitation-only site", () => {
     expect(text).toContain("18 and up");
     expect(text).toContain("Free during the beta");
     expect(text).toContain("No card or automatic renewal");
-    expect(text).toContain("Maya never posts for you");
+    expect(text).toContain("Maya never edits or posts your videos.");
     expect(text).toContain("You decide whether to send");
     expect(text).toContain("Reply STOP");
     expect(text).toContain("Only when I ask");

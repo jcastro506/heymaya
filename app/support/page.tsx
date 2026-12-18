@@ -5,7 +5,7 @@ import { siteMetadata } from "../landing/siteMetadata";
 export const metadata = siteMetadata(
   "/support",
   "Maya support",
-  "Help with an invitation, pairing Messages, editing drafts, quiet hours and account controls on iPhone.",
+  "Help with an invitation, pairing Messages, feedback on clips, quiet hours and account controls on iPhone.",
 );
 
 export default function Support() {
@@ -44,8 +44,8 @@ export default function Support() {
         <details>
           <summary>Maya didn’t get my clip</summary>
           <p id="clips">
-            Send up to four short clips together in Messages. Send screenshots separately. If a clip won’t play, try a
-            smaller export or share a public TikTok link.
+            For feedback, send up to four short clips together in Messages. Maya suggests cuts and leaves your files
+            untouched. If a clip won’t play, try a smaller export or share a public TikTok link.
           </p>
         </details>
         <details>

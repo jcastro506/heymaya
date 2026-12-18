@@ -280,19 +280,19 @@ async function interactions() {
   assert.equal(await page.locator(":focus").getAttribute("href"), "#main");
   await page.keyboard.press("Enter");
   await page.waitForURL(base + "/#main");
-  await page.getByRole("link", { name: "Try a sample edit" }).click();
+  await page.getByRole("link", { name: "See Maya’s feedback" }).click();
   await page.waitForURL(base + "/#example");
   const toggle = page.locator(".play-toggle");
-  const slider = page.getByRole("slider", { name: "Edit playhead" });
+  const slider = page.getByRole("slider", { name: "Example playhead" });
   const notes = page.locator(".cut-notes button");
   assert.equal(await slider.inputValue(), "0");
   assert.equal(await notes.count(), 3);
   await toggle.focus();
   await page.keyboard.press("Space");
-  await page.waitForSelector('button[aria-label="Pause edit"]');
+  await page.waitForSelector('button[aria-label="Pause example"]');
   await page.waitForFunction(() => Number(document.querySelector(".playback input").value) > 0.15);
   await page.keyboard.press("Space");
-  await page.waitForSelector('button[aria-label="Play edit"]');
+  await page.waitForSelector('button[aria-label="Play example"]');
   const paused = await slider.inputValue();
   await page.waitForTimeout(160);
   assert.equal(await slider.inputValue(), paused);
@@ -305,10 +305,10 @@ async function interactions() {
   await shot(page, "pour", ".edit-preview");
   await slider.press("End");
   assert.equal(await slider.inputValue(), "8");
-  assert.equal(await toggle.getAttribute("aria-label"), "Replay edit");
+  assert.equal(await toggle.getAttribute("aria-label"), "Replay example");
   await toggle.click();
   await page.waitForFunction(() => Number(document.querySelector(".playback input").value) < 2);
-  await page.waitForSelector('button[aria-label="Replay edit"]', {
+  await page.waitForSelector('button[aria-label="Replay example"]', {
     timeout: 11000,
   });
   assert.equal(await slider.inputValue(), "8");

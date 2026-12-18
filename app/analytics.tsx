@@ -72,8 +72,8 @@ export function SiteConsent({ page }: { page?: "visit" | "access" }) {
     <details className="site-consent">
       <summary>Website stats</summary>
       <p>
-        Help us count visits, sample edits, invite page views and taps on install links. We keep group totals for up to
-        35 days. Your choice lasts for this tab.
+        Help us count visits, interactions with the example, invite page views and taps on install links. We keep group
+        totals for up to 35 days. Your choice lasts for this tab.
       </p>
       {value === "blocked" ? (
         <p>Your browser keeps this off.</p>

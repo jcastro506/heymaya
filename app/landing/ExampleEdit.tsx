@@ -118,7 +118,7 @@ export function ExampleEdit({ measured, children }: { measured: boolean; childre
             type="button"
             className="play-toggle"
             onClick={toggle}
-            aria-label={playing ? "Pause edit" : position >= length ? "Replay edit" : "Play edit"}
+            aria-label={playing ? "Pause example" : position >= length ? "Replay example" : "Play example"}
           >
             <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="currentColor">
               <path
@@ -132,7 +132,7 @@ export function ExampleEdit({ measured, children }: { measured: boolean; childre
             max={length}
             step=".1"
             value={position}
-            aria-label="Edit playhead"
+            aria-label="Example playhead"
             aria-valuetext={position.toFixed(1) + " seconds"}
             onChange={(e) => seek(Number(e.target.value))}
           />
@@ -144,7 +144,7 @@ export function ExampleEdit({ measured, children }: { measured: boolean; childre
           One coffee.
           <br /> Two clips.
         </h2>
-        <p>Send both in Messages. Ask Maya where to cut.</p>
+        <p>Maya suggests where to cut. You make the edit.</p>
         <ol className="cut-notes" aria-label="Maya’s edit notes">
           {shots.map((shot, i) => (
             <li key={shot.at}>

@@ -111,9 +111,9 @@ export default function Privacy() {
       <p>
         On these public pages we don’t use advertising trackers or session replay. Edits to the fictional pitch on this
         website stay in your browser. Where available, you can opt in to website stats in the footer. This counts
-        visits, sample edits, views of the invitation page and taps on installation links. The setting lasts for the
-        tab. Turn it off there to stop future counts. The counters contain no visitor or account ID, page address or
-        message. Our host still receives technical information like your IP address to serve the site.
+        visits, interactions with the example, views of the invitation page and taps on installation links. The setting
+        lasts for the tab. Turn it off there to stop future counts. The counters contain no visitor or account ID, page
+        address or message. Our host still receives technical information like your IP address to serve the site.
       </p>
 
       <h2 id="retention">How long things stay</h2>

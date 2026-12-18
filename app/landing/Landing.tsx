@@ -15,7 +15,7 @@ const questions = [
   ],
   [
     "What goes in Messages?",
-    "Text Maya questions, public TikTok links or up to four short clips at once. The iPhone app keeps your shot lists, edits and brand matches. You make the edit. Maya never posts for you.",
+    "Text Maya questions, public TikTok links or up to four short clips at once. The app keeps your shot lists, feedback and brand matches. Maya never edits or posts your videos.",
   ],
   [
     "How does Maya learn my style?",
@@ -62,7 +62,7 @@ export default function Landing() {
           </p>
           <div className="hero-actions">
             <a className="primary-action" href="#example">
-              Try a sample edit <Arrow direction="down" />
+              See Maya’s feedback <Arrow direction="down" />
             </a>
           </div>
           <p className="fine">{paused ? "Invitations are paused." : "iPhone + Messages · Free by invitation"}</p>
