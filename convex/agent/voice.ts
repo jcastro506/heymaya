@@ -18,6 +18,7 @@
  *  2. The exemplars — their actual best-performing lines, ranked by multiple, verbatim.
  */
 
+import { recentOrganic } from "../taste/evidence";
 import { v } from "convex/values";
 import { internalQuery, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -97,11 +98,8 @@ function clean(s: unknown): string | null {
 
 /** Their best lines, best first, deduped, with where each came from. */
 export async function voiceFor(ctx: QueryCtx, creatorId: Id<"creators">): Promise<{ lines: VoiceLine[]; style: StyleFacts }> {
-  const posts = (await ctx.db
-    .query("ownPosts")
-    .withIndex("by_creator", (q) => q.eq("creatorId", creatorId))
-    .order("desc")
-    .take(60)) as Doc<"ownPosts">[];
+  const creator = await ctx.db.get(creatorId);
+  const posts = creator ? await recentOrganic(ctx, creator, 60) : [];
 
   const style = styleFacts(posts.map((p) => p.caption), posts.map((p) => p.hashtags.length));
 

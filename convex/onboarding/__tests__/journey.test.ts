@@ -132,6 +132,9 @@ describe("a new person's journey", () => {
     const t = convexTest(schema, modules);
     const old = await signUp(t, "j5old");
     await connectTikTok(t, old, "comes.back");
+    // Exercise the real local deletion before another user attaches the same TikTok.
+    // Two live creators may never share a remote profile or account.
+    expect(await t.mutation(internal.account.deletion.purgeRows,{creatorId:old})).toMatchObject({done:true});
     const fresh = await signUp(t, "j5new");
     await connectTikTok(t, fresh, "comes.back");
     const [o, f] = await t.run(async (ctx) => [await ctx.db.get(old), await ctx.db.get(fresh)]);

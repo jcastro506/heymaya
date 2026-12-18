@@ -154,7 +154,9 @@ export const railsFor = internalQuery({
       const h = tasteHint(affinities, keys, now);
       if (h.hardNo && s.kind !== "win") {
         tasteDropped.push({ signalId: s._id, why: `taste: ${h.hardNo}` });
-        if (s.trackedAccountId && h.hardNo.includes("(@")) {
+        // Beta silently downranks this source. A mixture of taps is not
+        // evidence of three consecutive passes or a request to stop watching.
+        if (!creator.beta && s.trackedAccountId && h.hardNo.includes("(@")) {
           const t = (await ctx.db.get(s.trackedAccountId)) as Doc<"trackedAccounts"> | null;
           if (t && t.status === "active" && !askStop.some((x) => x.trackedAccountId === t._id)) askStop.push({ trackedAccountId: t._id, handle: t.handle });
         }

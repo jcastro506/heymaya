@@ -32,20 +32,20 @@ describe("remember", () => {
   });
 });
 
-describe("a corrected time-bound note keeps what stays true after it (horizon sim)", () => {
-  it("'moving today' supersedes 'moving Jan 8' and still becomes 'lives in Denver now'", async () => {
+describe("a corrected time-bound note", () => {
+  it("replaces the old timing and never assumes the move happened", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a"));
     const msg = (body: string) => t.run((ctx) => ctx.db.insert("messages", { creatorId, direction: "in", surface: "telegram", body, ts: Date.now(), kind: "inbound" }));
-    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "moving to Denver Jan 8", kind: "life", expiresDays: 10, after: "lives in Denver now", sourceMessageId: await msg("moving jan 8") });
+    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "moving to Denver Jan 8", kind: "life", expiresDays: 10, after: "lives in Denver now", sourceMessageId: await msg("moving to Denver Jan 8") });
     const first = (await t.run((ctx) => ctx.db.get(creatorId)))!.notes[0];
-    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "moving to Denver today", kind: "life", supersedesNoteId: first.id, sourceMessageId: await msg("moving today!!") });
+    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "moving to Denver today", kind: "life", supersedesNoteId: first.id, sourceMessageId: await msg("moving to Denver today!!") });
     const c = await t.run((ctx) => ctx.db.get(creatorId));
     const live = c!.notes.filter((n) => !n.tombstonedAt);
     expect(live).toHaveLength(1);
-    expect(live[0].after).toBe("lives in Denver now");
+    expect(live[0].after).toBeUndefined();
     expect(live[0].expiresHint).toBe(first.expiresHint);
     await t.mutation(internal.agent.consolidate.consolidateOne, { creatorId, now: first.expiresHint! + 1 });
-    expect((await t.run((ctx) => ctx.db.get(creatorId)))!.notes.filter((n) => !n.tombstonedAt).map((n) => n.text)).toEqual(["lives in Denver now"]);
+    expect((await t.run((ctx) => ctx.db.get(creatorId)))!.notes.filter((n) => !n.tombstonedAt).map((n) => n.text)).toEqual([expect.stringMatching(/outcome unconfirmed.*moving to Denver today/)]);
   });
 });

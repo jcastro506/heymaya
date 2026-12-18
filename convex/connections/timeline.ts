@@ -18,7 +18,8 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { mergeHistory, type Point } from "../core/normal";
 import { postAnalyticsPage, postTimeline, type ZernioClient } from "../integrations/zernio/index";
-import { postIdFromUrl } from "./analytics";
+import { accountRow, postIdFromUrl, type ZernioPostRow } from "./analytics";
+import { connectionFor, removedPost, stillGranted, type Grant } from "./access";
 
 export const TIMELINE = { postsPerAccount: 6, windowDays: 30 } as const;
 const DAY = 86_400_000;
@@ -60,20 +61,21 @@ export function toReadings(days: TimelineDay[], lifetime: number | null, now: nu
 
 /** Merge the readings into the post's history. Scoped to the creator; a post that isn't theirs is ignored. */
 export const merge = internalMutation({
-  args: { creatorId: v.id("creators"), platform: v.union(v.literal("tiktok"), v.literal("instagram")), postId: v.string(), readings: v.array(v.object({ at: v.number(), views: v.number() })) },
+  args: { creatorId: v.id("creators"), accountId:v.string(), generation:v.number(), platform: v.union(v.literal("tiktok"), v.literal("instagram")), postId: v.string(), readings: v.array(v.object({ at: v.number(), views: v.number() })) },
   handler: async (ctx, a): Promise<{ merged: boolean; readings: number }> => {
+    if (!await stillGranted(ctx,a) || removedPost(await connectionFor(ctx,a.creatorId),a.postId)) return {merged:false,readings:0};
     const p = (await ctx.db.query("ownPosts").withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platform", a.platform).eq("postId", a.postId)).first()) as Doc<"ownPosts"> | null;
-    if (!p) return { merged: false, readings: 0 };
+    if (!p || (p.connected?.accountId && p.connected.accountId !== a.accountId)) return {merged:false,readings:0};
     const history = mergeHistory(p.history, a.readings.slice(0, 120));
     await ctx.db.patch(p._id, { history });
     return { merged: true, readings: history.length };
   },
 });
 
-type Row = { _id?: string; publishedAt?: string | null; platformPostUrl?: string | null; analytics?: Record<string, unknown> | null; platforms?: Array<{ platformPostUrl?: string | null; analytics?: Record<string, unknown> | null }> };
+type Row = ZernioPostRow;
 
 /** The daily read for one account (from insightsSync's pass): its posts of the last 30 days, at most six, newest first. */
-export async function syncAccountTimelines(ctx: ActionCtx, c: ZernioClient, creatorId: Id<"creators">, acc: { accountId: string; platform: "tiktok" | "instagram" }, now: number, classify: (e: unknown) => string): Promise<{ posts: number; merged: number; failure?: string }> {
+export async function syncAccountTimelines(ctx: ActionCtx, c: ZernioClient, creatorId: Id<"creators">, acc: Grant, now: number, classify: (e: unknown) => string): Promise<{ posts: number; merged: number; failure?: string }> {
   let rows: Row[];
   try {
     const page = (await postAnalyticsPage(c, { accountId: acc.accountId, fromDate: new Date(now - TIMELINE.windowDays * DAY).toISOString().slice(0, 10), limit: 20 })) as { posts?: Row[] } | null;
@@ -84,17 +86,24 @@ export async function syncAccountTimelines(ctx: ActionCtx, c: ZernioClient, crea
     return { posts: 0, merged: 0, failure: e instanceof Error ? clip(e.message, 160) : "post list failed" };
   }
   let merged = 0;
-  for (const r of rows) {
+  for (const raw of rows) {
+    const r = accountRow(raw,acc.accountId,acc.profileId);
+    if (!r || r.platform !== acc.platform) continue;
+    const [current] = await ctx.runQuery(internal.connections.insightsSync.state,{creatorId});
+    if (!current || current.generation !== acc.generation || current.accountId !== acc.accountId) break;
     const url = r.platforms?.[0]?.platformPostUrl ?? r.platformPostUrl ?? null;
     const postId = postIdFromUrl(url);
     if (!r._id || !postId) continue;
     const a = r.platforms?.[0]?.analytics ?? r.analytics ?? null;
     const lifetime = typeof a?.views === "number" ? a.views : null;
     try {
-      const days = normalizeTimeline(await postTimeline(c, r._id));
+      const body = await postTimeline(c,r._id);
+      if (isObj(body) && ((body.accountId != null && body.accountId !== acc.accountId) ||
+          (body.platformPostId != null && body.platformPostId !== postId))) continue;
+      const days = normalizeTimeline(body);
       const readings = days ? toReadings(days, lifetime, now) : null;
       if (!readings) continue;
-      const res = await ctx.runMutation(internal.connections.timeline.merge, { creatorId, platform: acc.platform, postId, readings });
+      const res = await ctx.runMutation(internal.connections.timeline.merge, { creatorId, accountId:acc.accountId, generation:acc.generation, platform: acc.platform, postId, readings });
       if (res.merged) merged++;
     } catch (e) {
       if (classify(e) === "not_available") return { posts: rows.length, merged };

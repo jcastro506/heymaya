@@ -4,14 +4,14 @@
  * form, and can turn it off, which kills the old link at once.
  *
  * The page shows public numbers only: handles, followers, normal views, best recent posts, lane.
- * Never their rates, deal preferences, excluded brands, email or the brands they tag.
+ * No private rates, deal preferences, inbox address or excluded brands.
  */
 import { v } from "convex/values";
 import { query, type MutationCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { creatorForIdentity } from "../core/identity";
-import { publicView, readKitV2, type PublicKitV2 } from "./kitData";
+import { publicView, readKitV2, verifiedKitAccount, type PublicKitV2 } from "./kitData";
 import { partnershipsOpen } from "./store";
 import { CLOSED, Opportunity } from "./contracts";
 
@@ -27,27 +27,44 @@ export function kitUrl(s: string, env: Record<string, string | undefined> = proc
   return `${(env.APP_URL ?? "https://hey-maya.ai").replace(/\/$/, "")}/k/${s}`;
 }
 
-/** The one function both doors use: on keeps an existing link, off deletes it. */
-export async function setKitLink(ctx: MutationCtx, creatorId: Id<"creators">, on: boolean): Promise<{ url: string | null }> {
+function approvedFor(c: Doc<"creators">, account: string | null, view: PublicKit): string | null {
+  if (c.handles.tiktok) return account ? "tiktok:" + account : null;
+  return view.oneLine?.trim() || view.platforms.some(p => p.best.length) ? "bio" : null;
+}
+
+export function kitIsLive(c: Doc<"creators">, account: string | null, view: PublicKit): boolean {
+  if (!c.kitLink) return false;
+  if (!c.beta) return true;
+  return !!c.kitLink.approvedFor && c.kitLink.approvedFor === approvedFor(c, account, view);
+}
+
+/** Only the signed-in pilot creator can publish. Either door can revoke. */
+export async function setKitLink(ctx: MutationCtx, creatorId: Id<"creators">, on: boolean, owner?: string): Promise<{ url: string | null }> {
   const c = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
   if (!c) throw new Error("creator not found");
+  if ((owner !== undefined || (on && c.beta)) && owner !== String(c._id)) throw new Error("Review this account's media kit in the app");
   // K1: the kit is a partnerships-plan thing; turning it OFF always works.
   if (on && !partnershipsOpen(c)) throw new Error("Media kits are on the partnerships plan");
   if (!on) {
     await ctx.db.patch(creatorId, { kitLink: undefined });
     return { url: null };
   }
-  const link = c.kitLink ?? { slug: slug(), createdAt: Date.now() };
-  if (!c.kitLink) await ctx.db.patch(creatorId, { kitLink: link });
+  const approval = c.beta ? approvedFor(c, await verifiedKitAccount(ctx, c), publicView(await readKitV2(ctx, c))) : undefined;
+  if (approval === null) throw new Error("Verify your TikTok or approve a bio before sharing");
+  // Rotate legacy links and links from another account. An old URL must never
+  // start showing a different person's kit after reconnect or enrollment.
+  if (c.kitLink && c.kitLink.approvedFor === approval) return { url: kitUrl(c.kitLink.slug) };
+  const link = { slug: slug(), createdAt: Date.now(), approvedFor: approval };
+  await ctx.db.patch(creatorId, { kitLink: link });
   return { url: kitUrl(link.slug) };
 }
 
 export const kitLink = mutation({
-  args: { on: v.boolean() },
+  args: { on: v.boolean(), owner: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ url: string | null }> => {
     const c = await creatorForIdentity(ctx);
     if (!c) throw new Error("Not signed in");
-    return await setKitLink(ctx, c._id, a.on);
+    return await setKitLink(ctx, c._id, a.on, a.owner);
   },
 });
 
@@ -71,11 +88,15 @@ export const publicKit = query({
       : ((await ctx.db.query("creators").withIndex("by_kit_slug", (q) => q.eq("kitLink.slug", a.slug)).unique()) as Doc<"creators"> | null);
     if (!c || c.plan.status === "deleting" || !partnershipsOpen(c)) return null;
     if (variant) {
+      if (c.beta) return null;
       const opp = (await ctx.db.get(variant.opportunityId)) as Doc<"partnershipOpportunities"> | null;
+      if (!opp || opp.creatorId !== c._id) return null;
       const d = opp ? Opportunity.safeParse(opp.data) : null;
       if (!d?.success || CLOSED.has(d.data.status)) return null;
       return publicView(await readKitV2(ctx, c), { brand: variant.brand, idea: variant.idea, postUrls: variant.postUrls });
     }
-    return publicView(await readKitV2(ctx, c));
+    const view = publicView(await readKitV2(ctx, c));
+    if (c.beta && !kitIsLive(c, await verifiedKitAccount(ctx, c), view)) return null;
+    return view;
   },
 });

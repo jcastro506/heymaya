@@ -318,6 +318,19 @@ export const run = internalAction({
         await deliverNow(ctx as never);
         return {ok:true,reason:"promotion link"};
       }
+      if (link.platform === "tiktok" && link.postId) {
+        const choice = await ctx.runQuery(internal.scout.matchPost.choiceForLink, {
+          creatorId: creator._id, sourceMessageId: target._id, url: link.url,
+        });
+        if (choice) {
+          await ctx.runMutation(internal.core.messages.send, {
+            creatorId: creator._id, surface: "telegram", ...choice, dedupeKey: "match-request:" + target._id,
+            proactive: false, kind: "match", answering: target._id,
+          });
+          await deliverNow(ctx as never);
+          return { ok: true, reason: "creator asked to link a post" };
+        }
+      }
       const mine = route.own || Boolean(link.handle && link.handle === creator.handles.tiktok?.replace(/^@/,"").toLowerCase())
         || (link.postId ? Boolean(await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId })) : false);
       const r = await ctx.runAction(internal.agent.opinion.run, { creatorId: creator._id, messageId: target._id, mode: mine ? "own" : "link", link });
@@ -625,10 +638,10 @@ export const run = internalAction({
         return { ok: true };
       }
       // "maybe this one?" (§13.5 unsure): their yes is the match; their no is a negative example for the skill, not for taste.
-      const mm = target.body.match(/^match:([a-z0-9]+):([a-z0-9]+):(yes|no)$/);
+      const mm = target.body.match(/^match:([A-Za-z0-9]+):([A-Za-z0-9]+):(yes|no)$/);
       if (mm) {
-        const r = await ctx.runMutation(internal.scout.matchPost.apply, { creatorId: creator._id, ideaId: mm[1] as Id<"ideas">, ownPostId: mm[2] as Id<"ownPosts">, confidence: mm[3] === "yes" ? "certain" : "no", why: "they said so" });
-        await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: mm[3] === "yes" ? "logged. that one counts." : "got it, not from me. i'll be less sure next time.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
+        const r = await ctx.runMutation(internal.scout.matchPost.apply, { creatorId: creator._id, ideaId: mm[1] as Id<"ideas">, ownPostId: mm[2] as Id<"ownPosts">, sourceMessageId: target._id, confidence: mm[3] === "yes" ? "certain" : "no", why: "they said so" });
+        await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: !r.ok ? "I couldn't verify that match. Your project is unchanged." : mm[3] === "yes" ? "Linked it and marked that idea posted." : "Got it. I’ll keep those separate.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
         await deliverNow(ctx as never);
         return { ok: r.ok };
       }
@@ -646,7 +659,8 @@ export const run = internalAction({
       if (m) {
         const ideaId = m[1] as Id<"ideas">;
         const op = m[2];
-        await ctx.runMutation(internal.taste.events.record, { creatorId: creator._id, kind: op, ideaId, messageId: target._id });
+        const signal = await ctx.runMutation(internal.taste.events.record, { creatorId: creator._id, kind: op, ideaId, messageId: target._id });
+        if (!signal.ok) return { ok: false };
         if (op === "notme") {
           await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: "noted. fewer like that.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
           await deliverNow(ctx as never);
@@ -660,7 +674,6 @@ export const run = internalAction({
           return { ok: true };
         }
         if (op === "save") {
-          await ctx.runMutation(internal.agent.converse.markIdea, { ideaId, savedAt: Date.now() });
           const saved = await ctx.runQuery(internal.agent.converse.ideaById, { ideaId });
           if (saved) await ctx.scheduler.runAfter(0, internal.agent.memory.index, { creatorId: creator._id, kind: "swipe", refId: String(ideaId), text: `${(saved.version as { hook?: string } | undefined)?.hook ?? ""}\n${saved.messageText}` });
           // Their first save is when the app has something of theirs in it (onboarding/lessons).
@@ -797,7 +810,7 @@ export const run = internalAction({
       else if (intent.intent === "drop_idea") {
         // "scrapped" must be true: the idea is passed through the one function the app's swipe uses
         // (it also records the taste event). It used to record the event only, and the idea stayed in their list.
-        const r = await ctx.runMutation(internal.agent.ideaTools.status, { creatorId: creator._id, ideaId: String(latest.id), act: "pass" });
+        const r = await ctx.runMutation(internal.agent.ideaTools.status, { creatorId: creator._id, ideaId: String(latest.id), act: "pass", sourceMessageId: target._id });
         body = r.ok ? "scrapped. i'll send fewer like that." : "couldn't scrap that one on my side. try again in a sec?";
       } else {
         const r = await ctx.runMutation(internal.agent.moment.editIdea, { creatorId: creator._id, ideaId: latest.id, field: intent.field, value: intent.value });

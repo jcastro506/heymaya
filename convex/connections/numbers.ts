@@ -8,7 +8,8 @@
 import { v } from "convex/values";
 import { internalQuery, type QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { derive, derivePublic, type Connected, type Derived } from "./analytics";
+import { connectionFor, granted, grantFor, postForGrant, postsForGrant } from "./access";
+import { derive, derivePublic, postIdFromUrl, type Connected, type Derived } from "./analytics";
 import { normalReach } from "./sync";
 import { shapeEvidence, shapeOf, type Shape } from "../core/normal";
 import { countryName } from "./accountInsights";
@@ -36,7 +37,7 @@ export interface PostNumbers {
 export function connectedFrom(p: Doc<"ownPosts">): Connected | null {
   const c = p.connected;
   if (!c) return null;
-  return { platform: p.platform as "tiktok" | "instagram", postId: p.postId, url: p.url, publishedAt: p.createTime, asOf: c.asOf, syncStatus: c.syncStatus as Connected["syncStatus"], views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, impressions: c.impressions, reach: c.reach, clicks: c.clicks, follows: c.follows, avgWatchMs: c.avgWatchMs, totalWatchMs: c.totalWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate ?? null, profileViews: c.profileViews ?? null, viewSources: c.viewSources ?? null, viewerTypes: c.viewerTypes ?? null, viewerCountries: c.viewerCountries ?? null };
+  return { platform: p.platform as "tiktok" | "instagram", postId: p.postId, url: p.url, publishedAt: p.createTime, asOf: c.asOf, syncStatus: c.syncStatus as Connected["syncStatus"], views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, impressions: c.impressions, reach: c.reach, clicks: c.clicks, follows: c.follows, avgWatchMs: c.avgWatchMs, totalWatchMs: c.totalWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate ?? null, retentionAt3s:c.retentionAt3s ?? null, profileViews: c.profileViews ?? null, viewSources: c.viewSources ?? null, viewerTypes: c.viewerTypes ?? null, viewerCountries: c.viewerCountries ?? null };
 }
 
 const SOURCE_WORDS: Record<string, string> = { forYou: "For You", follow: "Following", search: "Search", personalProfile: "your profile", sound: "the sound page", directMessage: "DMs", other: "elsewhere" };
@@ -59,33 +60,44 @@ export function sourcesLine(s: Record<string, number>): string {
   return Object.entries(s).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${Math.round(v * 100)}% from ${SOURCE_WORDS[k] ?? k}`).join(", ");
 }
 
+/** Age is measured before rounding. A future date never qualifies as current. */
+export function freshConnected(c: { asOf:number | null; syncStatus:string } | null, now:number) {
+  return !!c && c.syncStatus === "synced" && c.asOf !== null && now >= c.asOf && now - c.asOf <= STALE_AFTER_MS;
+}
+
 /** Pure given the rows. */
 export function numbersFor(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: number): PostNumbers {
   const c = connectedFrom(p);
   const ageHours = Math.round((now - p.createTime) / 3_600_000);
   const asOfHours = c?.asOf ? Math.round((now - c.asOf) / 3_600_000) : null;
-  const fresh = c !== null && c.syncStatus === "synced" && asOfHours !== null && asOfHours <= STALE_AFTER_MS / 3_600_000;
+  const fresh = freshConnected(c, now);
+  const ownerOnly = p.platform === "tiktok" && p.source === "zernio";
   const lines: string[] = [];
   const cannotKnow: string[] = [];
 
   let headline: PostNumbers["headline"];
-  if (fresh && c.reach !== null) headline = { value: c.reach, what: "reach", basis: "connected", asOfHours };
+  if (c && fresh && c.reach !== null) headline = { value:c.reach, what:"reach", basis:"connected", asOfHours };
+  else if (ownerOnly || (c && fresh && c.views !== null && c.asOf! >= p.metricsAsOf)) {
+    headline = {value:c?.views ?? p.metrics.views, what:"views", basis:"connected", asOfHours};
+  }
   else headline = { value: p.metrics.views, what: "views", basis: "public", asOfHours: null };
 
   let multiple: PostNumbers["multiple"] = null;
   if (fresh && p.reachMultiple !== undefined) multiple = { value: p.reachMultiple, basis: "reach" };
-  else if (p.multiple !== undefined) multiple = { value: p.multiple, basis: "views" };
+  else if ((!ownerOnly || fresh) && p.multiple !== undefined) multiple = { value: p.multiple, basis: "views" };
 
   let derived: Derived | null = null;
   if (c && fresh) {
-    const others = siblings.filter((s) => s._id !== p._id && s.platform===p.platform && s.promotedAt===undefined);
+    const others = siblings.filter((s) => s._id !== p._id && s.platform===p.platform && s.promotedAt===undefined && freshConnected(connectedFrom(s), now));
     const normals = { reach: normalReach(others), engagementPerReach: null };
     derived = derive(c, normals);
+    if (c.views !== null) lines.push(`${c.views.toLocaleString()} views (connected, read ${asOfHours}h ago)`);
     if (c.reach !== null) lines.push(`reached ${c.reach.toLocaleString()} people (connected, read ${asOfHours}h ago)`);
-    if (c.impressions !== null && c.reach) lines.push(`${c.impressions.toLocaleString()} impressions, so about ${derived.distribution ?? "?"} views per person (connected)`);
+    if (c.impressions !== null) lines.push(`${c.impressions.toLocaleString()} impressions (connected)`);
     if (c.follows !== null && c.follows > 0) lines.push(`${c.follows} people followed from it (connected)`);
     // A1: TikTok's own reads (TikTok for Business connection, filled 24-48h after posting).
     if (c.completionRate !== null) lines.push(`${Math.round(c.completionRate * 100)}% watched to the end (connected, TikTok)`);
+    if (p.contentType === "video" && c.retentionAt3s != null) lines.push(`${Math.round(c.retentionAt3s*100)}% were still watching at 3 seconds (connected, TikTok)`);
     if (c.viewSources) lines.push(`views came ${sourcesLine(c.viewSources)} (connected, TikTok)`);
     if (c.viewerTypes?.nonFollower !== undefined) lines.push(`${Math.round(c.viewerTypes.nonFollower * 100)}% of viewers didn't follow them yet (connected, TikTok)`);
     if (c.viewerTypes?.returnViewer !== undefined) lines.push(`${Math.round(c.viewerTypes.returnViewer * 100)}% were returning viewers (connected, TikTok)`);
@@ -99,21 +111,22 @@ export function numbersFor(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now:
     }
     if (p.platform === "tiktok" && c.viewerCountries) lines.push(`viewers by country: ${countriesLine(c.viewerCountries)} (connected, TikTok)`);
   } else if (c && !fresh) {
-    lines.push(`connected numbers are ${asOfHours !== null ? `${asOfHours}h old` : "not synced yet"}; judging on the public count`);
+    lines.push(`connected numbers are ${asOfHours !== null && asOfHours >= 0 ? `${asOfHours}h old` : "not synced yet"}${ownerOnly ? ", no public reading to compare" : "; judging on the public count"}`);
   }
-  lines.push(`${p.metrics.views.toLocaleString()} views (public count, read ${Math.round((now - p.metricsAsOf) / 3_600_000)}h ago)`);
+  if (!ownerOnly) lines.push(`${p.metrics.views.toLocaleString()} views (public count, read ${Math.round((now - p.metricsAsOf) / 3_600_000)}h ago)`);
 
   if (p.promotedAt!==undefined) {
     multiple=null;
     derived=null;
     lines.push("Creator marked this as boosted. Exclude it from organic comparisons and predictions.");
-  } else if (!derived) derived = derivePublic(multiple?.value ?? null, now - p.createTime >= 48 * 3_600_000);
+  } else if (!derived && !ownerOnly) derived = derivePublic(multiple?.value ?? null, now - p.createTime >= 48 * 3_600_000);
   if (p.platform === "tiktok") {
     // The truth from the 2026-10-01 recording: average watch time and the share who finished DO come
-    // through TikTok's business-app connection; the skip rate and a second-by-second curve never do.
+    // through some TikTok connections. Exact retention samples are optional.
     const missing = [c?.avgWatchMs == null ? "average watch time" : null, c?.completionRate == null ? "the share who watched to the end" : null].filter(Boolean);
-    if (missing.length) cannotKnow.push(`${missing.join(" and ")}: not for this post (TikTok reports these for accounts connected through TikTok's business app, 1-2 days after posting)`);
-    cannotKnow.push("the skip rate and a second-by-second retention curve: TikTok doesn't give these");
+    if (missing.length) cannotKnow.push(`${missing.join(" and ")}: not for this post (TikTok can take 1-2 days to report these and some posts never get them)`);
+    cannotKnow.push("skip rate and any other points on the retention curve are not in this read");
+    if (!fresh || p.contentType !== "video" || c?.retentionAt3s == null) cannotKnow.push("the share still watching at 3 seconds is unavailable for this post");
     if (c && fresh && !c.viewerCountries) cannotKnow.push("where its viewers are: TikTok didn't report countries for this post");
   }
   if (!c) cannotKnow.push("reach and impressions: no account connected, so only the public count");
@@ -125,7 +138,10 @@ export async function numbersForPost(ctx: QueryCtx, ownPostId: Id<"ownPosts">, n
   const p = (await ctx.db.get(ownPostId)) as Doc<"ownPosts"> | null;
   if (!p) return null;
   const siblings = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", p.creatorId)).order("desc").take(40)) as Doc<"ownPosts">[];
-  return numbersFor(p, siblings, now);
+  const conn = await connectionFor(ctx, p.creatorId);
+  const grant = granted(conn, await ctx.db.get(p.creatorId));
+  const visible = postForGrant(p, grant, conn?.zernioCleanupPending);
+  return visible ? numbersFor(visible, postsForGrant(siblings, grant, conn?.zernioCleanupPending), now) : null;
 }
 
 export const forPost = internalQuery({
@@ -137,10 +153,12 @@ export const forPost = internalQuery({
 export const forUrl = internalQuery({
   args: { creatorId: v.id("creators"), url: v.string(), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<PostNumbers | null> => {
-    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
+    const conn = await connectionFor(ctx, a.creatorId);
+    const rows = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q => q.eq("creatorId",a.creatorId)).order("desc").take(120),
+      granted(conn, await ctx.db.get(a.creatorId)), conn?.zernioCleanupPending);
     const norm = (u: string) => u.replace(/\?.*$/, "").replace(/\/$/, "").toLowerCase();
-    const id = a.url.match(/\/video\/(\d+)/)?.[1] ?? null;
-    const p = rows.find((r) => norm(r.url) === norm(a.url)) ?? (id ? rows.find((r) => r.postId === id || r.url.includes(`/${id}`)) : undefined) ?? null;
+    const id = postIdFromUrl(a.url);
+    const p = rows.find((r) => norm(r.url) === norm(a.url)) ?? (id ? rows.find((r) => r.postId === id || postIdFromUrl(r.url) === id) : undefined) ?? null;
     return p ? numbersFor(p, rows, a.now ?? Date.now()) : null;
   },
 });
@@ -149,7 +167,8 @@ export const forUrl = internalQuery({
 export const normals = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ reach: number | null; connectedPosts: number }> => {
-    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(40)) as Doc<"ownPosts">[];
+    const rows = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator", q=>q.eq("creatorId",a.creatorId))
+      .order("desc").take(40), await grantFor(ctx,a.creatorId)).filter(p => freshConnected(connectedFrom(p),Date.now()));
     return { reach: normalReach(rows), connectedPosts: rows.filter((r) => r.connected).length };
   },
 });

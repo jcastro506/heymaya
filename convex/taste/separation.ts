@@ -10,7 +10,7 @@ export function splitEvents(events: Pick<Doc<"tasteEvents">, "kind" | "features"
   let preferences: Affinity[] = [];
   let performance: Affinity[] = [];
   for (const event of [...events].sort((a, b) => a.at - b.at)) {
-    if (event.weight === 0) continue;
+    if (event.weight === 0 || event.kind === "ignored") continue;
     if (isOutcome(event.kind)) performance = applyEvent(performance, event.features, event.weight, event.at);
     else preferences = applyEvent(preferences, event.features, event.weight, event.at);
   }
@@ -48,6 +48,12 @@ export async function retractOutcomes(
       : q.eq("creatorId", creator._id).eq("matchedPostId", postId),
   );
   for (const id of postIds ? new Set(postIds) : [undefined]) {
+    const proposed = ctx.db.query("ideas").withIndex("by_creator_suggested", q => id === undefined
+      ? q.eq("creatorId", creator._id).gt("suggestedPostId", undefined)
+      : q.eq("creatorId", creator._id).eq("suggestedPostId", id));
+    for await (const idea of proposed) {
+      await ctx.db.patch(idea._id, { suggestedPostId: undefined, ...(idea.matchedPostId ? {} : { matchConfidence: undefined }) });
+    }
     for await (const idea of linked(id)) {
       if (!idea.matchedPostId) continue;
       const post = await ctx.db.get(idea.matchedPostId);
@@ -69,7 +75,15 @@ export async function retractOutcomes(
     for await (const row of ctx.db.query("tasteEvents").withIndex(
       "by_creator_kind", q => q.eq("creatorId", creator._id).eq("kind", kind),
     )) {
-      if (row.ideaId && affected.has(row.ideaId)) {
+      let discard = !!row.ideaId && affected.has(row.ideaId);
+      if (!discard && !postIds) {
+        // Old ledgers can contain outcomes with deleted or untraceable sources.
+        // A disconnect must not preserve those as private performance evidence.
+        const idea = row.ideaId ? await ctx.db.get(row.ideaId) : null;
+        const post = idea?.matchedPostId ? await ctx.db.get(idea.matchedPostId) : null;
+        discard = !idea || idea.creatorId !== creator._id || !post || post.creatorId !== creator._id;
+      }
+      if (discard) {
         await ctx.db.delete(row._id);
         removed++;
       } else retained.push(row);

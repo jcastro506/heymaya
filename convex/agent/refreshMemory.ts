@@ -20,5 +20,5 @@ export async function refreshMemory(ctx:MutationCtx,c:Doc<"creators">,kind:"pers
     creatorId:c._id, reason:"correction", expectedEpoch:epoch,
   });
   if (kind==="personal" && c.taste)
-    await ctx.scheduler.runAfter(delay,internal.taste.profile.rewrite,{creatorId:c._id});
+    await ctx.scheduler.runAfter(delay,internal.taste.profile.rewrite,{creatorId:c._id,expectedEpoch:epoch});
 }

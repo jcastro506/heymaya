@@ -12,6 +12,8 @@ import { internalAction, internalQuery, type ActionCtx } from "../_generated/ser
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { recentOrganic } from "../taste/evidence";
+import { connectionFor, kitEvidence } from "../connections/access";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { buildPrefix, personalFor, producedStamp } from "../agent/context";
@@ -103,7 +105,7 @@ export const inputs = internalQuery({
     if (!creator) return null;
     creator = await separatedCreator(ctx, creator);
     const since = a.now - WEEK_MS;
-    const all = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPosts">[];
+    const all = await recentOrganic(ctx, creator, 80, a.now);
     const week = all.filter((p) => p.createTime >= since);
     const history = all.filter((p) => p.createTime < since).slice(0, 40);
     const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPostReads">[];
@@ -126,7 +128,8 @@ export const inputs = internalQuery({
     const growth = growthFacts({
       plan: (creator.growthPlan as GrowthPlan | undefined) ?? null,
       week: week.map((p) => ({ caption: p.caption, hashtags: p.hashtags, multiple: p.reachMultiple ?? p.multiple ?? null, follows: p.connected?.follows ?? null })),
-      followers: snaps.map((s) => ({ day: s.day, followers: s.followers })),
+      followers: kitEvidence(creator, await connectionFor(ctx, creator._id), [], snaps, a.now)
+        .snapshots.map(s => ({ day: s.day, followers: s.followers })),
     });
     return {
       growth,
@@ -137,10 +140,10 @@ export const inputs = internalQuery({
       history: historySection(await historyFor(ctx, creator)),
       rung,
       lane,
-      week: week.map((p) => ({ url: p.url, daysAgo: Math.round((a.now - p.createTime) / 86_400_000), views: p.metrics.views, multiple: p.reachMultiple ?? p.multiple ?? null, basis: p.reachMultiple !== undefined ? "reach" : "views", reach: p.connected?.reach ?? null, retention: p.connected?.avgWatchMs != null && p.connected?.durationSec ? Math.round((p.connected.avgWatchMs / (p.connected.durationSec * 1000)) * 100) / 100 : null, skipRatePct: p.connected?.skipRatePct ?? null, engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), caption: clip(p.caption, 100), card: cardFor.get(p._id) ?? null, sampled: a.now - p.createTime >= 48 * 3_600_000 })),
-      liked: ideas.filter((i) => i.status === "hearted" || i.status === "posted" || i.reaction).map((i) => ({ hook: (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80), status: i.status, features: i.features ?? null })),
+      week: week.map((p) => ({ url: p.url, daysAgo: Math.round((a.now - p.createTime) / 86_400_000), views: p.metrics.views, multiple: p.reachMultiple ?? p.multiple ?? null, basis: p.reachMultiple !== undefined ? "reach" : "views", reach: p.connected?.reach ?? null, retention: p.connected?.avgWatchMs != null && p.connected?.durationSec ? Math.round((p.connected.avgWatchMs / (p.connected.durationSec * 1000)) * 100) / 100 : null, skipRatePct: p.connected?.skipRatePct ?? null, engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), caption: clip(p.caption, 100), card: cardFor.get(p._id) ?? null, sampled: (p.reachMultiple !== undefined ? p.connected?.asOf ?? 0 : p.metricsAsOf) - p.createTime >= 48 * 3_600_000 })),
+      liked: ideas.filter((i) => i.status === "hearted" || i.status === "posted" || (i.savedAt && i.status !== "passed")).map((i) => ({ hook: (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80), status: i.status, features: i.features ?? null })),
       passed: ideas.filter((i) => i.status === "passed").map((i) => ({ hook: (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80), features: i.features ?? null })),
-      worked: posted.map((i) => ({ hook: (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80), multiple: i.matchedPostId ? (postFor.get(i.matchedPostId)?.reachMultiple ?? postFor.get(i.matchedPostId)?.multiple ?? null) : null })),
+      worked: posted.map((i) => ({ hook: (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80), multiple: i.matchedPostId && postFor.has(i.matchedPostId) && (!i.matchConfidence || i.matchConfidence === "certain") ? i.outcomeMultiple ?? null : null })),
       taste: summarize((creator.affinities ?? []) as Affinity[], a.now, 4),
       lastExperiment,
       ideasSent: ideas.filter((i) => i.sentAt && i.sentAt >= since).length,

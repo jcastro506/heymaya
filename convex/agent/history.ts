@@ -17,6 +17,7 @@
  * accumulated. A test asserts that at simulated month six.
  */
 
+import { recentOrganic } from "../taste/evidence";
 import { v } from "convex/values";
 import { internalQuery, type QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -64,7 +65,7 @@ export function patternLines(patterns: Pattern[]): string[] {
 }
 
 export async function historyFor(ctx: QueryCtx, creator: Doc<"creators">): Promise<{ standing: Standing; patterns: Pattern[] }> {
-  const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).take(200)) as Doc<"ownPosts">[];
+  const posts = await recentOrganic(ctx, creator, 200);
   const ideas = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).take(300)) as Doc<"ideas">[];
   const postedFromHer = ideas.filter((i) => i.status === "posted").length;
   const daysTogether = Math.max(0, Math.floor((Date.now() - creator.createdAt) / 86_400_000));
@@ -72,7 +73,9 @@ export async function historyFor(ctx: QueryCtx, creator: Doc<"creators">): Promi
   const confidence: Standing["confidence"] = postsRead >= HISTORY.solidPosts ? "solid" : postsRead >= HISTORY.thinPosts ? "thin" : "new";
 
   // Patterns from OUTCOMES, not from taps: which features their winning posts share.
-  const winning = ideas.filter((i) => i.outcomeMultiple !== undefined && (i.outcomeMultiple ?? 0) >= 1.5);
+  const sourceIds = new Set(posts.map(p => p._id));
+  const winning = ideas.filter(i => i.status === "posted" && i.matchedPostId && sourceIds.has(i.matchedPostId) &&
+    (!i.matchConfidence || i.matchConfidence === "certain") && (i.outcomeMultiple ?? 0) >= 1.5);
   const byKey = new Map<string, number[]>();
   for (const i of winning) {
     const f = i.features as { format?: string; tone?: string; lengthBucket?: string } | undefined;
@@ -131,7 +134,7 @@ export const milestoneInputs = internalQuery({
     if (!c) return null;
     // Only what they posted since they joined: a milestone is news. An old viral hit fired "that one crossed a
     // million" on a new creator's first morning, and she had to walk it back (season sim, 2026-11-12).
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("createTime", c.createdAt)).take(200)) as Doc<"ownPosts">[];
+    const posts = (await recentOrganic(ctx, c, 200, a.now)).filter(p => p.createTime >= c.createdAt);
     const top = posts.reduce<Doc<"ownPosts"> | null>((m, p) => (!m || p.metrics.views > m.metrics.views ? p : m), null);
     const ideas = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(300)) as Doc<"ideas">[];
     return {

@@ -21,6 +21,7 @@ import { internalAction, internalQuery, type QueryCtx } from "../_generated/serv
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { canLearn, recentOrganic, validSource, visiblePost } from "../taste/evidence";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "./registry";
 import { buildPrefix, producedStamp } from "./context";
@@ -155,7 +156,8 @@ export async function readSoundCandidates(ctx: QueryCtx, creatorId: Id<"creators
     }
   }
   const watchedThisWeek = [...by.values()].sort((a, b) => b.accounts.size - a.accounts.size || b.topViews - a.topViews).slice(0, 8).map((s) => ({ clipId: s.clipId, accounts: [...s.accounts], posts: s.posts, topUrl: s.topUrl, topViews: s.topViews }));
-  const own = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
+  const owner = await ctx.db.get(creatorId);
+  const own = owner ? await recentOrganic(ctx, owner, 120, now) : [];
   const mine = new Map<string, { clipId: string; posts: number; bestMultiple: number | null; exampleUrl: string }>();
   for (const p of own) {
     if (!p.soundClipId) continue;
@@ -634,7 +636,9 @@ export const postedAfter = internalQuery({
   handler: async (ctx, a): Promise<{ finish: Doc<"finishes">; post: { id: Id<"ownPosts">; caption: string; soundClipId: string | null } } | null> => {
     const f = (await ctx.db.get(a.finishId)) as Doc<"finishes"> | null;
     if (!f || f.outcome || !f.captions.length) return null;
-    const posts = await ctx.db.query("ownPosts").withIndex("by_creator", q=>q.eq("creatorId", f.creatorId)).order("desc").take(30);
+    const owner = await ctx.db.get(f.creatorId);
+    if (!canLearn(owner) || !validSource(owner, await ctx.db.get(f.messageId))) return null;
+    const posts = await recentOrganic(ctx, owner, 30);
     const matching = posts.filter(p=>captionMatch(f,p)>0);
     if (matching.length!==1) return null;
     const after = matching[0];
@@ -652,7 +656,10 @@ export const saveOutcome = internalMutation({
     if (!f || f.outcome || !p || f.creatorId!==p.creatorId || !a.closestCaption ||
         captionMatch(f,p)!==a.closestCaption) return false;
     const m=await ctx.db.get(f.messageId);
-    if (!m || m.creatorId!==f.creatorId || m.memoryExcludedAt || m.withdrawnAt) return false;
+    const owner = await ctx.db.get(f.creatorId);
+    if (!canLearn(owner) || !validSource(owner, m) || !(await visiblePost(ctx, owner))(p)) return false;
+    const choices = (await recentOrganic(ctx, owner, 30)).filter(row => captionMatch(f, row) > 0);
+    if (choices.length !== 1 || choices[0]._id !== p._id) return false;
     const used=await ctx.db.query("finishes").withIndex("by_outcome_post",q=>q.eq("creatorId",f.creatorId).eq("outcome.ownPostId",p._id)).first();
     if (used) return false;
     const lesson=line(a.lesson,160);
@@ -697,7 +704,8 @@ export const learnAll = internalAction({
 export const hashtagBudget = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<number> => {
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
+    const owner = await ctx.db.get(a.creatorId);
+    const posts = owner ? await recentOrganic(ctx, owner, 60) : [];
     return hashtagHabit(posts.filter(p=>p.promotedAt===undefined).map((p) => ({ caption: p.caption, multiple: p.reachMultiple ?? p.multiple ?? null })));
   },
 });

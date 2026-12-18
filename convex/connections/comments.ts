@@ -24,7 +24,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { commentedPosts, postComments, zernioClient, type ZernioClient } from "../integrations/zernio/index";
 import { postIdFromUrl } from "./analytics";
-import { readableAccounts } from "./insightsSync";
+import { connectionFor, granted, grantFor, handleOf, removedPost, stillGranted, type Grant } from "./access";
 
 export const COMMENTS = {
   windowDays: 14,          // the daily pass looks at posts commented on in the last two weeks
@@ -82,8 +82,13 @@ function one(c: Record<string, unknown>, parentId: string | null): ParsedComment
 }
 
 /** Pure: GET /v1/inbox/comments/{postId} → comments and their replies, flattened. Null when the shape is wrong. */
-export function normalizeComments(raw: unknown): { platformPostId: string | null; comments: ParsedComment[] } | null {
+export function normalizeComments(raw: unknown, expected?: {accountId:string; platform:string; postId:string}): { platformPostId: string | null; comments: ParsedComment[] } | null {
   if (!isObj(raw) || !Array.isArray(raw.comments)) return null;
+  if (expected && isObj(raw.meta)) {
+    const m = raw.meta;
+    if ((m.accountId != null && m.accountId !== expected.accountId) ||
+        (m.platform != null && m.platform !== expected.platform) || (m.postId != null && m.postId !== expected.postId)) return null;
+  }
   const out: ParsedComment[] = [];
   for (const c of raw.comments.slice(0, 100)) {
     if (!isObj(c)) continue;
@@ -97,9 +102,12 @@ export function normalizeComments(raw: unknown): { platformPostId: string | null
 }
 
 /** Pure: GET /v1/inbox/comments → their posts with comments (the platform's post id, link, count). */
-export function normalizeCommentedPosts(raw: unknown): Array<{ platformPostId: string; permalink: string | null; commentCount: number; platform: string }> | null {
+export function normalizeCommentedPosts(raw: unknown, expected?: {accountId:string; platform:string}): Array<{ platformPostId: string; permalink: string | null; commentCount: number; platform: string }> | null {
   if (!isObj(raw) || !Array.isArray(raw.data)) return null;
+  if (expected && raw.accountId != null && raw.accountId !== expected.accountId) return null;
   return raw.data.filter(isObj).flatMap((p) => {
+    if (expected && ((p.accountId != null && p.accountId !== expected.accountId) ||
+        (p.platform && String(p.platform).toLowerCase() !== expected.platform))) return [];
     const id = str(p.id);
     return id && !p.isAd ? [{ platformPostId: id, permalink: str(p.permalink), commentCount: int(p.commentCount) ?? 0, platform: String(p.platform ?? "").toLowerCase() }] : [];
   });
@@ -115,6 +123,9 @@ export function normalizeCommentWebhook(body: unknown): { accountId: string; pla
   const accountId = str(account.accountId) ?? str(account.id);
   const platformPostId = str(c.platformPostId) ?? str(post.platformPostId);
   if ((platform !== "tiktok" && platform !== "instagram") || !accountId || !platformPostId) return null;
+  if ([body.accountId, c.accountId, post.accountId].some(id => id != null && id !== accountId) ||
+      (post.platformPostId != null && post.platformPostId !== platformPostId) ||
+      (account.platform != null && String(account.platform).toLowerCase() !== platform)) return null;
   const parsed = one({ ...c, author: c.author }, c.isReply === true ? str(c.parentCommentId) : null);
   if (!parsed) return null;
   return { accountId, platform, platformPostId, permalink: str(post.permalink) ?? str(post.platformPostUrl) ?? null, comment: parsed };
@@ -157,10 +168,17 @@ const commentArg = v.object({ commentId: v.string(), parentId: v.union(v.string(
 
 /** Idempotent by the platform's comment id, per creator: a re-read refreshes counts and text, never duplicates. */
 export const write = internalMutation({
-  args: { creatorId: v.id("creators"), platform: v.union(v.literal("tiktok"), v.literal("instagram")), accountId: v.string(), platformPostId: v.string(), permalink: v.union(v.string(), v.null()), comments: v.array(commentArg), source: v.union(v.literal("sync"), v.literal("webhook"), v.literal("tool")), now: v.number() },
-  handler: async (ctx, a): Promise<{ inserted: number; updated: number }> => {
+  args: { creatorId: v.id("creators"), platform: v.union(v.literal("tiktok"), v.literal("instagram")), accountId: v.string(), generation:v.number(), platformPostId: v.string(), permalink: v.union(v.string(), v.null()), comments: v.array(commentArg), source: v.union(v.literal("sync"), v.literal("webhook"), v.literal("tool")), now: v.number() },
+  handler: async (ctx, a): Promise<{ inserted: number; updated: number } | null> => {
+    const conn = await connectionFor(ctx, a.creatorId);
+    const grant = granted(conn,await ctx.db.get(a.creatorId));
+    if (!grant || grant.generation !== a.generation || grant.accountId !== a.accountId || grant.platform !== a.platform ||
+        removedPost(conn, a.platformPostId)) return null;
+    if (a.permalink && postIdFromUrl(a.permalink) !== a.platformPostId) return null;
+    if (grant.generation && a.permalink && handleOf(a.permalink.match(/\/@([^/]+)\//)?.[1]) !== grant.username) return null;
     const shortId = postIdFromUrl(a.permalink) ?? (a.platform === "tiktok" ? a.platformPostId : null);
     const own = shortId ? ((await ctx.db.query("ownPosts").withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platform", a.platform).eq("postId", shortId)).first()) as Doc<"ownPosts"> | null) : null;
+    if (own?.connected?.accountId && own.connected.accountId !== a.accountId) return null;
     let inserted = 0, updated = 0;
     for (const c of a.comments.slice(0, 120)) {
       const text = cleanText(c.text);
@@ -168,6 +186,7 @@ export const write = internalMutation({
       const existing = (await ctx.db.query("postComments").withIndex("by_creator_comment", (q) => q.eq("creatorId", a.creatorId).eq("commentId", c.commentId)).first()) as Doc<"postComments"> | null;
       const counts = { ...(c.likeCount !== null ? { likeCount: c.likeCount } : {}), ...(c.replyCount !== null ? { replyCount: c.replyCount } : {}) };
       if (existing) {
+        if (existing.accountId !== a.accountId || existing.platformPostId !== a.platformPostId || existing.fetchedAt > a.now) continue;
         await ctx.db.patch(existing._id, { text, question: !existing.isOwner && isQuestion(text), fetchedAt: a.now, ...counts, ...(own && !existing.ownPostId ? { ownPostId: own._id } : {}) });
         updated++;
         continue;
@@ -189,10 +208,11 @@ export const write = internalMutation({
 
 /** How many comments we already hold per post, so the daily pass only reads posts with new ones. */
 export const heldCounts = internalQuery({
-  args: { creatorId: v.id("creators"), platformPostIds: v.array(v.string()) },
+  args: { creatorId:v.id("creators"), accountId:v.string(), generation:v.number(), platformPostIds:v.array(v.string()) },
   handler: async (ctx, a): Promise<Record<string, number>> => {
     const out: Record<string, number> = {};
-    for (const id of a.platformPostIds.slice(0, 50)) out[id] = ((await ctx.db.query("postComments").withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platformPostId", id)).take(200)) as Doc<"postComments">[]).filter((r) => !r.parentId).length;
+    if (!await stillGranted(ctx,{...a,platform:"tiktok"})) return out;
+    for (const id of a.platformPostIds.slice(0, 50)) out[id] = ((await ctx.db.query("postComments").withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platformPostId", id)).take(200)) as Doc<"postComments">[]).filter((r) => r.accountId === a.accountId && !r.parentId).length;
     return out;
   },
 });
@@ -207,10 +227,10 @@ export type CommentsStatus = "ok" | "not_available" | "failed";
  * The daily read for one account (called from insightsSync's pass): the posts commented on in the
  * window, then only those with more comments than we hold, at most five. Returns a status and counts.
  */
-export async function syncAccountComments(ctx: ActionCtx, c: ZernioClient, creatorId: Id<"creators">, acc: { accountId: string; platform: "tiktok" | "instagram" }, now: number, classify: (e: unknown) => string): Promise<{ status: CommentsStatus; posts: number; read: number; detail?: string }> {
+export async function syncAccountComments(ctx: ActionCtx, c: ZernioClient, creatorId: Id<"creators">, acc: Grant, now: number, classify: (e: unknown) => string): Promise<{ status: CommentsStatus; posts: number; read: number; detail?: string }> {
   let list: ReturnType<typeof normalizeCommentedPosts>;
   try {
-    list = normalizeCommentedPosts(await commentedPosts(c, { accountId: acc.accountId, since: new Date(now - COMMENTS.windowDays * DAY).toISOString(), minComments: 1, limit: 20 }));
+    list = normalizeCommentedPosts(await commentedPosts(c, { accountId: acc.accountId, since: new Date(now - COMMENTS.windowDays * DAY).toISOString(), minComments: 1, limit: 20 }),acc);
   } catch (e) {
     const s = classify(e);
     return { status: s === "not_available" ? "not_available" : "failed", posts: 0, read: 0, detail: e instanceof Error ? clip(e.message, 160) : "comments list failed" };
@@ -218,15 +238,18 @@ export async function syncAccountComments(ctx: ActionCtx, c: ZernioClient, creat
   if (!list) return { status: "failed", posts: 0, read: 0, detail: "commented posts were not the expected shape" };
   const withComments = list.filter((p) => p.commentCount > 0);
   if (!withComments.length) return { status: "ok", posts: 0, read: 0 };
-  const held = await ctx.runQuery(internal.connections.comments.heldCounts, { creatorId, platformPostIds: withComments.map((p) => p.platformPostId) });
+  const held = await ctx.runQuery(internal.connections.comments.heldCounts, { creatorId, accountId:acc.accountId, generation:acc.generation, platformPostIds: withComments.map((p) => p.platformPostId) });
   const due = withComments.filter((p) => p.commentCount > (held[p.platformPostId] ?? 0)).slice(0, COMMENTS.postsPerAccount);
   let read = 0;
   for (const p of due) {
     try {
-      const parsed = normalizeComments(await postComments(c, { platformPostId: p.platformPostId, accountId: acc.accountId, limit: COMMENTS.perPost }));
-      if (!parsed) continue;
-      await ctx.runMutation(internal.connections.comments.write, { creatorId, platform: acc.platform, accountId: acc.accountId, platformPostId: p.platformPostId, permalink: p.permalink, comments: parsed.comments.map(key(creatorId)), source: "sync", now });
-      read += parsed.comments.length;
+      const [current] = await ctx.runQuery(internal.connections.insightsSync.state,{creatorId});
+      if (!current || current.generation !== acc.generation || current.accountId !== acc.accountId) break;
+      const parsed = normalizeComments(await postComments(c, { platformPostId: p.platformPostId, accountId: acc.accountId, limit: COMMENTS.perPost }),
+        {...acc,postId:p.platformPostId});
+      if (!parsed) return {status:"failed",posts:due.length,read,detail:"Mismatched comments"};
+      const accepted = await ctx.runMutation(internal.connections.comments.write, { creatorId, generation:acc.generation, platform: acc.platform, accountId: acc.accountId, platformPostId: p.platformPostId, permalink: p.permalink, comments: parsed.comments.map(key(creatorId)), source: "sync", now });
+      if (accepted) read += parsed.comments.length;
     } catch (e) {
       return { status: "failed", posts: due.length, read, detail: e instanceof Error ? clip(e.message, 160) : "comments read failed" };
     }
@@ -238,30 +261,31 @@ export async function syncAccountComments(ctx: ActionCtx, c: ZernioClient, creat
 export async function storeWebhookComment(ctx: Pick<ActionCtx, "runQuery" | "runMutation">, body: unknown, now: number): Promise<"stored" | "ignored" | "unknown account"> {
   const w = normalizeCommentWebhook(body);
   if (!w) return "ignored";
-  const creatorId = await ctx.runQuery(internal.connections.sync.creatorForAccount, { accountId: w.accountId });
-  if (!creatorId) return "unknown account";
-  await ctx.runMutation(internal.connections.comments.write, { creatorId, platform: w.platform, accountId: w.accountId, platformPostId: w.platformPostId, permalink: w.permalink, comments: [key(creatorId)(w.comment)], source: "webhook", now });
-  return "stored";
+  const profileId = isObj(body) ? str(body.profileId) ?? (isObj(body.account) ? str(body.account.profileId) : null) : null;
+  const owner = await ctx.runQuery(internal.connections.sync.accountOwner,{accountId:w.accountId,profileId:profileId ?? undefined});
+  if (!owner || owner.platform !== w.platform) return "unknown account";
+  const {creatorId,generation} = owner;
+  const ok = await ctx.runMutation(internal.connections.comments.write, { creatorId, generation, platform:w.platform, accountId:w.accountId, platformPostId:w.platformPostId, permalink:w.permalink, comments:[key(creatorId)(w.comment)], source:"webhook", now });
+  return ok ? "stored" : "ignored";
 }
 
 /** Which of their connected accounts can read one of their own posts' comments, and that post. Null = not theirs, or not connected. */
 export const ownPostTarget = internalQuery({
   args: { creatorId: v.id("creators"), url: v.string() },
-  handler: async (ctx, a): Promise<{ platform: "tiktok" | "instagram"; postId: string; url: string; createTime: number; accountId: string; platformPostId: string | null } | null> => {
+  handler: async (ctx, a): Promise<{ platform: "tiktok" | "instagram"; postId: string; url: string; createTime: number; accountId: string; generation:number; platformPostId: string | null } | null> => {
     const id = postIdFromUrl(a.url);
     if (!id) return null;
     const platform = /instagram\.com/.test(a.url) ? "instagram" : "tiktok";
     const post = (await ctx.db.query("ownPosts").withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platform", platform).eq("postId", id)).first()) as Doc<"ownPosts"> | null;
     if (!post) return null;
-    const creator = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
-    if (!creator || !conn) return null;
-    const acc = readableAccounts(conn, creator.plan).find((x) => x.platform === platform);
-    if (!acc) return null;
+    const acc = await grantFor(ctx,a.creatorId);
+    if (!acc || acc.platform !== platform || (post.connected?.accountId && post.connected.accountId !== acc.accountId)) return null;
+    if (removedPost(await connectionFor(ctx,a.creatorId),id) ||
+        (acc.generation && handleOf(post.url.match(/\/@([^/]+)\//)?.[1]) !== acc.username)) return null;
     // TikTok's post id IS the platform id; Instagram's shortcode is not (the media id comes from a stored comment, or the list).
     const stored = (await ctx.db.query("postComments").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(300)) as Doc<"postComments">[];
     const platformPostId = platform === "tiktok" ? id : (stored.find((r) => r.ownPostId === post._id)?.platformPostId ?? null);
-    return { platform, postId: id, url: post.url, createTime: post.createTime, accountId: acc.accountId, platformPostId };
+    return { platform, postId: id, url: post.url, createTime: post.createTime, accountId: acc.accountId, generation:acc.generation, platformPostId };
   },
 });
 
@@ -289,9 +313,10 @@ export const readForPost = internalAction({
         platformPostId = hit.platformPostId;
         permalink = hit.permalink;
       }
-      const parsed = normalizeComments(await postComments(c, { platformPostId, accountId: t.accountId, limit: COMMENTS.perPost }));
+      const parsed = normalizeComments(await postComments(c, { platformPostId, accountId: t.accountId, limit: COMMENTS.perPost }),{accountId:t.accountId,platform:t.platform,postId:platformPostId});
       if (!parsed) return { ok: false, reason: "comments were not the expected shape" };
-      await ctx.runMutation(internal.connections.comments.write, { creatorId: a.creatorId, platform: t.platform, accountId: t.accountId, platformPostId, permalink, comments: parsed.comments.map(key(a.creatorId)), source: "tool", now });
+      const accepted = await ctx.runMutation(internal.connections.comments.write, { creatorId:a.creatorId, generation:t.generation, platform:t.platform, accountId: t.accountId, platformPostId, permalink, comments: parsed.comments.map(key(a.creatorId)), source: "tool", now });
+      if (!accepted) return {ok:false,reason:"Account changed"};
       return { ok: true, comments: parsed.comments.map((x) => ({ text: x.text, likeCount: x.likeCount, isOwner: x.isOwner, question: !x.isOwner && isQuestion(x.text), reply: x.parentId !== null })) };
     } catch (e) {
       return { ok: false, reason: e instanceof Error ? clip(e.message, 120) : "read failed" };
@@ -319,12 +344,13 @@ export function commentFacts(rows: Doc<"postComments">[], connected: boolean, re
 }
 
 export async function commentFactsFor(ctx: Pick<QueryCtx, "db">, creatorId: Id<"creators">, now: number): Promise<CommentFacts> {
-  const creator = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
-  const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
-  const connected = Boolean(creator && conn && readableAccounts(conn, creator.plan).length);
-  const rows = (await ctx.db.query("postComments").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).gte("createdAt", now - COMMENTS.windowDays * DAY)).order("desc").take(400)) as Doc<"postComments">[];
+  const conn = await connectionFor(ctx,creatorId);
+  const grant = granted(conn,await ctx.db.get(creatorId));
+  if (!grant) return commentFacts([],false,null,now);
+  const connected = true;
+  const rows = (await ctx.db.query("postComments").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).gte("createdAt", now - COMMENTS.windowDays * DAY)).order("desc").take(400)).filter(r => r.accountId === grant.accountId && r.platform === grant.platform && !removedPost(conn, r.platformPostId, now));
   const reads = (await ctx.db.query("accountInsights").withIndex("by_creator_kind", (q) => q.eq("creatorId", creatorId).eq("kind", "comments")).take(20)) as Doc<"accountInsights">[];
-  const readAt = reads.filter((r) => r.fetchedAt > 0).reduce<number | null>((m, r) => (m === null || r.fetchedAt > m ? r.fetchedAt : m), null);
+  const readAt = reads.filter((r) => r.accountId===grant.accountId && r.platform===grant.platform && r.fetchedAt > 0 && r.status==="ok").reduce<number | null>((m, r) => (m === null || r.fetchedAt > m ? r.fetchedAt : m), null);
   return commentFacts(rows, connected, readAt ?? (rows.length ? Math.max(...rows.map((r) => r.fetchedAt)) : null), now);
 }
 

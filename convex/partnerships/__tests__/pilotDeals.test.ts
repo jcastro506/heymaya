@@ -32,7 +32,7 @@ const good = async (url: string, opts?: RequestInit) => {
 
 async function setup() {
   const t = convexTest(schema, modules);
-  const a = await t.run((ctx) => seedCreator(ctx, "pilot-a", adult));
+  const a = await t.run((ctx) => seedCreator(ctx, "pilot-a", {...adult,handles:{tiktok:"tt_pilot_a"}}));
   const b = await t.run((ctx) => seedCreator(ctx, "pilot-b", { ...adult, laneConfirmedAt: now, niche: "camping" }));
   const asA = t.withIdentity({ subject: "u_pilot-a" });
   const asB = t.withIdentity({ subject: "u_pilot-b" });
@@ -198,7 +198,7 @@ describe("Discovery consent, readiness and identity", () => {
         status: "connected",
         updatedAt: now,
         zernioAccounts: [
-          { platform: "tiktok", username: "tt_pilot-a", accountId: "acct", canFetchAnalytics: true, needsReconnect: false },
+          { platform: "tiktok", username: "tt_pilot_a", accountId: "acct", canFetchAnalytics: true, needsReconnect: false },
         ],
       }),
     );
@@ -216,6 +216,9 @@ describe("Discovery consent, readiness and identity", () => {
     await f.t.run((ctx) => ctx.db.patch(snapshot, { at: now, followers: 2999 }));
     expect((await f.check()).cards.map((c) => c.key)).toEqual(["soona"]);
     await f.t.run((ctx) => ctx.db.patch(snapshot, { followers: 3000 }));
+    // A count alone cannot make a typed handle a verified connected account.
+    expect((await f.check()).cards.map((c) => c.key)).toEqual(["soona"]);
+    await f.t.run((ctx) => ctx.db.patch(f.a, { ownership: "verified" }));
     const current = await f.check();
     expect(current.cards.map((c) => c.key)).toEqual(["tribe", "soona"]);
     expect(current.cards[0].verified).toContain("3,000");
@@ -509,13 +512,14 @@ describe("Local pilot rehearsal", () => {
   it("drives the same loop as scripts/beta/local/check-opportunities.mjs through the app and chat APIs", async () => {
     const f = await setup();
     await f.t.run(async (ctx) => {
+      await ctx.db.patch(f.a, { ownership: "verified" });
       await ctx.db.insert("connections", {
         creatorId: f.a,
         provider: "zernio",
         status: "connected",
         updatedAt: now,
         zernioAccounts: [
-          { accountId: "local", platform: "tiktok", username: "tt_pilot-a", canFetchAnalytics: true, needsReconnect: false },
+          { accountId: "local", platform: "tiktok", username: "tt_pilot_a", canFetchAnalytics: true, needsReconnect: false },
         ],
       });
       await ctx.db.insert("followerSnapshots", {

@@ -2,6 +2,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { MESSAGE_DAYS } from "../core/retention";
+import { recentOrganic, visiblePost } from "../taste/evidence";
 import { styleFacts } from "./voice";
 import { splitEvents } from "../taste/separation";
 import { refreshMemory } from "./refreshMemory";
@@ -14,9 +15,18 @@ export async function recordVisible(ctx: QueryCtx, r: Doc<"personalRecords">, cr
   if (r.creatorId !== creatorId || !r.active) return false;
   for (const id of r.sourceMessageIds) {
     const m = await ctx.db.get(id);
-    if (!m || m.creatorId !== creatorId || m.memoryExcludedAt || m.ts < Date.now() - MESSAGE_DAYS * 86_400_000) return false;
+    if (!m || m.creatorId !== creatorId || m.direction !== "in" || m.memoryExcludedAt || m.withdrawnAt ||
+        m.ts < Date.now() - MESSAGE_DAYS * 86_400_000) return false;
   }
-  for (const id of r.sourcePostIds) { const p = await ctx.db.get(id); if (!p || p.creatorId !== creatorId) return false; }
+  if (r.sourcePostIds.length) {
+    const creator = await ctx.db.get(creatorId);
+    if (!creator || creator.plan.status === "deleting") return false;
+    const visible = await visiblePost(ctx, creator);
+    for (const id of r.sourcePostIds) {
+      const post = visible(await ctx.db.get(id));
+      if (!post || post.promotedAt !== undefined) return false;
+    }
+  }
   if (r.sourceNoteIds.length) {
     const c = await ctx.db.get(creatorId);
     if (!c || r.sourceNoteIds.some((id) => !c.notes.some((n) => n.id === id && !n.tombstonedAt && (!n.expiresHint || n.expiresHint > Date.now())))) return false;
@@ -26,7 +36,9 @@ export async function recordVisible(ctx: QueryCtx, r: Doc<"personalRecords">, cr
 
 /** Dated, deterministic snapshots. No invented visual or personality claims. */
 export async function captureStyle(ctx: MutationCtx, creatorId: Id<"creators">, now = Date.now()) {
-  const posts = await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creatorId)).order("desc").take(200);
+  const creator = await ctx.db.get(creatorId);
+  if (!creator) return;
+  const posts = await recentOrganic(ctx, creator, 200, now);
   const end = now;
   const start = now - 30 * 86_400_000;
   const sample = posts.filter((p) => p.createTime >= start && p.createTime <= end).sort((a, b) => a.createTime - b.createTime);
@@ -48,7 +60,10 @@ export async function captureStyle(ctx: MutationCtx, creatorId: Id<"creators">, 
 export async function personalHistoryFor(ctx: QueryCtx, creatorId: Id<"creators">): Promise<string> {
   const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", creatorId)).order("desc").take(80);
   const live: Doc<"personalRecords">[] = [];
-  for (const record of records) if (await recordVisible(ctx, record, creatorId)) live.push(record);
+  for (const record of records) {
+    if (record.kind !== "style" && record.kind !== "goal" && await recordVisible(ctx, record, creatorId)) live.push(record);
+    if (live.length >= 20) break;
+  }
   // Goals have their own bounded read so ordinary feedback cannot push them out of context.
   const goalRows = await ctx.db.query("personalRecords").withIndex("by_creator_kind", (q) => q.eq("creatorId", creatorId).eq("kind", "goal")).order("desc").take(20);
   const goals: Doc<"personalRecords">[] = [];
@@ -58,7 +73,7 @@ export async function personalHistoryFor(ctx: QueryCtx, creatorId: Id<"creators"
   const current = [...goals.slice(0, 4), ...live.filter((r) => r.kind !== "style" && r.kind !== "goal" && !aboutThem.has(r.kind)).slice(0, 8)];
   const lines: string[] = [];
   for (const r of current) {
-    let state = r.kind === "goal" ? "stated aspiration, not consent or a booked action; newest explicit correction wins" : r.kind === "commitment" ? "discussed; no linked scheduled action" : "creator's words";
+    let state = r.kind === "goal" ? "stated aspiration, not consent or a booked action; newest explicit correction wins" : r.kind === "commitment" ? "discussed; no linked scheduled action" : r.sourcePostIds.length ? "observed in one example, tentative" : "creator's words";
     if (r.blockId) {
       const block = await ctx.db.get(r.blockId);
       // A missed block is a fact of its own: "booked for" a past date read as done (live 2026-09-09: "yep, you made it").
@@ -68,7 +83,11 @@ export async function personalHistoryFor(ctx: QueryCtx, creatorId: Id<"creators"
   }
   const styleRows = await ctx.db.query("personalRecords").withIndex("by_creator_kind", (q) => q.eq("creatorId", creatorId).eq("kind", "style")).order("desc").take(12);
   const styles: Doc<"personalRecords">[] = [];
-  for (const row of styleRows) if (row.facts && await recordVisible(ctx, row, creatorId)) styles.push(row);
+  for (const row of styleRows) {
+    if (!row.facts || (styles.length && (row.periodEnd ?? row.at) > (styles[0].periodStart ?? styles[0].at))) continue;
+    if (await recordVisible(ctx, row, creatorId)) styles.push(row);
+    if (styles.length === 2) break;
+  }
   styles.sort((a, b) => a.at - b.at);
   if (styles.length) {
     const latest = styles[styles.length - 1];
@@ -91,7 +110,8 @@ export async function forgetEvidence(ctx: MutationCtx, creator: Doc<"creators">,
   const replyKeys = new Set([note.sourceMessageId, ...(scope?.sourceMessageIds ?? [])].filter(Boolean).flatMap(id => [`reply:${id}`, `reply:${id}:rest`]));
   for (const m of messages) {
     const matches = m._id === note.sourceMessageId || scope?.sourceMessageIds.has(m._id) || needles.some((n) => normalizeMemory(m.body).includes(n));
-    if (matches || (m.dedupeKey && replyKeys.has(m.dedupeKey))) { await ctx.db.patch(m._id, { memoryExcludedAt: now }); excluded.add(m._id); }
+    if (matches || (m.answering && (m.answering === note.sourceMessageId || scope?.sourceMessageIds.has(m.answering))) ||
+        (m.dedupeKey && replyKeys.has(m.dedupeKey))) { await ctx.db.patch(m._id, { memoryExcludedAt: now }); excluded.add(m._id); }
   }
   const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).collect();
   await forgetPartnershipEvidence(ctx, creator._id, excluded, needles, scope?.allPartnerships);
@@ -114,7 +134,13 @@ export async function forgetEvidence(ctx: MutationCtx, creator: Doc<"creators">,
     .gte("at",now-14*86_400_000)).order("desc").take(200);
   for(const r of recent) if (r.kind==="correction.add" || r.kind==="rule.revoke")
     await ctx.db.patch(r._id,{summary:"updated instructions"});
-  await ctx.db.patch(creator._id, { notes, affinities: signals.preferences, performanceAffinities: signals.performance, signalsSeparatedAt: now, updatedAt: now });
+  const film = creator.filmPrefs;
+  const dropFilmTime = film && messages.some(m => excluded.has(m._id) && m.ts === film.at && normalizeMemory(m.body).includes(normalizeMemory(film.said)));
+  await ctx.db.patch(creator._id, {
+    notes, affinities: signals.preferences, performanceAffinities: signals.performance,
+    ...(dropFilmTime ? { filmPrefs: undefined } : {}),
+    signalsSeparatedAt: now, updatedAt: now,
+  });
   await refreshMemory(ctx,creator,"personal");
 }
 

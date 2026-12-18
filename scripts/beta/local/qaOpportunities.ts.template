@@ -33,7 +33,7 @@ export const seed = mutation({
     if (existing) { assertFixture(existing); return existing._id; }
     const now = Date.now();
     const creatorId = await ctx.db.insert("creators", {
-      clerkUserId:subject, email, handles:{tiktok:subject}, ownership:"unverified",
+      clerkUserId:subject, email, handles:{tiktok:subject}, ownership:"verified",
       niche:"camping", timezone:"UTC", quietHours:{start:"22:00",end:"07:00"},
       tone:"friend",mode:"full",dossierVersion:1,notes:[],affinities:[],experiments:[],
       channel:{paired:false},plan:{status:"comped",tier:"partner",founding:false},

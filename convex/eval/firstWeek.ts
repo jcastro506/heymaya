@@ -39,6 +39,7 @@ import { parseJson } from "../agent/opinion";
 import { CRITIC_TIMEOUT_MS } from "../agent/critic";
 import { TABLES_BY_CREATOR } from "../account/deletion";
 import { applyIdeaAct } from "../core/ideaActs";
+import { granted, connectionFor, handleOf } from "../connections/access";
 import { startCreator } from "../onboarding/start";
 import { addTracked } from "../agent/manage";
 import { PAIRING_TTL_MS } from "../core/pairing";
@@ -265,28 +266,17 @@ async function fwCreator(ctx: MutationCtx, creatorId: Id<"creators">): Promise<D
 
 // ------------------------------------------------------------------ mutations (all refuse anything but a sim creator)
 
-/**
- * A connected sim (2026-11-23): the sims never touched Zernio, so a feed that stopped on staging for seven weeks
- * went unnoticed. One sim can borrow a real creator's connected TikTok (the operator's own, on dev) and read it
- * live through the same code real users hit. The source must be a real creator, connected, with a TikTok.
- */
-async function connectedSource(ctx: { db: MutationCtx["db"] }, id: Id<"creators">): Promise<{ creator: Doc<"creators">; conn: Doc<"connections">; tiktok: NonNullable<Doc<"connections">["zernioAccounts"]> } | null> {
-  const creator = (await ctx.db.get(id)) as Doc<"creators"> | null;
-  if (!creator || isFirstWeekSubject(creator.clerkUserId) || /^eval/.test(creator.clerkUserId ?? "")) return null;
-  const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", id).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
-  const tiktok = (conn?.zernioAccounts ?? []).filter((x) => x.platform === "tiktok");
-  if (!conn || conn.status !== "connected" || !tiktok.length || !creator.handles?.tiktok) return null;
-  return { creator, conn, tiktok };
+/** A first-week run may reuse the public handle, never the owner's private grant or history. */
+async function connectedSource(ctx: Pick<QueryCtx, "db">, id: Id<"creators">) {
+  const creator = await ctx.db.get(id);
+  if (!creator || /^eval/.test(creator.clerkUserId ?? "") || !creator.handles.tiktok) return null;
+  const grant = granted(await connectionFor(ctx, id), creator);
+  return grant?.username && grant.username === handleOf(creator.handles.tiktok) ? creator : null;
 }
 
 export const connectedHandle = internalQuery({
   args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<string | null> => {
-    const creator = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
-    if (!creator || /^eval/.test(creator.clerkUserId ?? "") || conn?.status !== "connected" || !(conn.zernioAccounts ?? []).some((x) => x.platform === "tiktok")) return null;
-    return creator.handles?.tiktok ?? null;
-  },
+  handler: async (ctx, a): Promise<string | null> => (await connectedSource(ctx, a.creatorId))?.handles.tiktok ?? null,
 });
 
 /** Screen 1 through checkout: the real start path, then a trial on the tier their handles need. */
@@ -296,16 +286,11 @@ export const createOne = internalMutation({
     const subject = subjectFor(a.runId, a.i);
     if (!isFirstWeekSubject(subject)) throw new Error("not a first-week subject");
     const source = a.connectedFrom ? await connectedSource(ctx, a.connectedFrom) : null;
+    if (source && handleOf(a.handles.tiktok) !== handleOf(source.handles.tiktok)) return { ok: false, error: "connectedFrom: use only the public handle already set up on this account" };
     if (a.connectedFrom && !source) return { ok: false, error: "connectedFrom: not a real creator with a connected TikTok" };
-    const r = await startCreator(ctx, { subject, email: `${subject.replace(/[^a-z0-9-]/gi, "-")}@eval.invalid`, handles: a.handles, timezone: a.timezone, ingestCaps: { watchCap: a.watchCap, transcriptCap: a.transcriptCap }, ...(source ? { sharesHandleWith: source.creator._id } : {}) });
+    const r = await startCreator(ctx, { subject, email: `${subject.replace(/[^a-z0-9-]/gi, "-")}@eval.invalid`, handles: a.handles, timezone: a.timezone, ingestCaps: { watchCap: a.watchCap, transcriptCap: a.transcriptCap }, ...(source ? { sharesHandleWith: source._id } : {}) });
     if (!r.ok || !r.creatorId) return { ok: false, error: r.error ?? "signup refused" };
     const creatorId = r.creatorId as Id<"creators">;
-    // The borrowed connection: the same Zernio profile and TikTok account, read live, read only (Maya never posts).
-    if (source) {
-      const { _id, _creationTime, creatorId: _owner, ...rest } = source.conn;
-      void _id; void _creationTime; void _owner;
-      await ctx.db.insert("connections", { ...rest, creatorId, zernioAccounts: source.tiktok, updatedAt: Date.now() } as never);
-    }
     const c = await fwCreator(ctx, creatorId);
     // Replay is armed in the same transaction that queued the catalogue read, so no read of theirs can
     // reach the vendor first. A refusal undoes the signup (the mutation throws): never a paid run by accident.
@@ -522,7 +507,7 @@ export const preflight = internalQuery({
 });
 
 export const start = internalAction({
-  // `connectedFrom`: a real creator with a connected TikTok; creator 0 borrows it (see connectedSource).
+  // `connectedFrom`: a real creator with a connected TikTok; creator 0 may reuse its public handle (see connectedSource).
   args: { handles: subjectsV, connectedFrom: v.optional(v.id("creators")), ...optsV },
   handler: async (ctx, a): Promise<{ runId: string; creators: Array<{ i: number; handles: string; timezone: string; creatorId?: string; error?: string }>; opts: Opts; credits: { balance: number | null; estimate: number; needed: number } }> => {
     const { handles, connectedFrom, ...rest } = a;

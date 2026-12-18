@@ -1,4 +1,5 @@
 import { paceOf, PACE_COPY } from "../core/attention";
+import { recentOrganic } from "../taste/evidence";
 import { pausedByThem } from "../core/paused";
 /**
  * Context assembly (plan §15.1). Stable prefix first, byte-identical for a creator
@@ -51,7 +52,7 @@ export const gather = internalQuery({
   args: { creatorId: v.id("creators"), messageId: v.optional(v.id("messages")) },
   handler: async (ctx, args): Promise<{ creator: Doc<"creators">; directives: Doc<"directives">[]; recent: Doc<"messages">[]; target: Doc<"messages"> | null; personal: string; voice: string; history: string; lesson: { id: LessonId; text: string } | null } | null> => {
     let creator = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
-    if (!creator) return null;
+    if (!creator || creator.plan.status === "deleting") return null;
     creator = await separatedCreator(ctx, creator);
     const directives = (await ctx.db
       .query("directives")
@@ -63,7 +64,7 @@ export const gather = internalQuery({
       .order("desc")
       .take(RECENT_MESSAGES + 10)).filter((m) => !(m as Doc<"messages">).withdrawnAt).slice(0, RECENT_MESSAGES) as Doc<"messages">[];
     const target = args.messageId ? ((await ctx.db.get(args.messageId)) as Doc<"messages"> | null) : null;
-    if (target && (target.creatorId !== creator._id || target.memoryExcludedAt!==undefined)) return null;
+    if (target && (target.creatorId !== creator._id || target.memoryExcludedAt!==undefined || target.withdrawnAt!==undefined)) return null;
     const personal = await personalFor(ctx, creator);
     // Their own sentences, on every turn. Describing a voice does not reproduce it.
     const voice = voiceSection(await voiceFor(ctx, creator._id));
@@ -120,7 +121,8 @@ async function welcomeBackFor(ctx: QueryCtx, creator: Doc<"creators">, target: D
  */
 export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Promise<string> {
   const now = Date.now();
-  const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(6)) as Doc<"ownPosts">[];
+  const recent = await recentOrganic(ctx, creator, 80, now);
+  const posts = recent.slice(0, 6);
   // Three weeks ahead, not one (horizon sim, 2026-09-25): a race or a trip 10–20 days out is when content
   // about it gets planned; at seven days she could only mention it once it was nearly here.
   const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", creator._id).gte("start", now).lte("start", now + CALENDAR_LOOKAHEAD_DAYS * 86_400_000)).take(12)) as Doc<"calendarEvents">[];
@@ -149,7 +151,6 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
   // Her calendar sense (2026-09-07): what is free from now, and why those hours, on every turn.
   const avail = await availabilityFor(ctx, creator, now);
   // Their normal on each platform, side by side (the one definition, core/normal): "tiktok or instagram?" gets answered from these, not from generalities.
-  const recent = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(80)) as Doc<"ownPosts">[];
   const normals = [...normalsByPlatform(recent, now).entries()].filter(([pl, n]) => n && platformOn(pl)).map(([, n]) => `TikTok ${n!.value.toLocaleString()} views (median of their last ${n!.n} settled posts)`);
   const normalsLine = normals.length ? `\n\n# Their normal on each platform\n${normals.join(" · ")}` : "";
   return `# Their recent posts (newest first; the numbers you may cite about them)\n${week.join("\n") || "- none read yet"}${normalsLine}\n\n# Their week's plan (film / edit / post blocks; the ids are for the block tools)\nNow on their clock: ${nowLocal} (${creator.timezone}).\n${plan.join("\n") || "- no plan yet this week; you can lay one out with week_replan, or they can ask for one"}\n\n# Their next few days (titles only; never private events)\n${life.join("\n") || "- nothing on the calendar, or no calendar connected"}\n\n${availabilitySection(avail.windows, avail.bestHours)}`;

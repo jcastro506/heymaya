@@ -11,6 +11,8 @@ import { creatorForIdentity } from "./identity";
 import { normalReach } from "../connections/sync";
 import { normalViews, settled } from "./normal";
 import { DAY_MS } from "../lib/cutList";
+import { retractOutcomes } from "../taste/separation";
+import { validSource, visiblePost } from "../taste/evidence";
 
 type Post = Doc<"ownPosts">;
 type Result = {ok:boolean;body:string};
@@ -85,8 +87,13 @@ export function concernReply(posts:Post[],now:number) {
 
 export const checkReach = internalQuery({
   args:{creatorId:v.id("creators")},
-  handler:async(ctx,{creatorId})=>concernReply(await ctx.db.query("ownPosts")
-    .withIndex("by_creator",q=>q.eq("creatorId",creatorId)).order("desc").take(80),Date.now()),
+  handler:async(ctx,{creatorId})=>{
+    const c = await ctx.db.get(creatorId);
+    if (!c || c.plan.status === "deleting") return concernReply([], Date.now());
+    const visible = await visiblePost(ctx, c);
+    const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId",creatorId)).order("desc").take(80);
+    return concernReply(rows.map(visible).filter((p): p is Post => !!p), Date.now());
+  },
 });
 
 export function disclosedBoost(text:string):boolean {
@@ -98,8 +105,10 @@ export function disclosedBoost(text:string):boolean {
 export const BOOST_ASK = "I can’t separate paid views from organic ones in the public count. Send the TikTok link for the post you boosted and I’ll leave it out of your usual numbers.";
 
 async function setPromotion(ctx:MutationCtx,c:Creator|null,p:Post|null,on:boolean,expected:number):Promise<Result> {
-  if (!c || !p || p.creatorId!==c._id || p.platform!=="tiktok" || c.plan.status==="deleting")
-    return {ok:false,body:"I can’t match this to one of your TikToks yet. Check Your numbers in the app."};
+  const fail = {ok:false,body:"I can’t match this to one of your TikToks yet. Check Your numbers in the app."};
+  if (!c || !p || p.creatorId!==c._id || p.platform!=="tiktok" || c.plan.status==="deleting") return fail;
+  const visible = await visiblePost(ctx, c);
+  if (!visible(p)) return fail;
   const confirmed = on ? "I marked this post as promoted. You’ll still see its counts, but I’ve left it out of your usual numbers."
     : "I removed the promotion mark. This post can count toward your usual numbers again.";
   if ((p.promotedAt!==undefined)===on) return {ok:true,body:confirmed};
@@ -108,12 +117,18 @@ async function setPromotion(ctx:MutationCtx,c:Creator|null,p:Post|null,on:boolea
   await ctx.db.patch(p._id,{promotedAt:on?stamp:undefined,promotionChangedAt:stamp});
   // Keep downstream readers of stored numbers consistent in the same transaction.
   await ctx.runMutation(internal.onboarding.ingest.computeMultiples,{creatorId:c._id});
-  const rows=await ctx.db.query("ownPosts").withIndex("by_creator",q=>q.eq("creatorId",c._id)).order("desc").take(200);
+  if (on) await retractOutcomes(ctx, c, [p._id], false);
+  const owned = await ctx.db.query("ownPosts").withIndex("by_creator",q=>q.eq("creatorId",c._id)).order("desc").take(200);
+  const rows = owned.map(visible).filter((p): p is Post => !!p);
   for(const row of rows) {
     if (row.platform!==p.platform || (!row.connected && row.reachMultiple===undefined)) continue;
-    const n=normalReach(rows.filter(x=>x.platform===row.platform && x._id!==row._id));
+    const asOf = row.connected?.asOf;
+    const n = asOf == null ? null : normalReach(rows.filter(x => x._id !== row._id &&
+      x.connected?.accountId === row.connected?.accountId && x.connected?.syncStatus === "synced" &&
+      x.connected.asOf !== null && Math.abs(asOf - x.connected.asOf) <= 2 * DAY_MS));
     const reach=row.connected?.reach;
-    const value=row.promotedAt===undefined && n && reach!=null ? Math.round(100*reach/n)/100 : undefined;
+    const value=row.promotedAt===undefined && n && row.connected?.syncStatus === "synced" &&
+      reach!=null && Number.isSafeInteger(reach) && reach >= 0 ? Math.round(100*reach/n)/100 : undefined;
     if (row.reachMultiple!==value) await ctx.db.patch(row._id,{reachMultiple:value});
   }
   if (on && !rows.some(r=>r._id===p._id)) await ctx.db.patch(p._id,{reachMultiple:undefined});
@@ -136,8 +151,7 @@ export const fromLink = internalMutation({
     const c=await ctx.db.get(a.creatorId);
     const m=await ctx.db.get(a.messageId);
     const fail={ok:false,body:"I can’t verify which of your posts to mark. You can select it in Your numbers."};
-    if (!c || !m || m.creatorId!==c._id || m.direction!=="in" || m.memoryExcludedAt || m.withdrawnAt ||
-        (m.surface==="imessage" && (m.contactEpoch??0)!==(c.contactEpoch??0))) return fail;
+    if (!c || !validSource(c, m)) return fail;
     const p=await ctx.db.query("ownPosts").withIndex("by_creator_post",q=>q.eq("creatorId",c._id)
       .eq("platform","tiktok").eq("postId",a.postId)).first();
     if (!p || (p.promotionChangedAt??0)>m.ts && p.promotedAt===undefined) return fail;

@@ -1,3 +1,4 @@
+import { grantFor } from "../connections/access";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { pausedByThem } from "../core/paused";
@@ -57,20 +58,8 @@ export async function commit(ctx: MutationCtx, s: Session) {
  * connected account. Views, follower guesses and old handles never qualify. */
 async function tiktokFollowers(ctx: Reader, c: Creator) {
   if (!c.handles.tiktok) return;
-  const conn = await ctx.db
-    .query("connections")
-    .withIndex("by_creator", (q) => q.eq("creatorId", c._id).eq("provider", "zernio"))
-    .first();
-  if (conn?.status !== "connected") return;
-  const acc = conn.zernioAccounts?.find(
-    (a) =>
-      a.platform === "tiktok" &&
-      !a.needsReconnect &&
-      a.canFetchAnalytics &&
-      a.username &&
-      normalizeHandle(a.username) === normalizeHandle(c.handles.tiktok!),
-  );
-  if (!acc) return;
+  const acc = await grantFor(ctx,c._id);
+  if (!acc?.username || normalizeHandle(acc.username) !== normalizeHandle(c.handles.tiktok)) return;
   const now = Date.now();
   const rows = await ctx.db
     .query("followerSnapshots")

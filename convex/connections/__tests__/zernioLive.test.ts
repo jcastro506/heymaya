@@ -215,11 +215,15 @@ const liveRoute = (withComments = true): Route => (url) => {
   const acc = url.searchParams.get("accountId") ?? "";
   if (p === "/api/v1/inbox/comments") {
     const base = L[acc.startsWith("ig") ? "inboxCommentedPosts.instagram" : "inboxCommentedPosts.tiktok"].body as { data: Array<Record<string, unknown>> };
-    return { status: 200, body: { ...base, data: base.data.map((d, i) => (withComments && acc.startsWith("tt") && i === 0 ? { ...d, commentCount: 4 } : d)) } };
+    return { status: 200, body: { ...base, data: base.data.map((d, i) => (withComments && acc.startsWith("tt") && i === 0 ? { ...d, accountId:acc, commentCount:4 } : {...d, accountId:acc})) } };
   }
-  if (p.startsWith("/api/v1/inbox/comments/")) return { status: 200, body: p.endsWith("/7670709537535544590") && withComments ? SPEC_COMMENTS : L["comments.instagram.1"].body };
-  if (p === "/api/v1/analytics") return { status: 200, body: L[acc.startsWith("ig") ? "analytics.instagram" : "analytics.tiktok"].body };
-  if (p === "/api/v1/analytics/post-timeline") return { status: 200, body: L["postTimeline.tiktok.0"].body };
+  if (p.startsWith("/api/v1/inbox/comments/")) return { status: 200, body: p.endsWith("/7670709537535544590") && withComments ? {...SPEC_COMMENTS, meta:{platform:"tiktok", accountId:acc, postId:"7670709537535544590"}} : {comments:[]} };
+  if (p === "/api/v1/analytics") {
+    const data = posts("analytics.tiktok").map(row => ({...row, accountId:acc, profileId:acc.replace(/^tt_/,"prof_"),
+      platforms:row.platforms?.map(dest => ({...dest, accountId:acc}))}));
+    return {status:200,body:{posts:data}};
+  }
+  if (p === "/api/v1/analytics/post-timeline") return {status:200, body:{timeline:(L["postTimeline.tiktok.0"].body as {timeline:unknown}).timeline}};
   if (p.endsWith("/tiktok/account-insights")) return { status: 200, body: { success: true, metrics: {} } };
   return { status: 404, body: { error: "not recorded" } };
 };

@@ -70,7 +70,7 @@ export default defineSchema({
     /** scout/local: the last weekly look for what's on near them (where, how many found, and why). */
     localScout: v.optional(v.object({ at: v.number(), place: v.optional(v.string()), found: v.number(), reason: v.string() })),
     /** B6: the public media-kit page's unguessable slug; public numbers only, revocable. */
-    kitLink: v.optional(v.object({ slug: v.string(), createdAt: v.number() })),
+    kitLink: v.optional(v.object({ slug: v.string(), createdAt: v.number(), approvedFor: v.optional(v.string()) })),
     email: v.string(),
     phone: v.optional(v.string()),
     phoneVerifiedAt: v.optional(v.number()),
@@ -437,6 +437,8 @@ export default defineSchema({
      * or it has not synced; never zero-for-unavailable (see connections/analytics.ts).
      */
     connected: v.optional(v.object({
+      accountId: v.optional(v.string()), // Bound to the reporting account, never an interchangeable platform total.
+      deltaReceivedAt: v.optional(v.number()), // A slower baseline request cannot overwrite a later feed entry.
       asOf: v.union(v.number(), v.null()),
       syncStatus: v.string(),
       views: v.union(v.number(), v.null()),
@@ -454,6 +456,7 @@ export default defineSchema({
       durationSec: v.union(v.number(), v.null()),
       // A1: TikTok (connected through the TikTok for Business app), filled T+24-48h. Absent = never reported.
       completionRate: v.optional(v.union(v.number(), v.null())),
+      retentionAt3s: v.optional(v.union(v.number(), v.null())), // Exact whole-second sample when provided, fraction 0–1.
       profileViews: v.optional(v.union(v.number(), v.null())),
       viewSources: v.optional(v.union(v.record(v.string(), v.number()), v.null())),
       viewerTypes: v.optional(v.union(v.record(v.string(), v.number()), v.null())),
@@ -557,6 +560,7 @@ export default defineSchema({
     reaction: v.optional(v.string()),
     postedAt: v.optional(v.number()),
     matchedPostId: v.optional(v.id("ownPosts")),
+    suggestedPostId: v.optional(v.id("ownPosts")), // Internal only, pending the creator's explicit confirmation.
     matchConfidence: v.optional(v.union(v.literal("certain"), v.literal("likely"), v.literal("unsure"), v.literal("no"))),
     status: v.union(v.literal("sent"), v.literal("hearted"), v.literal("posted"), v.literal("passed"), v.literal("expired")),
     formatFingerprint: v.optional(v.string()),
@@ -566,6 +570,7 @@ export default defineSchema({
     // 2026-09-07: a breakout goes stale in days, an evergreen format does not; the calendar picks the window by this.
     urgency: v.optional(v.union(v.literal("now"), v.literal("any"))),
     savedAt: v.optional(v.number()),
+    feedbackChangedAt: v.optional(v.number()), // Reject older requests when the creator has changed their mind.
     /** N1: she offered it in Messages (texted it, or named it in a reply / a "+N more"). */
     surfacedAt: v.optional(v.number()),
     /** N1: it was on their screen in the app. Either one means she never brings it up as new. */
@@ -598,6 +603,7 @@ export default defineSchema({
     .index("by_creator", ["creatorId", "createdAt"])
     .index("by_creator_status", ["creatorId", "status"])
     .index("by_creator_matched", ["creatorId", "matchedPostId"])
+    .index("by_creator_suggested", ["creatorId", "suggestedPostId"])
     .index("by_project", ["creatorId", "status", "project.changedAt"])
     // S0 #5: the nightly ignore-expiry reads stale sent ideas by range, not by scanning every idea ever written.
     .index("by_status_created", ["status", "createdAt"]),
@@ -925,12 +931,19 @@ export default defineSchema({
     detail: v.optional(v.string()), // plain-language reason for attention / needs_reconnect
     // zernio
     zernioProfileId: v.optional(v.string()),
+    zernioAccountId: v.optional(v.string()), // One selected TikTok. Reauthorization must match it.
+    zernioGeneration: v.optional(v.number()), // Invalidates in-flight reports on a change of access.
+    zernioCleanupPending: v.optional(v.boolean()),
+    zernioCleanupImported: v.optional(v.boolean()), // A cancelled consent attempt has no imports to purge, even on retry.
+    zernioRemovedPosts: v.optional(v.array(v.object({ postId: v.string(), at: v.number() }))),
     zernioAccounts: v.optional(v.array(v.object({ accountId: v.string(), platform, username: v.optional(v.string()), canFetchAnalytics: v.boolean(), needsReconnect: v.boolean() }))),
     // secrets live in Convex env / encrypted fields, never plain
     tokenRef: v.optional(v.string()),
     updatedAt: v.number(),
   })
     .index("by_creator", ["creatorId", "provider"])
+    .index("by_zernio_profile", ["zernioProfileId"])
+    .index("by_zernio_account", ["zernioAccountId"])
     // S0 fleet scale: every Zernio connection, paged, so nothing past the first thousand is dropped.
     .index("by_provider", ["provider", "status"]),
 
@@ -1190,8 +1203,9 @@ export default defineSchema({
     pendingAsk: v.optional(v.object({ kind: v.union(v.literal("photo"), v.literal("tiktok_audience")), at: v.number() })),
     /** The kit's one-time questions, by key ("audience", "oneLine", "photo"), with when she asked. */
     asked: v.optional(v.record(v.string(), v.number())),
+    photoUpload: v.optional(v.object({ sha256: v.string(), at: v.number() })),
     updatedAt: v.number(),
-  }).index("by_creator", ["creatorId"]),
+  }).index("by_creator", ["creatorId"]).index("by_photo", ["photo.storageId"]),
   // K1: a per-brand view of the kit. Leads with the posts she picked for that brand plus one idea;
   // dies when the relationship closes. Opens are counted only here (never on the base kit).
   kitVariants: defineTable({

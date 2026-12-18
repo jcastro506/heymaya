@@ -77,11 +77,11 @@ export const project = internalMutation({
 });
 
 export const status = internalMutation({
-  args: { creatorId: v.id("creators"), ideaId: v.string(), act: v.string(), postUrl: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), ideaId: v.string(), act: v.string(), postUrl: v.optional(v.string()), sourceMessageId: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; hook?: string; changed?: boolean }> => {
     if (!IDEA_ACTS.includes(a.act as IdeaAct)) return { ok: false, reason: `act must be one of ${IDEA_ACTS.join(", ")}` };
     const id = ctx.db.normalizeId("ideas", a.ideaId);
     if (!id) return { ok: false, reason: "no such idea; read ideas_list for the ids" };
-    return await applyIdeaAct(ctx, a.creatorId, id, a.act as IdeaAct, { origin: "chat", postUrl: a.postUrl });
+    return await applyIdeaAct(ctx, a.creatorId, id, a.act as IdeaAct, { origin: "chat", postUrl: a.postUrl, sourceMessageId: a.sourceMessageId });
   },
 });

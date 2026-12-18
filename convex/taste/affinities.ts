@@ -18,7 +18,7 @@ export const TASTE = {
   profileMinEvents: 3,
 } as const;
 
-/** Default weights (plan §13.10 table). `posted` is scaled by performance at write time. */
+/** A creator's choice to publish carries the same weight irrespective of views. */
 export const WEIGHTS: Record<string, number> = {
   posted: 3,
   blocked: 2,
@@ -28,7 +28,7 @@ export const WEIGHTS: Record<string, number> = {
   save: 1,
   reply_pos: 1,
   idea_only: 0.3,
-  ignored: -0.3,
+  ignored: 0,
   unlinked: -1,
   reply_neg: -1.5,
   thumbs_down: -1.5,
@@ -110,8 +110,8 @@ export function tasteHint(affinities: Affinity[], keys: string[], now: number): 
     const label = key.replace(/^account:/, "").replace(/^(format|topic|tone|length|sound|source):/, "");
     // A hard no is about WHAT (format, topic, sound) or WHO (account), never about where it came from:
     // three passes on breakouts from three accounts must not silence every breakout.
-    if (HARD_NO_KINDS.has(kindOf(key)) && s <= TASTE.hardNoScore && a.n >= TASTE.hardNoMinN && !hardNo) hardNo = `passed on the last ${a.n} like this (${label})`;
-    if (Math.abs(s) >= 1) reasons.push(`${s > 0 ? "took" : "passed on"} ${label} ×${a.n}`);
+    if (HARD_NO_KINDS.has(kindOf(key)) && s <= TASTE.hardNoScore && a.n >= TASTE.hardNoMinN && !hardNo) hardNo = `negative feedback overall across ${a.n} actions (${label})`;
+    if (Math.abs(s) >= 1) reasons.push(`${s > 0 ? "positive" : "negative"} overall for ${label} (${a.n} actions)`);
   }
   return { score: round(score), n, hint: reasons.slice(0, 3).join("; ") || "no history on this yet", hardNo };
 }

@@ -125,8 +125,8 @@ describe("the doors, on rows", () => {
     const b = await t.run((ctx) => seedCreator(ctx, "duo", { plan: { status: "active", founding: false, tier: "duo" } }));
     await t.run(async (ctx) => {
       const now = Date.now();
-      await ctx.db.insert("connections", { creatorId: a, provider: "zernio", status: "connected", zernioProfileId: "p_a", zernioAccounts: [{ accountId: "acc_a1", platform: "tiktok", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_a2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
-      await ctx.db.insert("connections", { creatorId: b, provider: "zernio", status: "connected", zernioProfileId: "p_b", zernioAccounts: [{ accountId: "acc_b1", platform: "tiktok", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_b2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
+      await ctx.db.insert("connections", { creatorId: a, provider: "zernio", status: "connected", zernioProfileId: "p_a", zernioAccounts: [{ accountId: "acc_a1", platform: "tiktok", username: "tt_solo", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_a2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
+      await ctx.db.insert("connections", { creatorId: b, provider: "zernio", status: "connected", zernioProfileId: "p_b", zernioAccounts: [{ accountId: "acc_b1", platform: "tiktok", username: "tt_duo", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_b2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
     });
     expect(await t.query(internal.connections.sync.accountCap, { creatorId: a })).toBe(1);
     expect(await t.query(internal.connections.sync.accountCap, { creatorId: b })).toBe(1);

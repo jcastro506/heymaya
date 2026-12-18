@@ -473,7 +473,7 @@ async function runToolInner(ctx: ActionCtx, creatorId: Id<"creators">, call: { n
       return r.ok ? `done: ${field} updated on "${(i.version as { hook?: string } | undefined)?.hook ?? "the idea"}"` : "refused: could not edit it";
     }
     if (call.name === "idea_status") {
-      const r = await ctx.runMutation(internal.agent.ideaTools.status, { creatorId, ideaId: String(call.args.ideaId ?? ""), act: String(call.args.act ?? ""), postUrl: typeof call.args.postUrl === "string" && call.args.postUrl ? call.args.postUrl : undefined });
+      const r = await ctx.runMutation(internal.agent.ideaTools.status, { creatorId, sourceMessageId, ideaId: String(call.args.ideaId ?? ""), act: String(call.args.act ?? ""), postUrl: typeof call.args.postUrl === "string" && call.args.postUrl ? call.args.postUrl : undefined });
       record(r.ok, 0, r.ok ? undefined : r.reason);
       return r.ok ? `done: ${String(call.args.act)} on "${r.hook}"${r.changed ? "" : " (it already was)"}` : `refused: ${r.reason}`;
     }

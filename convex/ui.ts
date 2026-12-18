@@ -19,11 +19,12 @@ import { TIERS, entitlementsFor, offeredTiers, price, tierCopy } from "./billing
 import { enabledPlatforms } from "./config/platforms";
 import { partnershipsOpen } from "./partnerships/store";
 import { pilotDeals } from "./partnerships/opportunityState";
-import { readKitV2 } from "./partnerships/kitData";
-import { kitUrl } from "./partnerships/kitPage";
+import { publicView, readKitV2, verifiedKitAccount } from "./partnerships/kitData";
+import { kitIsLive, kitUrl } from "./partnerships/kitPage";
 import { brandsPaying } from "./partnerships/signals";
 import { markApplied as markAppliedFor } from "./partnerships/delivery";
-import { connectedFrom, DIAGNOSIS_WORDS, numbersFor } from "./connections/numbers";
+import { connectionFor, granted, postForGrant, postsForGrant } from "./connections/access";
+import { connectedFrom, DIAGNOSIS_WORDS, freshConnected, numbersFor } from "./connections/numbers";
 import { appCards } from "./connections/audience";
 import { avatarKey, coverForUrl, coverKey, mediaUrl } from "./media";
 import { recordAction } from "./core/act";
@@ -470,7 +471,9 @@ export const kit = query({
     const c = await me(ctx);
     if (!c || !partnershipsOpen(c)) return null;
     const k = await readKitV2(ctx, c);
-    const variants = (await ctx.db.query("kitVariants").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(20)) as Doc<"kitVariants">[];
+    const preview = publicView(k);
+    const account = await verifiedKitAccount(ctx, c);
+    const variants = c.beta ? [] : await ctx.db.query("kitVariants").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(20);
     const links = [];
     for (const x of variants) {
       const o = (await ctx.db.get(x.opportunityId)) as Doc<"partnershipOpportunities"> | null;
@@ -478,7 +481,17 @@ export const kit = query({
       links.push({ brand: x.brand, url: kitUrl(x.slug), opened: Boolean(x.openedAt), live: !["declined", "closed", "suppressed", "completed"].includes(status) });
     }
     return {
-      link: c.kitLink ? kitUrl(c.kitLink.slug) : null,
+      owner: String(c._id),
+      verified: account !== null,
+      handle: c.handles.tiktok ?? null,
+      contactEmail: preview.contactEmail,
+      region: preview.region,
+      lane: preview.lane,
+      styles: preview.styles,
+      brandWork: preview.brandWork,
+      samples: preview.platforms.flatMap(p => p.best.map(({ caption, url, views }) => ({ caption, url, views }))),
+      link: c.kitLink && kitIsLive(c, account, preview) ? kitUrl(c.kitLink.slug) : null,
+      canRevoke: !!c.kitLink,
       photo: k.photo?.url ?? null,
       photoSource: k.photoSetting === "none" ? "none" : k.photo?.source ?? "missing",
       photoWeak: k.photoSetting === "auto" && k.photoCheck?.weak ? k.photoCheck.reason : null,
@@ -552,10 +565,12 @@ type Fields = Record<string, number | null>;
 /** The numbers a post actually has, per basis, and nothing it doesn't. Pure. */
 function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: number, cover: string | null = null) {
   const n = numbersFor(p, siblings, now);
-  const c = connectedFrom(p);
-  const publicCounts: Fields = { views: p.metrics.views, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? null };
+  // Never present a private reading as a second, independently observed public count.
+  const reported = connectedFrom(p);
+  const c = freshConnected(reported,now) ? reported : null;
+  const publicCounts: Fields = p.source === "zernio" ? {views:null,likes:null,comments:null,shares:null,saves:null} : { views: p.metrics.views, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? null };
   const connected: Fields | null = c
-    ? { views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, reach: c.reach, impressions: c.impressions, follows: c.follows, avgWatchMs: c.avgWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate, profileViews: c.profileViews }
+    ? { views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, reach: c.reach, impressions: c.impressions, follows: c.follows, avgWatchMs: c.avgWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate, retentionAt3s:p.contentType==="video" ? c.retentionAt3s ?? null : null, profileViews: c.profileViews }
     : null;
   // A1: TikTok's own splits, as labelled shares for the app (biggest first); null when TikTok reported none.
   const shareList = (m: Record<string, number> | null, words: Record<string, string>) => (m ? Object.entries(m).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: words[k] ?? k, share: v })) : null);
@@ -596,27 +611,29 @@ export const analytics = query({
     const c = await me(ctx);
     if (!c) return null;
     const now = Date.now();
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(40)) as Doc<"ownPosts">[];
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", c._id).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
+    const conn = await connectionFor(ctx,c._id);
+    const grant = granted(conn,c);
+    const posts = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q => q.eq("creatorId",c._id))
+      .order("desc").take(40), grant, conn?.zernioCleanupPending);
     const snaps = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", c._id)).order("desc").take(400)) as Doc<"followerSnapshots">[];
-    const platforms = enabledPlatforms().filter((pl) => c.handles[pl] || posts.some((p) => p.platform === pl));
+    const platforms = enabledPlatforms().filter(pl => c.handles[pl] || grant?.platform===pl || posts.some(p => p.platform === pl));
     const monthAgo = now - 30 * 86_400_000;
     return {
-      experiment: experiment(posts,now),
+      experiment: experiment(posts.filter(p => p.promotedAt === undefined &&
+        (p.source !== "zernio" || freshConnected(p.connected ?? null,now))),now),
       accounts: platforms.map((pl) => {
-        const acct = (conn?.zernioAccounts ?? []).find((a) => a.platform === pl);
-        const mine = snaps.filter((s) => s.platform === pl).sort((x, y) => y.at - x.at);
-        const latest = mine[0] ?? null;
-        const past = mine.find((s) => s.at <= monthAgo) ?? null;
-        const connected = Boolean(acct && !acct.needsReconnect && acct.canFetchAnalytics);
-        // A1: follower growth, from this account's rows only.
-        const own = <T extends { accountId: string; platform: string }>(xs: T[]) => xs.filter((x) => x.platform === pl && (!acct || x.accountId === acct.accountId));
-        const cards = appCards(pl, connected, { snaps: own(mine) }, now);
+        const connected = grant?.platform === pl;
+        const id = grant?.accountId ?? (c.handles[pl] ? `public:${pl}:${c.handles[pl]}` : null);
+        const mine = snaps.filter(s => s.platform === pl && s.accountId === id && s.at <= now)
+          .sort((x,y) => y.day.localeCompare(x.day));
+        const latest = mine[0]?.at >= now - 7*86_400_000 ? mine[0] : null;
+        const past = latest ? mine.find(s => s.at <= monthAgo && s.at >= monthAgo - 7*86_400_000) ?? null : null;
+        const cards = appCards(pl,connected,{snaps:mine},now);
         return {
           platform: pl,
-          handle: c.handles[pl] ?? acct?.username ?? null,
+          handle: grant?.username ?? c.handles[pl] ?? null,
           connected,
-          needsReconnect: Boolean(acct?.needsReconnect),
+          needsReconnect: conn?.status === "needs_reconnect",
           followers: latest?.followers ?? null,
           followersAsOf: latest?.at ?? null,
           followers30dAgo: past?.followers ?? null,
@@ -644,8 +661,13 @@ export const post = query({
     if (!c) return null;
     const p = (await ctx.db.get(a.id)) as Doc<"ownPosts"> | null;
     if (!p || p.creatorId !== c._id) return null; // another creator's post is not found, not forbidden
-    const siblings = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(40)) as Doc<"ownPosts">[];
-    return postNumbersView(p, siblings, Date.now(), await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
+    const conn = await connectionFor(ctx,c._id);
+    const grant = granted(conn,c);
+    const visible = postForGrant(p,grant,conn?.zernioCleanupPending);
+    if (!visible) return null;
+    const siblings = postsForGrant(await ctx.db.query("ownPosts").withIndex("by_creator",q=>q.eq("creatorId",c._id))
+      .order("desc").take(40),grant,conn?.zernioCleanupPending);
+    return postNumbersView(visible, siblings, Date.now(), await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
   },
 });
 

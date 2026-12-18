@@ -1,4 +1,16 @@
 {
+ "owner": "fixture-creator",
+ "verified": true,
+ "canRevoke": true,
+ "handle": "fixture_runner",
+ "contactEmail": null,
+ "region": null,
+ "lane": "running",
+ "styles": [],
+ "brandWork": [],
+ "samples": [
+  { "caption": "An early run", "url": "https://www.tiktok.com/@fixture_runner/video/123456789", "views": 5600 }
+ ],
  "link": "https://hey-maya.ai/k/fixturekit01",
  "photo": "https://impressive-roadrunner-997.convex.cloud/api/storage/00000000-0000-0000-0000-000000000000",
  "photoSource": "tiktok",

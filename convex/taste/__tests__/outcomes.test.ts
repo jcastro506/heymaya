@@ -36,14 +36,20 @@ describe("judging an outcome", () => {
 });
 
 describe("folding the result back", () => {
-  async function posted(t: ReturnType<typeof convexTest>, features: Record<string, unknown>, over: Record<string, unknown> = {}) {
+  async function posted(t: ReturnType<typeof convexTest>, features: Record<string, unknown>, multiple = 3) {
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { channel: { paired: true } }));
+    const matchedPostId = await t.run(ctx => ctx.db.insert("ownPosts", {
+      creatorId, platform: "tiktok", postId: "700000000123", url: "https://www.tiktok.com/@tt_a/video/700000000123",
+      createTime: NOW - 72 * 3_600_000, contentType: "video", caption: "c", hashtags: [],
+      metrics: { views: Math.round(multiple * 1000), likes: 1, comments: 1, shares: 1 },
+      metricsAsOf: NOW, source: "scrape", multiple,
+    }));
     const ideaId = await t.run((ctx) => ctx.db.insert("ideas", {
       creatorId, evidenceLinks: [], fit: "yes", fitWhy: "x", version: { hook: "h" }, messageText: "m",
       produced: { skillVersion: "t", model: "m", thresholdsVersion: "t" }, features, status: "posted",
-      postedAt: NOW - 72 * 3_600_000, sentAt: NOW - 96 * 3_600_000, createdAt: NOW - 96 * 3_600_000, ...over,
+      postedAt: NOW - 72 * 3_600_000, sentAt: NOW - 96 * 3_600_000, createdAt: NOW - 96 * 3_600_000, matchedPostId, matchConfidence: "certain",
     } as never));
-    return { creatorId, ideaId };
+    return { creatorId, ideaId, matchedPostId };
   }
   const FEATURES = { format: "talking-head", topics: ["running"], tone: "deadpan", lengthBucket: "15-30", sound: "none", source: "breakout" };
 
@@ -63,7 +69,7 @@ describe("folding the result back", () => {
 
   it("a flop lowers them, with no tap from the creator at all", async () => {
     const t = convexTest(schema, modules);
-    const { creatorId, ideaId } = await posted(t, FEATURES);
+    const { creatorId, ideaId } = await posted(t, FEATURES, 0.3);
     await t.mutation(internal.taste.outcomes.learn, { creatorId, ideaId, verdict: "flop", multiple: 0.3, now: NOW });
     const c = await t.run((ctx) => ctx.db.get(creatorId));
     expect(c!.performanceAffinities!.find((a) => a.key === "format:talking-head")!.score).toBeLessThan(0);
@@ -72,7 +78,7 @@ describe("folding the result back", () => {
 
   it("a disappointing result does not erase the creator's enthusiasm", async () => {
     const t = convexTest(schema, modules);
-    const { creatorId, ideaId } = await posted(t, FEATURES);
+    const { creatorId, ideaId } = await posted(t, FEATURES, 0.2);
     await t.mutation(internal.taste.events.record, { creatorId, ideaId, kind: "heart", reaction: "🔥" });
     const afterTap = (await t.run((ctx) => ctx.db.get(creatorId)))!.affinities.find((a) => a.key === "format:talking-head")!.score;
     expect(afterTap).toBeGreaterThan(0);
@@ -84,10 +90,10 @@ describe("folding the result back", () => {
 
   it("a bigger win teaches more, but one freak post cannot rewrite their taste", async () => {
     const t = convexTest(schema, modules);
-    const a = await posted(t, FEATURES);
+    const a = await posted(t, FEATURES, 2);
     await t.mutation(internal.taste.outcomes.learn, { creatorId: a.creatorId, ideaId: a.ideaId, verdict: "win", multiple: 2, now: NOW });
     const small = (await t.run((ctx) => ctx.db.get(a.creatorId)))!.performanceAffinities!.find((x) => x.key === "format:talking-head")!.score;
-    const b = await posted(t, FEATURES);
+    const b = await posted(t, FEATURES, 40);
     await t.mutation(internal.taste.outcomes.learn, { creatorId: b.creatorId, ideaId: b.ideaId, verdict: "win", multiple: 40, now: NOW });
     const huge = (await t.run((ctx) => ctx.db.get(b.creatorId)))!.performanceAffinities!.find((x) => x.key === "format:talking-head")!.score;
     expect(huge).toBeGreaterThan(small);

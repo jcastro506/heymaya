@@ -95,7 +95,7 @@ export const seedPersona = internalMutation({ args: { creatorId: v.id("creators"
   for (const x of posts) {
     await ctx.db.insert("ownPosts", { creatorId: a.creatorId, platform, postId: x.postId, url: x.url, createTime: now - x.daysAgo * DAY, contentType: "video", caption: x.caption, hashtags: [], metrics: { views: x.views, likes: x.likes, comments: Math.round(x.likes / 12), shares: Math.round(x.likes / 20) }, metricsAsOf: now, source: "scrape" } as never);
   }
-  await ctx.db.insert("followerSnapshots", { creatorId: a.creatorId, platform, accountId: `e2e_${p.key}`, day: new Date(now).toISOString().slice(0, 10), followers: p.followers, at: now });
+  await ctx.db.insert("followerSnapshots", { creatorId: a.creatorId, platform, accountId: `public:tiktok:${p.handle}`, day: new Date(now).toISOString().slice(0, 10), followers: p.followers, at: now });
   let lanePosts = 0;
   if (a.lane) {
     const watched = p.key === "sam" ? WATCHED : p.watched;

@@ -2,7 +2,7 @@
  * §13.10 (7): "she learns" made observable. Decay and weights · three "not me" on one
  * account rail-drops that account's next breakout with the reason · a posted idea
  * outweighs hearts · a reaction on an idea message writes one event and flips the
- * idea · silence expires at 72 h with a small negative · cross-tenant events refuse.
+ * idea · silence expires at 72 h with no negative inference · cross-tenant events refuse.
  */
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
@@ -58,7 +58,7 @@ describe("arithmetic", () => {
     three = applyEvent(three, ["account:@x"], WEIGHTS.notme, now);
     three = applyEvent(three, ["account:@x"], WEIGHTS.notme, now);
     const h = tasteHint(three, ["account:@x"], now);
-    expect(h.hardNo).toMatch(/passed on the last 3/);
+    expect(h.hardNo).toMatch(/negative feedback overall across 3 actions/);
     expect(rankMultiplier(-100)).toBe(0.5);
     expect(rankMultiplier(100)).toBe(2);
     expect(rankMultiplier(0)).toBe(1);
@@ -68,9 +68,19 @@ describe("arithmetic", () => {
     const day1 = Date.UTC(2026, 0, 1);
     let a: ReturnType<typeof applyEvent> = [];
     for (let i = 0; i < 3; i++) a = applyEvent(a, ["account:@x"], WEIGHTS.notme, day1);
-    expect(tasteHint(a, ["account:@x"], day1 + 30 * DAY).hardNo).toMatch(/passed on the last 3/);
+    expect(tasteHint(a, ["account:@x"], day1 + 30 * DAY).hardNo).toMatch(/negative feedback overall across 3 actions/);
     expect(tasteHint(a, ["account:@x"], day1 + 90 * DAY).hardNo).toBeNull();
     expect(tasteHint(a, ["account:@x"], day1 + 90 * DAY).score).toBeLessThan(0); // still remembered, no longer a wall
+  });
+
+  it("never describes mixed feedback as a run of consecutive rejections", () => {
+    const now = Date.now();
+    const keys = ["account:@x"];
+    const mixed = [WEIGHTS.notme, WEIGHTS.save, WEIGHTS.notme].reduce<ReturnType<typeof applyEvent>>(
+      (a, weight) => applyEvent(a, keys, weight, now), []);
+    const result = tasteHint(mixed, keys, now);
+    expect(result.hardNo).toBe("negative feedback overall across 3 actions (@x)");
+    expect(result.hint).toBe("negative overall for @x (3 actions)");
   });
 
   it("one posted idea outweighs two hearts", () => {
@@ -95,9 +105,14 @@ describe("events", () => {
     const signalId = await t.run((ctx) => ctx.db.insert("signals", { creatorId, kind: "breakout", sourcePostIds: ["p9"], trackedAccountId: trackedId, score: 4, corroboration: { accounts: 1, soundRising: false }, verdict: "pending", why: "4x; https://www.tiktok.com/@fastguy/video/9", thresholdsVersion: "t", createdAt: now }));
     const g = await t.query(internal.scout.gate.railsFor, { creatorId, now: now + 13 * 3_600_000 }); // 13:00 UTC, outside quiet hours
     expect(g?.candidates.map((c) => c._id)).not.toContain(signalId);
-    expect(g?.tasteDropped).toEqual([{ signalId, why: expect.stringMatching(/taste: passed on the last 3 like this \(@fastguy\)/) }]);
+    expect(g?.tasteDropped).toEqual([{ signalId, why: expect.stringMatching(/taste: negative feedback overall across 3 actions \(@fastguy\)/) }]);
     const ideas = await t.run((ctx) => ctx.db.query("ideas").collect());
     expect(ideas.every((i) => i.status === "passed")).toBe(true);
+    expect(g?.askStop).toHaveLength(1);
+    await t.run(ctx => ctx.db.patch(creatorId, { beta: { slot: 1, adultConfirmedAt: now, joinedAt: now } }));
+    const beta = await t.query(internal.scout.gate.railsFor, { creatorId, now: now + 13 * 3_600_000 });
+    expect(beta?.tasteDropped).toEqual(g?.tasteDropped);
+    expect(beta?.askStop).toEqual([]);
   });
 
   it("a reaction on an idea message writes exactly one event and flips the idea to hearted", async () => {
@@ -139,7 +154,7 @@ describe("events", () => {
     expect(await t.run((ctx) => ctx.db.query("tasteEvents").collect())).toHaveLength(0);
   });
 
-  it("silence expires an idea at 72 h with a −0.3 event; an explore idea's silence costs nothing", async () => {
+  it("silence expires both regular and exploratory ideas after 72 h without inferring dislike", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a"));
     const old = Date.now() - 4 * DAY;
@@ -154,7 +169,7 @@ describe("events", () => {
     const events = await t.run((ctx) => ctx.db.query("tasteEvents").collect());
     expect(events.map((e) => [e.ideaId, e.weight])).toEqual(expect.arrayContaining([[quiet, WEIGHTS.ignored], [explore, 0]]));
     const c = await t.run((ctx) => ctx.db.get(creatorId));
-    expect(c?.affinities.find((a) => a.key === "format:skit")?.score).toBe(WEIGHTS.ignored);
+    expect(c?.affinities.find((a) => a.key === "format:skit")).toBeUndefined();
     expect(c?.affinities.find((a) => a.key === "format:vlog")).toBeUndefined();
   });
 

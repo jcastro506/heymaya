@@ -68,6 +68,7 @@ describe("a creator changes which TikToks Maya can learn from", () => {
     await t.run(async ctx => {
       const alex = await seedCreator(ctx, "alex", { dossier: { persona: { summary: "race morning" } }, memoryEpoch: 2 });
       for (const n of [1, 2, 3, 4]) await link(ctx, alex, n);
+      await ctx.db.insert("tasteEvents", { creatorId: alex, kind: "outcome_win", weight: 4, features: ["topic:orphaned"], at: NOW });
       await clearTikTokEvidence(ctx, alex);
       const c = (await ctx.db.get(alex))!;
       expect(c.memoryEpoch).toBe(3);

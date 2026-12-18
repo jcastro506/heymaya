@@ -10,6 +10,7 @@
  * (a query can't call a query).
  */
 import type { QueryCtx } from "../_generated/server";
+import { connectionFor, granted, handleOf, kitEvidence } from "../connections/access";
 import type { Doc, Id } from "../_generated/dataModel";
 import { normalViews } from "../core/normal";
 import { tiktokViewerCountries } from "../connections/audience";
@@ -96,7 +97,7 @@ export function growthOf(snaps: Array<{ day: string; followers: number; gained?:
   const latest = sorted[sorted.length - 1];
   const target = new Date(now - 30 * DAY).toISOString().slice(0, 10);
   const back = [...sorted].reverse().find((s) => s.day <= target);
-  if (!back || back === latest) return null;
+  if (!back || back === latest || Date.parse(target)-Date.parse(back.day)>7*DAY) return null;
   const month = sorted.filter((s) => s.day > back.day);
   const reported = month.some((s) => s.gained !== undefined || s.lost !== undefined);
   return { net: latest.followers - back.followers, gained: reported ? month.reduce((n, s) => n + (s.gained ?? 0), 0) : null, lost: reported ? month.reduce((n, s) => n + (s.lost ?? 0), 0) : null };
@@ -130,7 +131,7 @@ export function bestPosts<T extends { createTime: number; views: number }>(posts
 
 /** A screenshot audience is shown only while fresh. Pure. */
 export function freshScreenshot(at: number, now: number): boolean {
-  return now - at <= SCREENSHOT_AUDIENCE_DAYS * DAY;
+  return at <= now && now - at <= SCREENSHOT_AUDIENCE_DAYS * DAY;
 }
 
 // ------------------------------------------------------------------ the read
@@ -139,15 +140,23 @@ export async function kitSettings(ctx: Pick<QueryCtx, "db">, creatorId: Id<"crea
   return (await ctx.db.query("mediaKits").withIndex("by_creator", (q) => q.eq("creatorId", creatorId)).first()) as Doc<"mediaKits"> | null;
 }
 
+/** The pilot preview and publication must agree about who owns this handle. */
+export async function verifiedKitAccount(ctx: Pick<QueryCtx, "db">, c: Doc<"creators">): Promise<string | null> {
+  if (!c.handles.tiktok || c.ownership !== "verified") return null;
+  const grant = granted(await connectionFor(ctx, c._id), c);
+  return grant?.username && grant.username === handleOf(c.handles.tiktok) ? grant.accountId : null;
+}
+
 export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.now()): Promise<KitV2> {
   const settings = await kitSettings(ctx, c._id);
-  const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(200)) as Doc<"ownPosts">[];
+  const imported = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(200)) as Doc<"ownPosts">[];
   const since = new Date(now - 95 * DAY).toISOString().slice(0, 10);
-  const snaps = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", c._id).gte("day", since)).take(400)) as Doc<"followerSnapshots">[];
+  const counts = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", c._id).gte("day", since)).take(400)) as Doc<"followerSnapshots">[];
+  const {posts, snapshots:snaps} = kitEvidence(c, await connectionFor(ctx,c._id),imported,counts,now);
   const prof = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).unique()) as Doc<"partnershipProfiles"> | null;
   const prefs = Profile.parse(prof?.data ?? {});
-  const mailbox = (await ctx.db.query("partnershipMailboxes").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).first()) as Doc<"partnershipMailboxes"> | null;
-  const opps = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).take(200)) as Doc<"partnershipOpportunities">[];
+  // Discovery preferences, deals and the address used for Gmail are private.
+  const opps = c.beta ? [] : await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).take(200);
 
   const platforms: KitPlatform[] = [];
   for (const platform of ["tiktok"] as const) {
@@ -156,7 +165,7 @@ export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.no
     if (!mine.length && !handle) continue;
     const pSnaps = snaps.filter((s) => s.platform === platform);
     const latestSnap = [...pSnaps].sort((a, b) => b.day.localeCompare(a.day) || (b.at ?? 0) - (a.at ?? 0))[0] ?? null;
-    const followers = latestSnap?.followers ?? null;
+    const followers = latestSnap && latestSnap.at >= now - 7*DAY ? latestSnap.followers : null;
     let audience: KitAudience | null = null;
     let audienceStale = false;
     if (settings?.tiktokAudience) {
@@ -167,17 +176,20 @@ export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.no
     let viewerCountries: KitPlatform["viewerCountries"] = null;
     const vc = await tiktokViewerCountries(ctx, c._id, now);
     if (vc) viewerCountries = { asOf: vc.asOf, posts: vc.posts, countries: vc.countries.map((x) => ({ label: countryName(x.code), share: x.share })) };
-    const best = bestPosts(mine.map((x) => ({ url: x.url, platform, views: x.metrics.views, multiple: x.multiple ?? null, caption: x.caption.split("\n")[0].slice(0, 100), createTime: x.createTime, cover: null as string | null })), now);
+    const normal = normalViews(mine, platform, now)?.value ?? null;
+    const best = bestPosts(mine.map((x) => ({ url: x.url, platform, views: x.metrics.views,
+      multiple: normal ? Number((x.metrics.views / normal).toFixed(2)) : null,
+      caption: x.caption.split("\n")[0].slice(0, 100), createTime: x.createTime, cover: null as string | null })), now);
     for (const b of best) b.cover = await coverForUrl(ctx, b.url).catch(() => null);
     platforms.push({
       platform,
       handle,
       followers,
-      followersAsOf: latestSnap?.at ?? null,
-      normalViews: normalViews(mine, platform, now)?.value ?? null,
+      followersAsOf: followers !== null ? latestSnap?.at ?? null : null,
+      normalViews: normal,
       posts: mine.length,
       engagement: engagementOf(mine, followers, now),
-      growth30d: growthOf(pSnaps.map((s) => ({ day: s.day, followers: s.followers, gained: s.gained, lost: s.lost })), now),
+      growth30d: followers === null ? null : growthOf(pSnaps.map(s => ({day:s.day, followers:s.followers})),now),
       audience,
       ...(audienceStale ? { audienceStale } : {}),
       engagedAudience,
@@ -201,7 +213,7 @@ export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.no
   }
 
   const ownHandles = [c.handles.tiktok, c.handles.instagram].filter((h): h is string => Boolean(h));
-  const fromPosts = brandWorkIn(posts.map((p) => ({ url: p.url, caption: p.caption, createTime: p.createTime })), ownHandles).map((b) => ({ ...b, source: "their_post" as const }));
+  const fromPosts = c.beta ? [] : brandWorkIn(posts.map((p) => ({ url: p.url, caption: p.caption, createTime: p.createTime })), ownHandles).map((b) => ({ ...b, source: "their_post" as const }));
   const fromDeals = opps.flatMap((o) => {
     const d = Opportunity.safeParse(o.data);
     return d.success && ["agreed", "completed"].includes(d.data.status) ? [{ brand: d.data.brand, source: "deal" as const, url: null, at: o.updatedAt }] : [];
@@ -210,7 +222,7 @@ export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.no
 
   return {
     name: c.handles.tiktok ?? "creator",
-    lane,
+    lane: c.beta ? (c.laneConfirmedAt ? c.niche || null : null) : lane,
     asOf: now,
     photo,
     photoSetting: setting,
@@ -218,9 +230,9 @@ export async function readKitV2(ctx: QueryCtx, c: Doc<"creators">, now = Date.no
     oneLine: settings?.oneLine ? { text: settings.oneLine.text, approved: settings.oneLine.status === "approved" } : null,
     showAudience: settings?.showAudience ?? null,
     services: servicesFrom(prefs.dealTypes, prefs.paidOnly),
-    styles: stylesOf(c),
-    region: prefs.region && prefs.region !== "unknown" ? prefs.region : null,
-    contactEmail: settings?.contactEmail ?? mailbox?.email ?? null,
+    styles: c.beta ? [] : stylesOf(c),
+    region: !c.beta && prefs.region && prefs.region !== "unknown" ? prefs.region : null,
+    contactEmail: settings?.contactEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(settings.contactEmail) ? settings.contactEmail : null,
     brandWork: [...fromDeals, ...fromPosts].slice(0, 8),
     platforms,
   };
@@ -257,7 +269,11 @@ export interface PublicKitV2 {
 
 /** Pure: a caption as a brand may see it: no @handles (who they tag is private), tidy spaces. */
 export function publicCaption(c: string): string {
-  return c.replace(/(^|\s)@[a-z0-9._]{2,30}/gi, "$1").replace(/\s+(with|x|ft\.?|feat\.?)\s*$/i, "").replace(/\s{2,}/g, " ").trim();
+  return c
+    .replace(/(?:https?:\/\/|www\.)\S+|[^\s@]+@[^\s@]+\.[^\s@]+/gi, "")
+    .replace(/(?:\+?\d[\s().-]*){7,}/g, "")
+    .replace(/@[a-z0-9._]{1,40}/gi, "")
+    .replace(/\s+(with|x|ft\.?|feat\.?)\s*$/i, "").replace(/\s{2,}/g, " ").trim();
 }
 
 export function publicView(k: KitV2, variant?: { brand: string; idea: string; postUrls: string[] }): PublicKitV2 {
