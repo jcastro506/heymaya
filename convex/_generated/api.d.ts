@@ -248,6 +248,7 @@ import type * as onboarding_redirect from "../onboarding/redirect.js";
 import type * as onboarding_standout from "../onboarding/standout.js";
 import type * as onboarding_start from "../onboarding/start.js";
 import type * as onboarding_starter from "../onboarding/starter.js";
+import type * as onboarding_subjectPlan from "../onboarding/subjectPlan.js";
 import type * as onboarding_suggest from "../onboarding/suggest.js";
 import type * as onboarding_watch from "../onboarding/watch.js";
 import type * as ops from "../ops.js";
@@ -557,6 +558,7 @@ declare const fullApi: ApiFromModules<{
   "onboarding/standout": typeof onboarding_standout;
   "onboarding/start": typeof onboarding_start;
   "onboarding/starter": typeof onboarding_starter;
+  "onboarding/subjectPlan": typeof onboarding_subjectPlan;
   "onboarding/suggest": typeof onboarding_suggest;
   "onboarding/watch": typeof onboarding_watch;
   ops: typeof ops;

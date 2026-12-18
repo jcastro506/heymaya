@@ -5,6 +5,7 @@
  * skill-choice arrive with Sprint 3; the shape they plug into is this file.
  */
 
+import { tryOpening } from "../onboarding/starter";
 import { carriesLesson, lessonFits, lessonKey, momentLesson, withLesson } from "../onboarding/lessons";
 import { dayKeyInZone } from "../core/cadence";
 import { platformOn, TIKTOK_ONLY_LINE } from "../config/platforms";
@@ -277,9 +278,7 @@ export const run = internalAction({
       }
       if (route.route === "text" && !args.handledNote &&
           (prior?.kind === "hello" || prior?.dedupeKey?.startsWith("first-shot:"))) {
-        const handled = await ctx.runMutation(internal.onboarding.starter.fromText, {
-          creatorId: creator._id, messageId: target._id,
-        });
+        const handled = await tryOpening(ctx, { creatorId: creator._id, messageId: target._id }, words);
         if (handled) {
           await deliverNow(ctx as never);
           return {ok: true, reason: "first shoot in Messages"};
