@@ -16,8 +16,11 @@ import { delayFor,eligible,PAGE_INTERESTS } from "../lib/discovery";
 import { scheduleFor } from "./discovery";
 import { addNoticed, type NewCandidate } from "../core/editor";
 import { HOURLY_SPREAD_MS } from "../core/fanout";
+import { connectionFor } from "../connections/access";
+import { cardMatches, observedPosts } from "../onboarding/watch";
+import { readbackSource, WIN_MULTIPLE } from "./gate";
 
-export const WIN_MULTIPLE = 3;
+export { WIN_MULTIPLE };
 
 export const creatorsPage=internalQuery({
   args:{cursor:v.optional(v.string()),withDossier:v.optional(v.boolean())},
@@ -39,9 +42,15 @@ export const current=internalQuery({
 export const writeWins = internalMutation({
   args: { creatorId: v.id("creators"), now: v.number() },
   handler: async (ctx, a): Promise<{ written: number }> => {
+    const c=await ctx.db.get(a.creatorId);
+    if (!c) return {written:0};
+    const conn=c.beta ? await connectionFor(ctx,c._id) : null;
+    const visible=c.beta ? await observedPosts(ctx,c,conn) : (p:Doc<"ownPosts">)=>p;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"ownPosts">[];
     let written = 0;
-    for (const p of posts) {
+    for (const raw of posts) {
+      const p=visible(raw);
+      if (!p) continue;
       const ageHours = (a.now - p.createTime) / 3_600_000;
       // Sprint 4e: a win is judged on reach where the account is connected, and says so.
       const onReach = p.reachMultiple !== undefined;
@@ -49,10 +58,13 @@ export const writeWins = internalMutation({
       if (mult === undefined || mult < WIN_MULTIPLE || ageHours > 7 * 24 || ageHours<0) continue;
       const existing=await ctx.db.query("signals").withIndex("by_creator_post",q=>q.eq("creatorId",a.creatorId).eq("sourcePostIds",[p.postId])).take(5);
       if(existing.some(s=>s.kind==="win")) continue;
+      const source=c.beta ? await readbackSource(c,conn,p,"win",a.now) : null;
+      if (c.beta && !source) continue;
       await ctx.db.insert("signals", {
         creatorId: a.creatorId,
         kind: "win",
         sourcePostIds: [p.postId],
+        postRevision: source?.revision,
         score: mult,
         corroboration: { accounts: 0, soundRising: false },
         verdict: "pending",
@@ -92,11 +104,21 @@ export function postReadCandidate(p: Pick<Doc<"ownPosts">, "postId" | "url" | "c
 export const noticePostRead = internalMutation({
   args: { creatorId: v.id("creators"), now: v.number() },
   handler: async (ctx, a): Promise<{ added: boolean }> => {
+    const c=await ctx.db.get(a.creatorId);
+    if (!c) return {added:false};
+    const conn=c.beta ? await connectionFor(ctx,c._id) : null;
+    const visible=c.beta ? await observedPosts(ctx,c,conn) : (p:Doc<"ownPosts">)=>p;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(10)) as Doc<"ownPosts">[];
     const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"ownPostReads">[];
-    for (const p of posts) {
-      const cand = postReadCandidate(p, reads.find((r) => r.ownPostId === p._id)?.card ?? null, a.now);
-      if (cand) return await addNoticed(ctx, a.creatorId, cand, a.now); // the newest one only
+    for (const raw of posts) {
+      const p=visible(raw);
+      if (!p) continue;
+      const card=reads.find(r=>r.ownPostId===p._id && (!c.beta || (r.depth==="watch" && cardMatches(p,r.card))))?.card;
+      const cand = postReadCandidate(p, card ?? null, a.now);
+      if (!cand) continue;
+      const source=c.beta ? await readbackSource(c,conn,p,"post_read",a.now) : null;
+      if (c.beta && !source) continue;
+      return await addNoticed(ctx, a.creatorId, source ? {...cand,postSource:source} : cand, a.now);
     }
     return { added: false };
   },

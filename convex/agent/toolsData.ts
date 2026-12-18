@@ -3,6 +3,7 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
+import { observedPosts } from "../onboarding/watch";
 
 const STOP = new Set(["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "my", "your", "this", "that", "is", "it", "i", "you", "about", "post", "video", "one"]);
 
@@ -16,8 +17,11 @@ export const ownRhymes = internalQuery({
   handler: async (ctx, a): Promise<Array<{ url: string; multiple: number | null; caption: string; createTime: number }>> => {
     const q = new Set(tokens(a.query));
     if (q.size === 0) return [];
+    const creator = await ctx.db.get(a.creatorId);
+    if (!creator) return [];
+    const visible = await observedPosts(ctx, creator);
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q2) => q2.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"ownPosts">[];
-    const scored = posts
+    const scored = posts.map(visible).filter((p): p is Doc<"ownPosts"> => !!p && p.promotedAt === undefined)
       .map((p) => {
         const words = new Set(tokens(`${p.caption} ${p.transcript ?? ""}`));
         let hit = 0;
@@ -36,9 +40,12 @@ export const postsByIds = internalQuery({
   args: { creatorId: v.id("creators"), ids: v.array(v.id("ownPosts")) },
   handler: async (ctx, a): Promise<Array<{ url: string; multiple: number | null; caption: string; createTime: number }>> => {
     const out: Array<{ url: string; multiple: number | null; caption: string; createTime: number }> = [];
+    const creator = await ctx.db.get(a.creatorId);
+    if (!creator) return out;
+    const visible = await observedPosts(ctx, creator);
     for (const id of a.ids) {
-      const p = (await ctx.db.get(id)) as Doc<"ownPosts"> | null;
-      if (p && p.creatorId === a.creatorId) out.push({ url: p.url, multiple: p.reachMultiple ?? p.multiple ?? null, caption: p.caption, createTime: p.createTime });
+      const p = visible(await ctx.db.get(id));
+      if (p && p.promotedAt === undefined) out.push({ url: p.url, multiple: p.reachMultiple ?? p.multiple ?? null, caption: p.caption, createTime: p.createTime });
     }
     return out;
   },

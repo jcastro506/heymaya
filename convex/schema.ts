@@ -1,6 +1,6 @@
 import { beat, editGuide } from "./lib/cutList";
 import { permission, pride, usageMark, usefulness } from "./lib/usage";
-import { attentionPace, requestedContact } from "./lib/contact";
+import { attentionPace, postSource, requestedContact } from "./lib/contact";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -122,6 +122,7 @@ export default defineSchema({
       id: v.string(),
       kind: v.string(),
       sourceKey: v.string(),
+      postSource: v.optional(postSource),
       summary: v.string(),
       link: v.optional(v.string()),
       base: v.number(),
@@ -523,6 +524,7 @@ export default defineSchema({
       v.literal("win"),
     ),
     sourcePostIds: v.array(v.string()),
+    postRevision: v.optional(v.string()), // beta owner wins use sourcePostIds[0]
     searchRegion:v.optional(v.string()),
     searchTopic:v.optional(v.string()),
     trackedAccountId: v.optional(v.id("trackedAccounts")),
@@ -1017,6 +1019,7 @@ export default defineSchema({
     dedupeKey: v.optional(v.string()), // required on every proactive outbound; enforced in messages.ts
     proactive: v.optional(v.boolean()),
     request: v.optional(requestedContact),
+    postSource: v.optional(postSource),
     contactEpoch: v.optional(v.number()),
     heldReason: v.optional(v.string()),
     /** Re-check the exact prompt before delivering a queued conversational reply or another bubble. */

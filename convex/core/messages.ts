@@ -20,7 +20,8 @@
 
 import { reachOutHold } from "./reachOut";
 import { attentionHold, isSetup, liveStarts, paceOf, validHours, type Contact } from "./attention";
-import { requestedContact } from "../lib/contact";
+import { postSource, requestedContact } from "../lib/contact";
+import { handleOf } from "../connections/access";
 import { pausedByThem } from "./paused";
 import { v } from "convex/values";
 import { markActionsSeen } from "./act";
@@ -41,7 +42,7 @@ import { applyBump, emptyDay } from "./budgets";
 import { THRESHOLDS } from "../config/thresholds";
 import { clip } from "../lib/clip";
 import { phoneRailHold } from "./phoneRail";
-import { inQuietHours } from "../scout/gate";
+import { currentReadback, inQuietHours } from "../scout/gate";
 import { pilotWeeklyHold } from "../review/weekly";
 import { hushed, interruptedReply, replySuperseded } from "./burst";
 
@@ -189,6 +190,7 @@ async function writeOutbound(
     dedupeKey: string;
     proactive?: boolean;
     request?: Doc<"messages">["request"];
+    postSource?: Doc<"messages">["postSource"];
     awaitingAnswer?: boolean;
     turnId?: string;
     answering?: Id<"messages">;
@@ -247,6 +249,7 @@ async function writeOutbound(
     dedupeKey: row.dedupeKey,
     proactive: row.proactive,
     request: row.request,
+    postSource: row.postSource,
     contactEpoch: creator?.contactEpoch,
     awaitingAnswer: row.awaitingAnswer,
     turnId: row.turnId,
@@ -289,6 +292,41 @@ function legacyDealsMessage(m: {proactive?:boolean;kind?:string;dedupeKey?:strin
     || /^(?:partner-review|partner-preflight|partner-send-result|gmail-connected):/.test(m.dedupeKey ?? "");
 }
 
+/** The writer or the phone queue may have waited for hours. Recheck the
+ * exact observation without reading a vendor or storing account details. */
+async function currentPost(ctx:MutationCtx,c:Doc<"creators">,
+  m:Pick<Doc<"messages">,"kind"|"postSource"|"links"|"answering"|"ideaId"|"dedupeKey">) {
+  const source=m.postSource;
+  if (!source) {
+    if (!c.beta) return true;
+    if (m.kind==="explain") return false;
+    // The category alone is also used for generic check-ins. The editor
+    // always attaches its daily pick key and the exact linked post.
+    if (m.kind==="post_read" && (m.links?.length || m.dedupeKey?.startsWith("pick:"))) return false;
+    // A pre-rollout Scout idea can be unrelated to their own TikTok.
+    if (m.kind==="scout" && m.ideaId) {
+      const idea=await ctx.db.get(m.ideaId);
+      if (!idea || idea.creatorId!==c._id || idea.features?.source==="win") return false;
+      if (idea.signalId && !idea.features?.source) {
+        const signal=await ctx.db.get(idea.signalId);
+        if (!signal || signal.creatorId!==c._id || signal.kind==="win") return false;
+      }
+    }
+    return true;
+  }
+  if (m.kind==="explain") {
+    const handle=handleOf(c.handles.tiktok);
+    if (!handle || !m.answering) return false;
+    const state=await ctx.runQuery(internal.agent.opinion.verifyOwner,{request:{
+      creatorId:c._id,messageId:m.answering,postId:source.postId,
+      url:"https://www.tiktok.com/@"+handle+"/video/"+source.postId,
+    }});
+    return !!state?.pilot && state.revision===source.revision;
+  }
+  if ((m.kind!=="scout" && m.kind!=="post_read") || m.links?.length!==1) return false;
+  return currentReadback(ctx,c,source,m.kind==="scout"?"win":"post_read",m.links[0]);
+}
+
 export const send = internalMutation({
   args: {
     creatorId: v.id("creators"),
@@ -297,6 +335,7 @@ export const send = internalMutation({
     dedupeKey: v.string(),
     proactive: v.optional(v.boolean()),
     request: v.optional(requestedContact),
+    postSource: v.optional(postSource),
     /**
      * ⭐ Marks this as the one outstanding question. `receiveInbound` closes it
      * on the founder's next message — and, for the weekly report, reads their
@@ -397,6 +436,10 @@ export const send = internalMutation({
      * it, so a creator on a phone number never gets a row that claims Telegram.
      */
     const owner = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
+    if ((args.postSource || (owner?.beta && (args.kind==="post_read" || args.kind==="explain"))) &&
+        (!owner || !await currentPost(ctx,owner,args))) {
+      return {messageId:null,sent:false,held:"post access changed"};
+    }
     const surface = args.surface === "system" || args.surface === "web" ? args.surface : owner?.channel.kind === "imessage" ? "imessage" : "telegram";
     const messageId = await writeOutbound(ctx, {
       creatorId: args.creatorId,
@@ -405,6 +448,7 @@ export const send = internalMutation({
       dedupeKey: args.dedupeKey,
       proactive: args.proactive,
       request: args.request,
+      postSource: args.postSource,
       awaitingAnswer: args.awaitingAnswer,
       turnId: args.turnId,
       answering: args.answering,
@@ -492,18 +536,21 @@ export const beforePart = internalMutation({
       : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"
       : c.beta && m.kind === "hello" && !m.proactive && await staleFirstText(ctx, c, m, now) ? "opening has passed"
       : await interruptedReply(ctx, m) ? "a newer message interrupted this reply"
+      : m.postSource && c.channel.optedOutAt!==undefined ? "they opted out"
+      : !await currentPost(ctx,c,m) ? "post access changed"
       : c.beta && m.kind === "review" ? (await pilotWeeklyHold(ctx, c, m, now)) ?? (await startRule(ctx, c, m, now, m))
       : m.proactive ? await startRule(ctx, c, m, now, m) : null;
     if (reason) {
       // Preserve the evidence of a previous ambiguous transport failure. When the
       // first bubble did land, keep only its real text in history and future prompts.
-      const delivered = a.partial && m.answering && m.kind === "reply" && (a.sentTextCount ?? 0) > 0
+      const delivered = a.partial && ((m.answering && m.kind === "reply") || m.postSource) && (a.sentTextCount ?? 0) > 0
         ? splitParts(m.body).slice(0, a.sentTextCount).join("\n")
         : null;
       await ctx.db.patch(m._id, {
         heldReason: reason, awaitingAnswer: false,
         ...(a.partial ? { deliveredAt: now, deliveryError: undefined } : { withdrawnAt: now }),
         ...(delivered && delivered !== m.body ? { body: delivered, buttons: undefined } : {}),
+        ...(m.postSource && reason==="post access changed" ? {memoryExcludedAt:now,links:undefined,buttons:undefined} : {}),
       });
     }
     return reason;

@@ -7,13 +7,13 @@
  * a feeling. An opinion with zero citations is not sent.
  */
 
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { linkedWatch, matchesPost } from "./publicWatch";
 import { asksToAdapt } from "./sharedVideo";
 import { BRIEF_SKILL, parseBriefs } from "./filmable";
 import type { NormalizedPost } from "../integrations/scrapeCreators/schemas";
 import { normalViews } from "../core/normal";
-import { internalAction, internalQuery } from "../_generated/server";
+import { internalAction, internalQuery, type QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -28,8 +28,12 @@ import { durationSeconds, MAX_CLIPS } from "../lib/cutList";
 import { fetchMedia, INLINE_MAX_BYTES, releaseFile, watchMedia } from "../integrations/gemini/client";
 import { recordWatch, isOverloaded } from "../integrations/gemini/meter";
 import { faultFetch, faultFor } from "../eval/faults";
-import { WATCH_PROMPT } from "../onboarding/watch";
-import type { ParsedLink } from "./inbound";
+import { cardMatches, observedPosts, watchRevision, WATCH_PROMPT } from "../onboarding/watch";
+import { connectionFor, granted, handleOf, removedPost } from "../connections/access";
+import { digestKey, permalink } from "../reads/key";
+import { maxAge } from "../reads/policy";
+import { validSource } from "../taste/evidence";
+import { parseLink, type ParsedLink } from "./inbound";
 import { investigate } from "./investigate";
 import { LOOKUPS } from "./playbooks";
 import { clip } from "../lib/clip";
@@ -63,16 +67,41 @@ const TRANSCRIBE_PROMPT = `Transcribe this voice note verbatim. Output only the 
 
 interface Card { firstSecond?: string; firstThree?: string; [k: string]: unknown }
 type OwnPost = { id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string; promoted?: boolean };
+type Read = Pick<QueryCtx, "db">;
+type Visible = Awaited<ReturnType<typeof observedPosts>>;
+
+async function recent(ctx:Read, creatorId:Id<"creators">, visible:Visible, limit:number) {
+  const rows=await ctx.db.query("ownPosts").withIndex("by_creator",q=>q.eq("creatorId",creatorId))
+    .order("desc").take(limit);
+  return rows.map(visible).filter((p):p is Doc<"ownPosts">=>!!p && p.promotedAt===undefined);
+}
+
+// Absence allows a freshly verified public comparison. Conflicting or
+// inaccessible records cannot become "missing" and re-enter that path.
+async function exactPost(ctx:Read, creatorId:Id<"creators">, postId:string, visible:Visible) {
+  const rows=await ctx.db.query("ownPosts").withIndex("by_creator_post",q=>
+    q.eq("creatorId",creatorId).eq("platform","tiktok").eq("postId",postId)).take(2);
+  if (!rows.length) return undefined;
+  return rows.length===1 ? visible(rows[0]) : null;
+}
+
+function summary(p: Doc<"ownPosts">): OwnPost {
+  return { id:p._id,url:p.url,views:p.metrics.views,promoted:p.promotedAt!==undefined,
+    multiple:p.promotedAt!==undefined ? null : p.multiple??null, metricsAsOf:p.metricsAsOf,
+    createTime:p.createTime,caption:p.caption.slice(0,200) };
+}
 
 export const ownHistory = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ posts: Array<{ url: string; views: number; multiple: number | null; caption: string; createTime: number }>; normal: number | null; predictions: Array<{ confidence: string; outcome: number | null }> }> => {
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
-    const withMultiple = posts.filter((p) => p.promotedAt === undefined && p.multiple !== undefined);
+    const creator=await ctx.db.get(a.creatorId);
+    if (!creator || creator.plan.status==="deleting") return {posts:[],normal:null,predictions:[]};
+    const posts=await recent(ctx,a.creatorId,await observedPosts(ctx,creator),60);
+    const available=new Set(posts.map(p=>p._id));
+    const withMultiple = posts.filter((p) => p.multiple !== undefined);
     const top = [...withMultiple].sort((x, y) => (y.multiple ?? 0) - (x.multiple ?? 0)).slice(0, 5);
-    const recent = posts.filter(p => p.promotedAt === undefined).slice(0, 5);
     const pick = new Map<string, Doc<"ownPosts">>();
-    for (const p of [...top, ...recent]) pick.set(p._id, p);
+    for (const p of [...top, ...posts.slice(0,5)]) pick.set(p._id, p);
     // The one definition (core/normal.ts): settled posts, their main platform.
     const counts = new Map<string, number>();
     for (const p of posts) counts.set(p.platform, (counts.get(p.platform) ?? 0) + 1);
@@ -82,17 +111,19 @@ export const ownHistory = internalQuery({
     return {
       posts: Array.from(pick.values()).map((p) => ({ url: p.url, views: p.metrics.views, multiple: p.multiple ?? null, caption: (p.caption ?? "").slice(0, 120), createTime: p.createTime })),
       normal,
-      predictions: preds.map((p) => ({ confidence: p.confidence, outcome: p.outcomeMultiple ?? null })),
+      predictions: preds.filter(p=>p.subject.ownPostId ? available.has(p.subject.ownPostId) : !creator.beta)
+        .map((p) => ({ confidence: p.confidence, outcome: p.outcomeMultiple ?? null })),
     };
   },
 });
 
 export const ownPostByUrl = internalQuery({
   args: { creatorId: v.id("creators"), postId: v.string() },
-  handler: async (ctx, a): Promise<{ id: Id<"ownPosts">; url: string; views: number; multiple: number | null; metricsAsOf: number; createTime: number; caption: string; promoted?: boolean } | null> => {
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"ownPosts">[];
-    const p = posts.find(x => x.postId === a.postId || x.url.split(/[/?#]/).includes(a.postId));
-    return p ? { id: p._id, url: p.url, views: p.metrics.views, promoted: p.promotedAt !== undefined, multiple: p.promotedAt !== undefined ? null : p.multiple ?? null, metricsAsOf: p.metricsAsOf, createTime: p.createTime, caption: (p.caption ?? "").slice(0, 200) } : null;
+  handler: async (ctx, a): Promise<OwnPost|null> => {
+    const creator=await ctx.db.get(a.creatorId);
+    if (!creator || !a.postId) return null;
+    const p=await exactPost(ctx,a.creatorId,a.postId,await observedPosts(ctx,creator));
+    return p ? summary(p) : null;
   },
 });
 
@@ -103,10 +134,16 @@ export const ownPostByUrl = internalQuery({
 export const ownCraft = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ best: CraftRow[]; weakest: CraftRow[] }> => {
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
+    const creator=await ctx.db.get(a.creatorId);
+    if (!creator || creator.plan.status==="deleting") return {best:[],weakest:[]};
+    const posts=await recent(ctx,a.creatorId,await observedPosts(ctx,creator),120);
+    const byId=new Map(posts.map(p=>[p._id,p]));
     const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"ownPostReads">[];
-    const cardOf = new Map(reads.filter((r) => r.depth === "watch").map((r) => [String(r.ownPostId), r.card as WatchCard]));
-    const rows = posts.filter((p) => p.promotedAt === undefined && p.multiple !== undefined && cardOf.has(String(p._id))).map((p) => {
+    const cardOf = new Map(reads.filter(r=>{
+      const p=byId.get(r.ownPostId);
+      return r.depth==="watch" && p?.contentType==="video" && cardMatches(p,r.card);
+    }).map((r) => [String(r.ownPostId), r.card as WatchCard]));
+    const rows = posts.filter((p) => p.multiple !== undefined && cardOf.has(String(p._id))).map((p) => {
       const c = cardOf.get(String(p._id))!;
       return { multiple: Math.round((p.multiple ?? 0) * 100) / 100, caption: clip(p.caption.split("\n")[0], 80), firstSecond: clip(c.firstSecond ?? "", 140), secondsToHook: typeof c.hook?.secondsToHook === "number" ? c.hook.secondsToHook : null, lengthSec: typeof c.pacing?.lengthSec === "number" ? c.pacing.lengthSec : (p.durationSec ?? null), textTiming: c.textOverlay?.timing ?? null, sound: c.sound?.type ?? null };
     });
@@ -121,11 +158,13 @@ type CraftRow = { multiple: number; caption: string; firstSecond: string; second
 export const packFor = internalQuery({
   args: { creatorId: v.id("creators"), ownPostId: v.id("ownPosts") },
   handler: async (ctx, a): Promise<EvidencePack | null> => {
-    const post = (await ctx.db.get(a.ownPostId)) as Doc<"ownPosts"> | null;
     const creator = await ctx.db.get(a.creatorId);
-    if (!post || !creator || post.creatorId !== a.creatorId || post.promotedAt !== undefined) return null;
-    const others = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPosts">[];
-    return buildEvidencePack(post, others.filter((o) => o.promotedAt === undefined && o._id !== post._id), creator.timezone ?? "UTC", Date.now());
+    if (!creator) return null;
+    const visible=await observedPosts(ctx,creator);
+    const post=visible(await ctx.db.get(a.ownPostId));
+    if (!post || post.promotedAt!==undefined) return null;
+    const others=await recent(ctx,a.creatorId,visible,80);
+    return buildEvidencePack(post,others.filter(o=>o._id!==post._id),creator.timezone,Date.now());
   },
 });
 
@@ -135,17 +174,85 @@ export const packForPostId = internalQuery({
   handler: async (ctx, a): Promise<EvidencePack | null> => {
     const creator = await ctx.db.get(a.creatorId);
     if (!creator) return null;
-    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(80)) as Doc<"ownPosts">[];
-    // By id OR by the id in its URL: Instagram rows store a numeric id, links carry the /p/ code.
-    const post = rows.find((r) => r.postId === a.postId || r.url.includes(`/${a.postId}`));
-    return post && post.promotedAt === undefined ? buildEvidencePack(post, rows.filter((o) => o.promotedAt === undefined && o._id !== post._id), creator.timezone, Date.now()) : null;
+    const visible=await observedPosts(ctx,creator);
+    const post=await exactPost(ctx,a.creatorId,a.postId,visible);
+    if (!post || post.promotedAt!==undefined) return null;
+    const others=await recent(ctx,a.creatorId,visible,80);
+    return buildEvidencePack(post,others.filter(o=>o._id!==post._id),creator.timezone,Date.now());
+  },
+});
+
+const stamp = v.object({ skillVersion: v.string(), model: v.string(), thresholdsVersion: v.string() });
+const predictionFields = {
+  confidence: v.union(v.literal("strong"), v.literal("solid"), v.literal("fine"), v.literal("weak"), v.literal("broken")),
+  opinion: v.any(), produced: stamp,
+};
+const prediction = v.object(predictionFields);
+const ownerRequest = v.object({
+  creatorId:v.id("creators"), messageId:v.id("messages"), postId:v.string(), url:v.string(),
+});
+
+/** Never treat a historical row, an ID from another author's URL, or a
+ * previously accepted upload as proof of who owns the current link. */
+async function ownerState(ctx:Read, a:Infer<typeof ownerRequest>) {
+  const creator=await ctx.db.get(a.creatorId);
+  const input=await ctx.db.get(a.messageId);
+  if (!creator || creator.plan.status==="deleting" || !validSource(creator,input)) return null;
+  const handle=handleOf(creator.handles.tiktok);
+  const url=permalink(a.url);
+  if (!handle || url!=="https://www.tiktok.com/@"+handle+"/video/"+a.postId) return null;
+  const original=parseLink(input.body);
+  if (original?.postId && permalink(original.url)!==url) return null;
+  const conn=await connectionFor(ctx,a.creatorId);
+  if (conn?.zernioCleanupPending || removedPost(conn,a.postId)) return null;
+  const post=await exactPost(ctx,a.creatorId,a.postId,await observedPosts(ctx,creator,conn));
+  if (post===null || (post && (post.contentType!=="video" || permalink(post.url)!==url))) return null;
+  const watch=post ? await watchRevision(creator,conn,post) : undefined;
+  // Keep account identifiers out of the writer's evidence and prediction.
+  const revision=await digestKey(JSON.stringify([
+    a.creatorId,a.messageId,creator.contactEpoch,creator.ownership,creator.plan.status,url,
+    watch,conn?._id,conn?.zernioGeneration,granted(conn,creator)?.accountId,
+    post?.promotionChangedAt,post?.promotedAt,
+  ]));
+  return {revision,watch,pilot:!!creator.beta,own:post ? summary(post) : null};
+}
+
+export const verifyOwner = internalQuery({
+  args:{request:ownerRequest},
+  handler: async (ctx,a)=>ownerState(ctx,a.request),
+});
+
+/** A disconnect, transfer, promotion correction or deletion can race the
+ * writer. Recheck in the transaction that queues the reply and prediction. */
+export const sendOwn = internalMutation({
+  args:{ request:ownerRequest, revision:v.string(), body:v.string(), produced:v.optional(stamp),
+    criticSkipped:v.optional(v.boolean()), prediction:v.optional(prediction) },
+  handler: async (ctx,a): Promise<{sent:boolean; predictionId?:Id<"predictions">}>=>{
+    const current=await ownerState(ctx,a.request);
+    if (!current || current.revision!==a.revision) return {sent:false};
+    const {creatorId,messageId}=a.request;
+    const sent=await ctx.runMutation(internal.core.messages.send,{
+      creatorId,surface:"telegram",body:a.body,dedupeKey:"opinion:"+messageId,
+      proactive:false,kind:"explain",answering:messageId,produced:a.produced,criticSkipped:a.criticSkipped,
+      postSource:current.pilot ? {postId:a.request.postId,revision:a.revision} : undefined,
+    });
+    if (!sent.sent || !sent.messageId) return {sent:false};
+    if (!current.own || current.own.promoted || !a.prediction) return {sent:true};
+    const predictionId=await ctx.db.insert("predictions",{
+      ...a.prediction,creatorId,subject:{ownPostId:current.own.id,url:current.own.url},
+      expectedMultiple:CONFIDENCE_MULTIPLE[a.prediction.confidence], createdAt:Date.now(),
+    });
+    return {sent:true,predictionId};
   },
 });
 
 export const writePrediction = internalMutation({
-  args: { creatorId: v.id("creators"), subject: v.object({ ownPostId: v.optional(v.id("ownPosts")), draftFileId: v.optional(v.id("_storage")), url: v.optional(v.string()) }), confidence: v.union(v.literal("strong"), v.literal("solid"), v.literal("fine"), v.literal("weak"), v.literal("broken")), opinion: v.any(), produced: v.object({ skillVersion: v.string(), model: v.string(), thresholdsVersion: v.string() }) },
-  handler: async (ctx, a): Promise<Id<"predictions">> =>
-    await ctx.db.insert("predictions", { creatorId: a.creatorId, subject: a.subject, confidence: a.confidence, expectedMultiple: CONFIDENCE_MULTIPLE[a.confidence] ?? 1, opinion: a.opinion, produced: a.produced, createdAt: Date.now() }),
+  args: { creatorId: v.id("creators"), subject: v.object({ ownPostId: v.optional(v.id("ownPosts")), draftFileId: v.optional(v.id("_storage")), url: v.optional(v.string()) }), ...predictionFields },
+  handler: async (ctx, a): Promise<Id<"predictions">|null> => {
+    // Own-post predictions require a successfully queued, checked reply above.
+    if (a.subject.ownPostId || a.opinion?.mode==="own") return null;
+    return await ctx.db.insert("predictions", { ...a, expectedMultiple: CONFIDENCE_MULTIPLE[a.confidence] ?? 1, createdAt: Date.now() });
+  },
 });
 
 /**
@@ -302,12 +409,29 @@ export const run = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), mode: v.union(v.literal("link"), v.literal("own"), v.literal("video"), v.literal("image"), v.literal("audio")), link: v.optional(v.object({ platform: v.union(v.literal("tiktok"), v.literal("instagram")), url: v.string(), handle: v.union(v.string(), v.null()), postId: v.union(v.string(), v.null()) })) },
   handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; transcript?: string }> => {
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId, messageId: a.messageId });
-    if (!g || !g.target) return { ok: false, reason: "message not found" };
+    if (!g || !validSource(g.creator,g.target) || g.creator.plan.status==="deleting") return { ok: false, reason: "message not found" };
     const { creator, directives, target } = g;
-    const reply = async (body: string, extra: { produced?: ReturnType<typeof producedStamp>; criticSkipped?: boolean } = {}) => {
-      await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `opinion:${a.messageId}`, proactive: false, kind: a.mode === "own" ? "explain" : "opinion", answering: target._id, ...extra });
+    const request=a.mode==="own" && a.link?.platform==="tiktok" && a.link.postId &&
+      handleOf(a.link.handle)===handleOf(creator.handles.tiktok)
+      ? {creatorId:creator._id,messageId:target._id,postId:a.link.postId,url:permalink(a.link.url)} : null;
+    const state=request ? await ctx.runQuery(internal.agent.opinion.verifyOwner,{request}) : null;
+    const current=async()=>!request || (await ctx.runQuery(internal.agent.opinion.verifyOwner,{request}))?.revision===state?.revision;
+    const changed = {ok:true,reason:"post access changed"};
+    const reply = async (body: string, extra: { produced?: ReturnType<typeof producedStamp>; criticSkipped?: boolean } = {},
+      proposed?:Infer<typeof prediction>) => {
+      if (request && state) {
+        const result=await ctx.runMutation(internal.agent.opinion.sendOwn,{request,revision:state.revision,body,...extra,prediction:proposed});
+        if (result.sent) await deliverNow(ctx as never);
+        return result;
+      }
+      const sent=await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `opinion:${a.messageId}`, proactive: false, kind:"opinion", answering: target._id, ...extra });
       await deliverNow(ctx as never);
+      return { sent:sent.sent, predictionId:undefined };
     };
+    if (a.mode==="own" && !state) {
+      await reply("i can’t verify this post for your TikTok. can you send the current link or a screen recording?");
+      return {ok:true,reason:"unavailable own post"};
+    }
 
     // ── evidence ──────────────────────────────────────────────────────────
     let card: Card | null = null;
@@ -354,10 +478,7 @@ export const run = internalAction({
     } else {
       const link = a.link!;
       subject = { url: link.url };
-      if (a.mode === "own" && link.postId) {
-        own = await ctx.runQuery(internal.agent.opinion.ownPostByUrl, { creatorId: creator._id, postId: link.postId });
-        if (own) subject.ownPostId = own.id;
-      }
+      own = state?.own??null;
       let transcriptOK = false;
       try {
         if (a.mode === "link") {
@@ -370,15 +491,20 @@ export const run = internalAction({
           transcriptOK=seen.transcriptOK===true;
           cannotWatch=seen.reason??null;
         } else {
-          const prior=own ? await ctx.runQuery(internal.onboarding.watch.priorWatch,{creatorId:creator._id,ownPostId:own.id}) : null;
-          if (prior) card=prior.card;
           const lookup=(refreshOf?:number)=>ctx.runAction(internal.reads.read.read,{
-            kind:"post.info",params:{platform:link.platform,url:link.url,slot:"metrics"},creatorId:creator._id,
+            kind:"post.info",params:{platform:link.platform,url:request!.url,slot:"metrics"},creatorId:creator._id,
             ...(refreshOf===undefined?{}:{force:true,refreshOf}),
           });
+          const matches=(v:unknown,at:number):v is NormalizedPost=>
+            (!creator.beta || (at<=Date.now() && Date.now()-at<maxAge("post.info",{slot:"metrics"}))) &&
+            matchesPost(link,v) && (!v.url || permalink(v.url)===request!.url);
           const info=await lookup();
           const value=info.value;
-          if (matchesPost(link,value)) {
+          if (!await current()) return changed;
+          if (matches(value,info.fetchedAt)) {
+            // A cached watch cannot establish that a video is still available.
+            const prior=own && value.videoUrl && !info.simulated ? await ctx.runQuery(internal.onboarding.watch.priorWatch,{creatorId:creator._id,ownPostId:own.id}) : null;
+            if (prior) card=prior.card;
             metadata=metadataFor(value,link.postId);
             if (!card && value.videoUrl && !info.simulated) {
               let media=await fetchMedia(value.videoUrl);
@@ -386,19 +512,21 @@ export const run = internalAction({
                 const fresh=await lookup(info.fetchedAt);
                 const p=fresh.value;
                 metadata=null;
-                if(matchesPost(link,p) && p.videoUrl && !fresh.simulated) {
+                if(matches(p,fresh.fetchedAt) && p.videoUrl && !fresh.simulated) {
                   metadata=metadataFor(p,link.postId);
                   media=await fetchMedia(p.videoUrl);
                 }
               }
               if (media.ok) {
+                if (!await current()) return changed;
                 transcriptOK=true;
                 const w=await watchBytes(ctx,creator._id,"watch_link",media.bytes,media.mimeType,WATCH_PROMPT,900,
                   {seconds:metadata?.duration??undefined});
+                if (!await current()) return changed;
                 card=watchedCard(w.text);
                 if (!card) cannotWatch=w.reason??"the watch failed";
                 else if (own) await ctx.runMutation(internal.onboarding.watch.storeRead,{
-                  creatorId:creator._id,ownPostId:own.id,depth:"watch",model:w.model??WATCH_MODEL_TOP,
+                  creatorId:creator._id,ownPostId:own.id,revision:state?.watch,depth:"watch",model:w.model??WATCH_MODEL_TOP,
                   card:{...card,depth:"watch",postId:link.postId,platform:link.platform},
                 });
               } else cannotWatch=media.reason;
@@ -407,6 +535,10 @@ export const run = internalAction({
         }
       } catch (e) {
         cannotWatch = e instanceof Error ? clip(e.message, 80) : "read failed";
+      }
+      if (a.mode==="own" && !metadata && !card) {
+        await reply(isOurSide(cannotWatch)?LINK_OUR_SIDE:LINK_UNOPENABLE);
+        return {ok:true,reason:"unverified source"};
       }
       if (!card && transcriptOK) try {
         const t = await ctx.runAction(internal.reads.read.read, { kind: "post.transcript", params: { platform: link.platform, url: link.url }, creatorId: creator._id });
@@ -482,6 +614,7 @@ export const run = internalAction({
       ...(pack ? { pack: pack.facts } : {}),
     };
     const user = `Evidence (everything you may cite is here; nothing else):\n${JSON.stringify(evidence)}`;
+    if (!await current()) return changed;
     const ask = async (purpose: string, extra = "") => callModel(ctx, { creatorId: creator._id, purpose, model: spec.primary, messages: [{ role: "system", content: prefix }, { role: "user", content: user + extra }], temperature: 0.4, maxTokens: 1600, apiKey: process.env.OPENROUTER_API_KEY ?? "" });
     type Out = { message: string; hypotheses?: unknown; question?: string; biggest: string; second: string; fine: string; confidence: string; citations: Array<{ stat: string; value: string | number; sampleSize?: number }>; cannotKnow: string };
     // §13.11: for a link she may look up the sound, the comments and the author's normal before the read.
@@ -499,6 +632,7 @@ export const run = internalAction({
     }
     let out = r.ok ? parseJson<Out>(r.content) : null;
     // B2: a cause survives only if it cites a pack key or a lookup that actually ran.
+    if (!await current()) return changed;
     const citable = [...(pack?.keys ?? []), ...investigation.filter(t => t.ok).map(t => t.tool),
       ...(card ? ["card"] : []), ...(transcript ? ["transcript"] : []), ...(metadata ? ["publicSnapshot"] : []),
       ...(own ? ["ownPost"] : []), ...(history.posts.length ? ["theirHistory"] : []), "theirWords"];
@@ -507,6 +641,7 @@ export const run = internalAction({
       const retry = await ask("opinion_retry", "\n\nYour previous answer had no citation, no message, or no cause backed by evidence. Cite at least one number from the evidence; every cause must list pack keys or lookups that support it, and if none can, ask them the one question instead. Output the JSON only.");
       r = retry.ok ? { ok: true, content: retry.content } : { ok: false, content: "", reason: retry.reason };
       out = r.ok ? parseJson<Out>(r.content) : null;
+      if (!await current()) return changed;
     }
     if (!out || !Array.isArray(out.citations) || !out.citations.length || typeof out.message !== "string" || !out.message.trim() || !causesOk(out)) {
       await reply(a.mode==="own" && creator.beta ? fallback : !r.ok ? READ_WRITER_DOWN : `${card ? "i watched it" : "i looked at it"} but i can't give you a read i'd stand behind right now. give me an hour and send it again?`);
@@ -521,8 +656,9 @@ export const run = internalAction({
     const judgedEvidence = { ...evidence, toolTrace:investigation, causesWithEvidence:causes };
     const judge = async (text: string) => (missingEvidence(text, Boolean(card)) ? { pass:false, problems:["unsupported_claim" as const], note:"Footage unavailable. Use only accessible evidence." } : tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "over the length cap" } : await critique(ctx, { creatorId: creator._id, kind: a.mode === "own" ? "explain" : "opinion", text, evidence: judgedEvidence, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directives.map((d) => d.verbatim), causesEvidenced: false }));
     const plain = async (purpose: string, extra: string) => {
+      if (!await current()) return null;
       const rw = await ask(purpose, extra);
-      if (!rw.ok || !rw.content.trim()) return null;
+      if (!rw.ok || !rw.content.trim() || !await current()) return null;
       const text = rw.content.trim();
       if (!/^[\[{]/.test(text)) return text;
       const message = parseJson<{message?:unknown}>(text)?.message;
@@ -540,9 +676,12 @@ export const run = internalAction({
       : judged.text;
     const criticSkipped = judged.criticSkipped;
 
-    const predictionId = !card || (a.mode === "own" && !own) || judged.rung === "floor" ? null : await ctx.runMutation(internal.agent.opinion.writePrediction, { creatorId: creator._id, subject, confidence, opinion: { biggest: out.biggest, second: out.second, fine: out.fine, citations: out.citations, cannotKnow: out.cannotKnow, mode: a.mode, investigation, hypotheses: causes, question: out.question ?? "", rung: judged.rung, watched: card ? Object.fromEntries(Object.entries(card).filter(([k]) => k !== "stats").map(([k, val]) => [k, typeof val === "string" ? val.slice(0, 300) : val])) : null }, produced });
+    const proposed = !card || (a.mode === "own" && !own) || judged.rung === "floor" ? undefined : { confidence, opinion: { biggest: out.biggest, second: out.second, fine: out.fine, citations: out.citations, cannotKnow: out.cannotKnow, mode: a.mode, investigation, hypotheses: causes, question: out.question ?? "", rung: judged.rung, watched: Object.fromEntries(Object.entries(card).filter(([k]) => k !== "stats").map(([k, val]) => [k, typeof val === "string" ? val.slice(0, 300) : val])) }, produced };
+    const saved = proposed && !request ? await ctx.runMutation(internal.agent.opinion.writePrediction,{creatorId:creator._id,subject,...proposed}) : null;
     // The floor has no model in it, so it carries no produced stamp and makes no prediction claim.
-    await reply(text, judged.rung === "floor" ? { criticSkipped } : { produced, criticSkipped });
+    const result=await reply(text, judged.rung === "floor" ? { criticSkipped } : { produced, criticSkipped }, proposed);
+    if (request && !result.sent) return changed;
+    const predictionId=result.predictionId??saved;
     return { ok: true, reason: `${judged.rung}${judged.problems.length ? ` (${judged.problems.join(",")})` : ""}; ${predictionId ? `prediction ${predictionId}` : "explained"}; causes ${causes.length}` };
   },
 });

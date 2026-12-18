@@ -18,7 +18,8 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { dayKeyInZone } from "./cadence";
 import { laneFor } from "./reachOut";
-import { localHourMinute } from "../scout/gate";
+import { currentReadback, localHourMinute } from "../scout/gate";
+import { postSource } from "../lib/contact";
 import { currentProjects } from "./projects";
 import { paceOf } from "./attention";
 import { pairedRows } from "./schedule";
@@ -184,12 +185,37 @@ async function waiting(ctx: QueryCtx, c: Doc<"creators">, now: number, seen: Set
 }
 
 /** Shared by every path that finds something: add it (once per source), keep the list short. */
-export type NewCandidate = { id: string; kind: string; sourceKey: string; summary: string; link?: string; base: number; ttlMs: number; draft?: unknown; onSent?: unknown };
+export type NewCandidate = { id: string; kind: string; sourceKey: string; summary: string; link?: string; base: number; ttlMs: number; draft?: unknown; onSent?: unknown; postSource?: Noticed["postSource"] };
+
+async function currentNotice(ctx:QueryCtx,c:Doc<"creators">,n:Pick<Noticed,"postSource"|"sourceKey"|"kind"|"link">) {
+  if (n.postSource) return currentReadback(ctx,c,n.postSource,n.kind==="idea"?"win":"post_read",n.link);
+  if (!c.beta) return true;
+  if (n.kind==="post_read") return false;
+  // Old drafts lack revision data. Retain ordinary public Scout ideas.
+  if (n.kind==="idea" && n.sourceKey.startsWith("scout:")) {
+    const id=ctx.db.normalizeId("signals",n.sourceKey.slice(6));
+    const s=id && await ctx.db.get(id);
+    return !!s && s.creatorId===c._id && s.kind!=="win";
+  }
+  return true;
+}
+
+/** Check just the selected observation after the model returns, without
+ * loading the month's conversations or the comments a second time. */
+export const currentPick = internalQuery({
+  args:{creatorId:v.id("creators"),id:v.string(),revision:v.string()},
+  handler:async(ctx,a):Promise<boolean>=>{
+    const c=await ctx.db.get(a.creatorId);
+    const n=c?.noticed?.find(n=>n.id===a.id);
+    return !!c && !!n && n.status==="open" && n.expiresAt>Date.now() &&
+      n.postSource?.revision===a.revision && await currentNotice(ctx,c,n);
+  },
+});
 
 /** The one writer of candidates, for mutations that find something themselves (the readback). */
 export async function addNoticed(ctx: MutationCtx, creatorId: Id<"creators">, cand: NewCandidate, now: number): Promise<{ added: boolean }> {
   const c = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
-  if (!c) return { added: false };
+  if (!c || !await currentNotice(ctx,c,cand)) return { added: false };
   const list = (c.noticed ?? []).filter((n) => n.expiresAt > now - 7 * 86_400_000);
   if (list.some((n) => n.sourceKey === cand.sourceKey)) return { added: false };
   const { ttlMs, ...rest } = cand;
@@ -200,7 +226,7 @@ export async function addNoticed(ctx: MutationCtx, creatorId: Id<"creators">, ca
 }
 
 export const notice = internalMutation({
-  args: { creatorId: v.id("creators"), c: v.object({ id: v.string(), kind: v.string(), sourceKey: v.string(), summary: v.string(), link: v.optional(v.string()), base: v.number(), ttlMs: v.number(), draft: v.optional(v.any()), onSent: v.optional(v.any()) }), now: v.optional(v.number()) },
+  args: { creatorId: v.id("creators"), c: v.object({ id: v.string(), kind: v.string(), sourceKey: v.string(), summary: v.string(), link: v.optional(v.string()), base: v.number(), ttlMs: v.number(), draft: v.optional(v.any()), onSent: v.optional(v.any()), postSource:v.optional(postSource) }), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ added: boolean }> => await addNoticed(ctx, a.creatorId, a.c, a.now ?? Date.now()),
 });
 
@@ -212,7 +238,11 @@ export const inputs = internalQuery({
     const msgs = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id).gte("ts", a.now - 30 * 86_400_000)).collect()) as Doc<"messages">[];
     const day = dayKeyInZone(a.now, c.timezone);
     const comments = (await ctx.db.query("postComments").withIndex("by_creator", (q) => q.eq("creatorId", c._id).gte("createdAt", a.now - 36 * 3_600_000)).collect()) as Doc<"postComments">[];
-    const stored = c.noticed ?? [];
+    const stored:Noticed[]=[];
+    for (const n of c.noticed??[]) {
+      if (n.status==="open" && n.expiresAt>a.now && !await currentNotice(ctx,c,n)) continue;
+      stored.push(n);
+    }
     const seen = new Set(stored.map((n) => n.sourceKey));
     const active = paceOf(c) && (await currentProjects(ctx, c._id)).length > 0;
     const cands = [...stored, ...commentCandidates(comments, a.now).filter((n) => !seen.has(n.sourceKey)), ...(paceOf(c) ? [] : await waiting(ctx, c, a.now, seen))]
@@ -303,6 +333,9 @@ export const pick = internalAction({
       return { sent: false, reason: `a quiet day: ${out.why || "nothing worth it"}` };
     }
     const chosen = short.find((s) => s.c.id === out.pick)!.c;
+    if (chosen.postSource && !await ctx.runQuery(internal.core.editor.currentPick,{
+      creatorId:a.creatorId,id:chosen.id,revision:chosen.postSource.revision,
+    })) return {sent:false,reason:"post access changed"};
     const draft = chosen.draft as { body: string; buttons?: Array<{ id: string; label: string }>; links?: string[]; awaitingAnswer?: boolean; produced?: unknown; criticSkipped?: boolean } | undefined;
     let body = draft?.body ?? out.text;
     if (!body) return { sent: false, reason: "picked, but nothing was written" };
@@ -321,6 +354,7 @@ export const pick = internalAction({
     const kind = SEND_KIND[chosen.kind as CandidateKind] ?? "scout";
     const res = await ctx.runMutation(internal.core.messages.send, {
       creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `pick:${i.day}`, ts: now, proactive: true, kind,
+      postSource:chosen.postSource,
       ...(draft?.buttons ? { buttons: draft.buttons } : {}), links: draft?.links ?? (chosen.link ? [chosen.link] : []),
       ...(draft?.awaitingAnswer ? { awaitingAnswer: true } : {}), ...(draft?.criticSkipped ? { criticSkipped: true } : {}),
     });
@@ -351,7 +385,7 @@ export const rideAlong = internalQuery({
   args: { creatorId: v.id("creators"), now: v.number() },
   handler: async (ctx, a): Promise<{ id: string; summary: string; link: string; candidate: Noticed; day: string } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!c || !c.channel.paired) return null; // from day one (2026-10-21: no quiet start)
+    if (!c || c.beta || !c.channel.paired) return null; // beta has no unsolicited add-on to a conversation
     const day = dayKeyInZone(a.now, c.timezone);
     if (c.pickedDay === day) return null;
     const msgs = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id).gte("ts", a.now - 30 * 86_400_000)).collect()) as Doc<"messages">[];

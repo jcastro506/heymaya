@@ -9,7 +9,6 @@ import { clip, clipWords } from "../lib/clip";
 import { v } from "convex/values";
 import { HOURLY_SPREAD_MS, spreadDelays } from "../core/fanout";
 import { rideAlongLine } from "../core/unseen";
-import { enqueueRender, shouldDrawProactively } from "../agent/frames";
 import { internalAction } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -20,10 +19,9 @@ import { buildPrefix, producedStamp } from "../agent/context";
 import { pickMilestone } from "../agent/history";
 import { localDateKey, zonedTimeToEpoch } from "../calendar/time";
 import { investigate } from "../agent/investigate";
-import { deliverNow } from "../core/scheduler";
 import { THRESHOLDS } from "../config/thresholds";
 import { critique, tooLong } from "../agent/critic";
-import { localHourMinute } from "./gate";
+import { currentReadback, localHourMinute, winSource } from "./gate";
 import { internalQuery } from "../_generated/server";
 import { LOOKUPS } from "../agent/playbooks";
 import { respectEmojiHabit } from "../agent/voice";
@@ -78,8 +76,13 @@ export const writeIdea = internalMutation({
     urgency: v.optional(v.union(v.literal("now"), v.literal("any"))),
     newForYou: v.optional(v.boolean()),
   },
-  handler: async (ctx, a): Promise<Id<"ideas">> =>
-    await ctx.db.insert("ideas", {
+  handler: async (ctx, a): Promise<Id<"ideas"> | null> => {
+    const c=await ctx.db.get(a.creatorId);
+    const signal=await ctx.db.get(a.signalId);
+    if (!c || !signal || signal.creatorId!==c._id) return null;
+    if (c.beta && signal.kind==="win" && (signal.verdict!=="pending" || a.evidenceLinks.length!==1 ||
+      a.evidenceLinks[0]!==signal.url || !await currentReadback(ctx,c,winSource(signal),"win",signal.url))) return null;
+    return await ctx.db.insert("ideas", {
       urgency: a.urgency,
       features: a.features,
       newForYou: a.newForYou,
@@ -93,7 +96,8 @@ export const writeIdea = internalMutation({
       status: "sent",
       produced: a.produced,
       createdAt: Date.now(),
-    }),
+    });
+  },
 });
 
 export const linkIdeaMessage = internalMutation({
@@ -157,6 +161,15 @@ export const run = internalAction({
       await ctx.runMutation(internal.core.messages.send, { creatorId: args.creatorId, surface: "telegram", body: `you've passed on the last three from @${ask.handle}. want me to stop watching them, or keep them on the list and just be pickier?`, dedupeKey: `askstop:${ask.trackedAccountId}`, proactive: false, kind: "status", buttons: [{ id: `watch:${ask.trackedAccountId}:stop`, label: "stop watching" }, { id: `watch:${ask.trackedAccountId}:keep`, label: "keep, be pickier" }] });
     }
     if (g.candidates.length === 0) return { sent: false, reason: g.tasteDropped.length ? "no candidates (taste dropped the rest)" : "no candidates" };
+    const withdrawn={sent:false,reason:"post access changed"};
+    const wins=g.creator.beta ? g.candidates.filter(s=>s.kind==="win") : [];
+    const current=async(s:Doc<"signals">)=>!!s.postRevision && await ctx.runQuery(internal.scout.gate.currentWin,{
+      creatorId:args.creatorId,signalId:s._id,revision:s.postRevision,
+    });
+    const stillAvailable=async()=>{
+      for (const s of wins) if (!await current(s)) return false;
+      return true;
+    };
 
     // Evidence for the model: the candidate posts with transcripts (a credit each, cached fleet-wide).
     // ⚠️ `ratio` is meaningless for a "shape" candidate (no tracked account, so no normal).
@@ -169,6 +182,9 @@ export const run = internalAction({
        * signal lost its link entirely and she wrote about a post nobody could open.
        */
       const url = s.url ?? (s.detected ?? s.why).split("; ").pop() ?? "";
+      // A denied win is not a link we may transcribe or show the writer.
+      const pack = s.kind === "win" ? await ctx.runQuery(internal.agent.opinion.packForPostId, { creatorId: args.creatorId, postId: s.sourcePostIds[0] }) : null;
+      if (g.creator.beta && s.kind==="win" && (!pack || !await current(s))) return withdrawn;
       let transcript: string | null = null;
       let handle: string | null = null;
       if (s.trackedAccountId) {
@@ -183,18 +199,18 @@ export const run = internalAction({
           transcript = null;
         }
       }
-      // B2 after-a-hit: a win carries the same evidence pack explain-post uses, so any "why" is grounded.
-      const pack = s.kind === "win" ? await ctx.runQuery(internal.agent.opinion.packForPostId, { creatorId: args.creatorId, postId: s.sourcePostIds[0] }) : null;
       evidence.push({ postId: s.sourcePostIds[0], kind: s.kind, url, ratio: s.kind === "shape" ? null : s.score, why: s.detected ?? s.why, transcript, handle, taste: g.tasteHints[s._id] ?? "", ...(pack ? { pack: pack.facts } : {}) });
     }
 
     const gathered = await ctx.runQuery(internal.agent.context.gather, { creatorId: args.creatorId });
     if (!gathered) return { sent: false, reason: "creator not found" };
+    if (!await stillAvailable()) return withdrawn;
     const prefix = buildPrefix({ creator: gathered.creator, directives: gathered.directives, skill: SCOUT_SKILL, personal: gathered.personal, voice: gathered.voice, history: gathered.history });
     const spec = REGISTRY.writer;
     const user = `Candidates (kind: breakout / shape / win / calendar), ranked; for posts, ratio is how far above that account's own normal:\n${JSON.stringify(evidence)}\n\nToday on their clock: ${localDateKey(now, g.creator.timezone)}, ${g.rails.localHour}:00 (${g.creator.timezone}). Messages already sent today: ${g.rails.sentToday}.${g.exploreOpen ? " The explore slot is open: one idea in five may be outside their usual, flagged newForYou." : ""}`;
     // §13.11: the writer may look things up (the sound, the comments, the author's normal, their own rhymes) before judging.
     const inv = await investigate(ctx, { creatorId: args.creatorId, purpose: "scout", prefix, user, temperature: 0.5, maxTokens: 1400 });
+    if (!await stillAvailable()) return withdrawn;
     if (!inv.content) {
       /**
        * A writer outage used to be invisible: runOne logged it and returned, the hourly pass is not a
@@ -235,11 +251,12 @@ export const run = internalAction({
       const fy = parsed.forYou;
       const fySignal = fy ? g.candidates.find((s) => s.sourcePostIds.includes(fy.postId)) : undefined;
       const fyUrl = fySignal ? (fySignal.why.match(/https?:\/\/\S+/)?.[0] ?? null) : null;
-      if (fy && fyUrl) await ctx.runAction(internal.agent.cadence.forYou, { creatorId: args.creatorId, postId: fy.postId, url: fyUrl, line: fy.line, now });
+      if (fy && fyUrl && !(g.creator.beta && fySignal?.kind==="win")) await ctx.runAction(internal.agent.cadence.forYou, { creatorId: args.creatorId, postId: fy.postId, url: fyUrl, line: fy.line, now });
       await ctx.runMutation(internal.scout.gate.setVerdicts, { verdicts });
       return { sent: false, reason: "nothing worth their time today" };
     }
-    const signal = g.candidates.find((s) => s.sourcePostIds[0] === pick.postId)!;
+    const signal = g.candidates.find((s) => s.sourcePostIds[0] === pick.postId);
+    if (!signal) return {sent:false,reason:"unknown pick"};
     if (pick.fit === "maybe" && !args.dryRun) {
       verdicts.push({ signalId: signal._id, verdict: "held", why: `maybe: ${pick.fitWhy}` });
       await ctx.runMutation(internal.scout.gate.setVerdicts, { verdicts });
@@ -277,7 +294,9 @@ export const run = internalAction({
     let verdict = tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "over the length cap" } : await critique(ctx, { creatorId: args.creatorId, kind: "scout", text, evidence: ev, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directiveTexts });
     let criticSkipped = Boolean(verdict.skipped);
     if (!verdict.pass) {
+      if (!await stillAvailable()) return withdrawn;
       const rewrite = await callModel(ctx, { creatorId: args.creatorId, purpose: "scout_rewrite", model: spec.primary, messages: [{ role: "system", content: prefix }, { role: "user", content: `${user}\n\nYour previous message was rejected by the critic for: ${verdict.problems.join(", ")} (${verdict.note}). Rewrite ONLY the message text for post ${pick.postId}, fixing exactly that. Output the message text only, no JSON.` }], temperature: 0.4, maxTokens: 600, apiKey: process.env.OPENROUTER_API_KEY ?? "" });
+      if (!await stillAvailable()) return withdrawn;
       if (rewrite.ok && rewrite.content.trim()) {
         text = respectEmojiHabit(rewrite.content.trim(), gathered.voice);
         verdict = tooLong(text) ? { pass: false, problems: ["too_long" as const], note: "still over the length cap" } : await critique(ctx, { creatorId: args.creatorId, kind: "scout", text, evidence: ev, voice: { voice: dossierVoice?.voice, persona: dossierVoice?.persona }, directives: directiveTexts });
@@ -300,6 +319,7 @@ export const run = internalAction({
      * because the measurement skipped the gate the real path goes through. An eval that
      * measures something other than what ships is worse than no eval.
      */
+    if (!await stillAvailable()) return withdrawn;
     if (args.dryRun) return { sent: false, reason: "dry run", dry: { message: text, pick, evidence, trace: inv.trace } };
     pick.message = text;
     const f = pick.features ?? {};
@@ -307,6 +327,7 @@ export const run = internalAction({
     // A breakout, a rising sound, a shape of the week or a calendar event goes stale in days; a win or a worth-seeing can wait.
     const urgency: "now" | "any" = signal.kind === "breakout" || signal.kind === "sound" || signal.kind === "shape" || signal.kind === "calendar" ? "now" : "any";
     const ideaId = await ctx.runMutation(internal.scout.scout.writeIdea, { creatorId: args.creatorId, signalId: signal._id, urgency, evidenceLinks: links, fit: pick.fit, fitWhy: pick.fitWhy, version: pick.version ?? {}, messageText: pick.message, produced, features, newForYou: Boolean(pick.newForYou) && g.exploreOpen });
+    if (!ideaId) return withdrawn;
     // A calendar pick proposes a block; the row is `proposed` and nothing reaches Google until they tap yes (§12.5).
     let buttons: Array<{ id: string; label: string }> = [
       { id: `idea:${ideaId}:shotlist`, label: "shot list" },
@@ -336,17 +357,19 @@ export const run = internalAction({
     const base = signal.kind === "win" ? 3.5 : signal.kind === "calendar" ? 3 : signal.kind === "breakout" ? 2.5 : 2;
     const ttlMs = (signal.kind === "breakout" ? 24 : signal.kind === "win" ? 48 : 72) * 3_600_000;
     const steps: Array<"first_scout" | "first_calendar_or_worth_seeing"> = ["first_scout", ...(signal.kind === "calendar" || signal.kind === "worth_seeing" ? ["first_calendar_or_worth_seeing" as const] : [])];
-    await ctx.runMutation(internal.core.editor.notice, {
+    const notice=await ctx.runMutation(internal.core.editor.notice, {
       creatorId: args.creatorId,
       now,
       c: {
         id: `idea:${ideaId}`, kind: "idea", sourceKey: `scout:${signal._id}`, base, ttlMs,
+        postSource:winSource(signal),
         summary: `an idea (${signal.kind}): ${(pick.version as { hook?: string } | undefined)?.hook ?? clip(pick.message, 160)} · why it's for them: ${pick.fitWhy}`,
         ...(links[0] ? { link: cleanLink(links[0]) } : {}),
         draft: { body, buttons, links, awaitingAnswer: /\?\s*$/.test(pick.message), criticSkipped },
         onSent: { ideaId, unseen: others, steps },
       },
     });
+    if (g.creator.beta && signal.kind==="win" && !notice.added) return withdrawn;
     await ctx.scheduler.runAfter(0, internal.agent.memory.index, { creatorId: args.creatorId, kind: "idea", refId: String(ideaId), text: `${(pick.version as { hook?: string } | undefined)?.hook ?? ""}\n${pick.message}` });
     verdicts.push({ signalId: signal._id, verdict: "sent", why: `drafted for today's pick: ${pick.fitWhy}` });
 if (milestoneKey) await ctx.runMutation(internal.agent.history.markSaid, { creatorId: args.creatorId, key: milestoneKey });

@@ -10,9 +10,12 @@ import { scheduleFor } from "./discovery";
 import { pausedByThem } from "../core/paused";
 import { v } from "convex/values";
 import { countsTowardCap } from "../core/messages";
-import { internalQuery } from "../_generated/server";
+import { internalQuery, type QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
+import { connectionFor } from "../connections/access";
+import { observedPosts, watchRevision } from "../onboarding/watch";
+import { digestKey } from "../reads/key";
 import { rankMultiplier, tasteHint, TASTE, type Affinity } from "../taste/affinities";
 import { separatedCreator } from "../taste/separation";
 import { budgetExhausted } from "../core/budgets";
@@ -45,6 +48,59 @@ export function inQuietHours(now: number, timezone: string, quiet: { start: stri
 
 /** After the first read, no idea for this long, by any path. */
 export const READ_SETTLE_MS = 30 * 60_000;
+
+export const WIN_MULTIPLE = 3;
+type Read = Pick<QueryCtx,"db">;
+type Source = NonNullable<Doc<"messages">["postSource"]>;
+type Notice = "win" | "post_read";
+
+/** A reach-based win cannot turn into a public win when its grant is lost,
+ * even if the public view count independently cleared the same threshold. */
+export async function readbackSource(
+  creator:Doc<"creators">, conn:Doc<"connections"> | null, p:Doc<"ownPosts">, kind:Notice, now:number,
+): Promise<Source | null> {
+  if (p.creatorId!==creator._id || p.promotedAt!==undefined || p.createTime>now) return null;
+  const age=(now-p.createTime)/3_600_000;
+  const reach=p.reachMultiple!==undefined;
+  const multiple=p.reachMultiple??p.multiple;
+  if (multiple===undefined || !Number.isFinite(multiple) || (reach && p.connected?.reach==null)) return null;
+  if (kind==="win" ? multiple<WIN_MULTIPLE || age>7*24 : multiple>=WIN_MULTIPLE || age<18 || age>48) return null;
+  const revision=await digestKey(JSON.stringify([kind,reach,p.promotionChangedAt,await watchRevision(creator,conn,p)]));
+  return {postId:p.postId,revision};
+}
+
+/** Every check is against current rows in the reader's transaction. No
+ * network, screenshots or saved report payloads in this delivery check. */
+export async function currentReadback(
+  ctx:Read, creator:Doc<"creators">, source:Source | undefined, kind:Notice, url:string | undefined,
+) {
+  if (!creator.beta || !source || !url) return false;
+  const posts=await ctx.db.query("ownPosts").withIndex("by_creator_post",q=>
+    q.eq("creatorId",creator._id).eq("platform","tiktok").eq("postId",source.postId)).take(2);
+  if (posts.length!==1) return false;
+  const conn=await connectionFor(ctx,creator._id);
+  const p=(await observedPosts(ctx,creator,conn))(posts[0]);
+  if (!p || p.url!==url) return false;
+  const current=await readbackSource(creator,conn,p,kind,Date.now());
+  return !!current && current.revision===source.revision;
+}
+
+export function winSource(s:Doc<"signals">): Source | undefined {
+  return s.kind==="win" && s.postRevision && s.sourcePostIds.length===1
+    ? {postId:s.sourcePostIds[0],revision:s.postRevision} : undefined;
+}
+
+/** Validate again after public reads and before using the results in a
+ * prompt. Never authorize a different signal that happens to have its ID. */
+export const currentWin = internalQuery({
+  args:{creatorId:v.id("creators"),signalId:v.id("signals"),revision:v.string()},
+  handler:async(ctx,a):Promise<boolean>=>{
+    const c=await ctx.db.get(a.creatorId);
+    const s=await ctx.db.get(a.signalId);
+    return !!c && !!s && s.creatorId===c._id && s.verdict==="pending" && s.postRevision===a.revision &&
+      await currentReadback(ctx,c,winSource(s),"win",s.url);
+  },
+});
 
 /** The rails, read from rows. Pure given its inputs. */
 export function checkRails(input: { creator: Doc<"creators">; sentToday: number; openQuestion: boolean; now: number; budget?: Pick<Doc<"budgets">, "spentUsd" | "watches" | "marginalCredits"> | null; firstReadAt?: number | null }): Rails {
@@ -165,7 +221,15 @@ export const railsFor = internalQuery({
       tasteHints[s._id] = h.hint;
       ranked.push({ s, rank: s.score * rankMultiplier(h.score) });
     }
-    const candidates = ranked.sort((x, y) => y.rank - x.rank).slice(0, THRESHOLDS.candidatesPerDay).map((x) => x.s);
+    const candidates: Doc<"signals">[]=[];
+    for (const {s} of ranked.sort((x,y)=>y.rank-x.rank)) {
+      if (creator.beta && s.kind==="win" && !await currentReadback(ctx,creator,winSource(s),"win",s.url)) {
+        tasteDropped.push({signalId:s._id,why:"post access changed"});
+        continue;
+      }
+      candidates.push(s);
+      if (candidates.length>=THRESHOLDS.candidatesPerDay) break;
+    }
     // The explore slot (§13.10 (6)): one idea in five outside the core.
     const lastIdeas = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(TASTE.exploreEvery)) as Doc<"ideas">[];
     const exploreOpen = lastIdeas.length >= TASTE.exploreEvery && !lastIdeas.some((i) => i.newForYou);
