@@ -8,6 +8,7 @@ import { api } from "@/convex/_generated/api";
 import type { PilotReport, Report } from "@/convex/ops";
 import type { Period } from "@/convex/core/opsReport";
 import type { Mark } from "@/convex/lib/usage";
+import { OnboardingProgress } from "./OnboardingProgress";
 import "./ops.css";
 
 const periods = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 complete days"]] as const;
@@ -34,7 +35,7 @@ export default function Operations() {
     <div className="ops-inner">
       <header><span>Maya · {status.source}</span><Link href="/ops/taste">Review test ideas</Link><UserButton/></header>
       <h1>Service health</h1>
-      <p>Only aggregate results appear here. Each day begins at midnight UTC.</p>
+      <p>Only aggregate results appear here. Cost reporting days begin at midnight UTC.</p>
       <Ledger key={sessionId}/>
       <Pilot key={"study-"+sessionId}/>
       <section>
@@ -123,10 +124,11 @@ function CostReport({report:r}:{report:Report}) {
 }
 
 const activities:Record<Mark,string> = {
-  paired:"Paired a phone", briefOpened:"Opened a full brief", parked:"Set a video aside",
+  paired:"Recorded a pairing, including re-pairing", briefOpened:"Opened a full brief", parked:"Set a video aside",
   messageIn:"Texted Maya", messageDelivered:"Received a message", suggestion:"Received a proactive suggestion",
   paused:"Paused contact", stopped:"Opted out of contact", recovered:"Recovered a failed delivery",
-  started:"Started or advanced a project", filmed:"Reached filming complete or later",
+  started:"Started or advanced a project", projectCreated:"Created a project",
+  filmed:"Reached filming complete or later", markedFilmed:"First reported footage at the filmed step",
   editing:"Marked editing", ready:"Marked ready", sharedDraft:"Sent a video", editGuide:"Got an edit guide",
   posted:"Reported a post", linkedPost:"Also supplied a matching, verified post",
   inferredPost:"New post associated by Maya", check:"Asked for a search", weekly:"Requested weekly finds",
@@ -154,8 +156,8 @@ function Pilot() {
   };
   return <section aria-busy={waiting}>
     <h2>Creator pilot</h2>
-    <p>See what volunteers made in their first week and first four weeks after opting in.
-      Each person appears in one group. Windows begin at opt-in, even if they never pair a phone.</p>
+    <p>Each volunteer appears in one group. Their first 24 hours begin at opt-in.
+      Earlier activity is outside the study. Opening a Messages draft is unmeasured.</p>
     <div className="ops-buttons"><button onClick={() => void load()} disabled={waiting}>
       {waiting ? "Checking…" : "Check pilot progress"}</button></div>
     {error && <p role="alert">{error}</p>}
@@ -163,7 +165,8 @@ function Pilot() {
       <p className="ops-notice">Study v{result.version} · {result.admitted ?? "—"} redeemed invitations · {result.volunteers ?? "—"} active volunteers.
         Small groups are hidden, including counts that could reveal them by subtraction. A dash means the count is withheld.</p>
       {result.groups && <p>{result.groups.immature} under 7 days · {result.groups.week} at 7–27 days · {result.groups.month} at 28–34 days.</p>}
-      {result.usefulness && <p>Latest feedback from active volunteers · {result.usefulness.helpful} helpful · {result.usefulness.off} missed the mark · {result.usefulness.missing} unanswered.</p>}
+      {result.usefulness && <p>Was the last suggestion useful? {result.usefulness.helpful} helpful · {result.usefulness.off} missed the mark · {result.usefulness.missing} unanswered.</p>}
+      <p>Delivery receipts and feedback on the last suggestion cannot tell us whether or when a first reply helped.</p>
       {result.week && <PilotWindow report={result.week}/>}
       {result.month && <PilotWindow report={result.month}/>}
       {!result.week && !result.month && <p>No full window is large enough to display yet.</p>}
@@ -177,11 +180,12 @@ function PilotWindow({report:r}:{report:NonNullable<PilotReport["week"]>}) {
   const published = r.counts.posted;
   return <div>
     <h3>First {r.horizon} days · {r.participants} creators</h3>
+    {r.onboarding && <OnboardingProgress data={r.onboarding} horizon={r.horizon}/>}
     <div className="ops-metrics">
       <div><span>Reported a post</span><strong>{published ?? "—"}</strong></div>
       <div><span>Work on multiple days</span><strong>{r.repeat ?? "—"}</strong></div>
       <div><span>Multiple posting days</span><strong>{r.repeatPost ?? "—"}</strong></div>
-      <div><span>No paired phone</span><strong>{r.appOnly ?? "—"}</strong></div>
+      <div><span>Joined unpaired, no pairing recorded</span><strong>{r.appOnly ?? "—"}</strong></div>
     </div>
     {f && <p>Of {published} who reported posting, {f.proud} were glad they made their first video,
       {" "}{f.unsure} were unsure, {f.no} said no and {f.missing} didn’t answer.</p>}

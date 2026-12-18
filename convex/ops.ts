@@ -8,7 +8,7 @@ import {readRecent} from "./core/timedJobs";
 import {isOperator} from "./lib/operator";
 
 import type {Doc} from "./_generated/dataModel";
-import {DAY_MS, marks, measured, type Mark, VERSION} from "./lib/usage";
+import {currentStudy, DAY_MS, marks, measured, type Mark, VERSION} from "./lib/usage";
 import {MIN_GROUP} from "./core/opsReport";
 import {CAPACITY} from "./onboarding/access";
 
@@ -79,11 +79,41 @@ function partition<K extends string>(cells:Record<K,number>) {
   return (Object.values(cells) as number[]).every(n => n === 0 || n >= MIN_GROUP) ? cells : null;
 }
 
+// Day numbers are relative to the current opt-in. Do not try to order
+// events on one day, join projects, or measure time before the grant.
+function timing(firstDays:number[], horizon:7|28) {
+  return partition({
+    firstDay:firstDays.filter(d=>d===0).length,
+    restOfWeek:firstDays.filter(d=>d>0 && d<7).length,
+    afterwards:firstDays.filter(d=>d>=7 && d<horizon).length,
+  });
+}
+
+function milestone(days:Sample["days"][], mark:Mark, count:number|null, horizon:7|28) {
+  if (count === null) return null;
+  const first = days.map(list=>Math.min(...list.filter(d=>d.flags.includes(mark)).map(d=>d.day)));
+  return {observed:count, noEvidence:days.length-count, timing:timing(first,horizon)};
+}
+
 function sliceOf(rows:Sample[], horizon:7|28) {
   if (rows.length < 2*MIN_GROUP) return null;
-  const observations = rows.map(r => r.days.filter(d => d.day >= 0 && d.day < horizon));
+  const observations = rows.map(r => r.days.filter(d => Number.isInteger(d.day) && d.day >= 0 && d.day < horizon));
   const counts = Object.fromEntries(marks.map(mark => [mark, maskedCount(rows.length,
     observations.filter(days => days.some(d => d.flags.includes(mark))).length)])) as Record<Mark,number|null>;
+  // Project milestones are nested. Publishing both a narrow mark and
+  // its parent can identify a handful of people who only have the latter.
+  function protect(parent:Mark, children:Mark[]) {
+    const total = counts[parent];
+    if (total === null) return;
+    for (const child of children) {
+      const n = counts[child];
+      if (n !== null && total !== n && total-n < MIN_GROUP) counts[child] = null;
+    }
+  }
+  protect("started",["projectCreated","filmed","markedFilmed","editing","ready"]);
+  protect("filmed",["markedFilmed","editing","ready"]);
+  protect("messageIn",["sharedDraft"]);
+  protect("messageDelivered",["suggestion","recovered"]);
   // Linked posts are necessarily a subset of reports. Hide this cell when
   // subtraction from the published total would reveal a small complement.
   if (counts.posted === null || counts.linkedPost === null ||
@@ -92,7 +122,17 @@ function sliceOf(rows:Sample[], horizon:7|28) {
   const postDays = posts.map(days => Math.min(...days));
   const repeat = observations.filter(days => days.filter(d => d.flags.some(m =>
     ["started","filmed","editing","ready","posted","sharedDraft","editGuide"].includes(m))).length >= 2).length;
-  const appOnly = observations.filter((days,i) => !rows[i].alreadyPaired && !days.some(d => d.flags.includes("paired"))).length;
+  // Only people who joined unpaired could have a first pairing in this
+  // window. A later re-pair cannot count as a new onboarding success.
+  const hasPair = (days:Sample["days"]) => days.some(d=>d.flags.includes("paired"));
+  const eligible = observations.filter((_,i)=>!rows[i].alreadyPaired);
+  const alreadyPaired = rows.length-eligible.length;
+  const newlyPaired = eligible.filter(hasPair).length;
+  const noPairing = eligible.length-newlyPaired;
+  const pairedAgain = observations.filter((days,i)=>rows[i].alreadyPaired && hasPair(days)).length;
+  const entry = partition({alreadyPaired,unpaired:eligible.length});
+  const pairing = entry && partition({newlyPaired,noPairing});
+  if (!pairing || !partition({pairedAgain,remaining:alreadyPaired-pairedAgain})) counts.paired = null;
   const draftThenPosted = observations.filter((days,i) => days.some(d => d.flags.includes("sharedDraft") &&
     posts[i].some(day => day >= d.day))).length;
   // Pride is voluntary and explicitly about the first video reported as
@@ -103,14 +143,17 @@ function sliceOf(rows:Sample[], horizon:7|28) {
   return {
     horizon, participants:rows.length, counts,
     repeat:maskedCount(rows.length,repeat),
-    appOnly:maskedCount(rows.length,appOnly),
+    appOnly:pairing ? maskedCount(rows.length,noPairing) : null,
+    onboarding:{
+      entry,
+      pairing:milestone(eligible,"paired",pairing ? maskedCount(eligible.length,newlyPaired) : null,horizon),
+      projectCreated:milestone(observations,"projectCreated",counts.projectCreated,horizon),
+      markedFilmed:milestone(observations,"markedFilmed",counts.markedFilmed,horizon),
+    },
     repeatPost:reporting ? maskedCount(publishers.length,posts.filter(p => p.length > 1).length) : null,
     draftThenPosted:reporting && counts.sharedDraft !== null && maskedCount(counts.sharedDraft,draftThenPosted) !== null ?
       maskedCount(publishers.length,draftThenPosted) : null,
-    firstPost:reporting ? partition({
-      firstDay:postDays.filter(d=>d===0).length, restOfWeek:postDays.filter(d=>d>0 && d<7).length,
-      afterwards:postDays.filter(d=>d>=7 && d<horizon).length,
-    }) : null,
+    firstPost:reporting ? timing(postDays,horizon) : null,
     feeling:reporting ? partition({proud:answered("proud"),unsure:answered("unsure"),no:answered("no"),missing:answered(undefined)}) : null,
   };
 }
@@ -148,8 +191,24 @@ export const pilot = query({
     const now = Date.now();
     const admissions = await ctx.db.query("betaInvites").withIndex("by_slot",q => q.gt("slot",0).lte("slot",CAPACITY)).take(CAPACITY+1);
     const rows = await ctx.db.query("pilotUsage").withIndex("by_expiry",q => q.gt("expiresAt",now)).take(CAPACITY+1);
-    if (rows.length > CAPACITY || admissions.length > CAPACITY || new Set(rows.map(r=>r.creatorId)).size !== rows.length)
+    if (rows.length > CAPACITY || admissions.length > CAPACITY || new Set(rows.map(r=>r.creatorId)).size !== rows.length ||
+        new Set(admissions.map(i=>i.slot)).size !== admissions.length)
       throw new Error("Check the study inventory before reporting.");
-    return pilotSummary(rows,admissions.filter(i=>!!i.redeemedAt).length,now);
+    const redeemed = new Map(admissions.filter(i=>Number.isInteger(i.slot) && i.redeemedAt !== undefined &&
+        i.redeemedAt > 0 && i.redeemedAt <= now && i.revokedAt === undefined)
+      .map(i=>[i.slot,i.redeemedAt]));
+    // Check authorization again at read time. The creator record is used
+    // only for the current grant and seat, never to reconstruct activity.
+    const occupied = new Set<number>();
+    const volunteers:Sample[] = [];
+    for (const row of rows) {
+      if (!measured(row,now)) continue;
+      const c = await ctx.db.get(row.creatorId);
+      if (!currentStudy(c,row,now) || !c?.beta || redeemed.get(c.beta.slot) !== c.beta.joinedAt) continue;
+      if (occupied.has(c.beta.slot)) throw new Error("Check the study inventory before reporting.");
+      occupied.add(c.beta.slot);
+      volunteers.push(row);
+    }
+    return pilotSummary(volunteers,redeemed.size,now);
   },
 });

@@ -5,7 +5,7 @@ import {internal} from "../_generated/api";
 import {query} from "../_generated/server";
 import {internalMutation, mutation} from "../lib/functions";
 import {creatorForIdentity} from "../core/identity";
-import {active, DAY_MS, pilot, observe, pride, STUDY_DAYS, usageFor, usefulness, VERSION} from "../lib/usage";
+import {active, currentStudy, DAY_MS, pilot, observe, pride, STUDY_DAYS, usageFor, usefulness, VERSION} from "../lib/usage";
 
 export const settings = query({
   args: {},
@@ -14,7 +14,7 @@ export const settings = query({
     if (!pilot(c)) return null;
     const now = Date.now(), grant = c.usageConsent;
     const row = active(c, now) ? await usageFor(ctx.db, c._id) : null;
-    const enabled = !!row && row.revision === grant?.revision && row.expiresAt > now;
+    const enabled = currentStudy(c,row,now);
     return {owner:c._id, revision:grant?.revision ?? 0, version:VERSION, enabled,
       hasPost:enabled && row.days.some(d=>d.flags.includes("posted")),
       until:enabled ? row.expiresAt : null, useful:enabled ? row.useful ?? null : null,
@@ -31,7 +31,7 @@ export const choose = mutation({
     if (a.enabled && (!pilot(c) || a.version !== VERSION)) return false;
     const now = Date.now();
     const previous = await usageFor(ctx.db,c._id);
-    if (a.enabled && active(c,now) && previous?.revision === a.revision) return true;
+    if (a.enabled && currentStudy(c,previous,now)) return true;
     if (previous) await ctx.db.delete(previous._id);
     if (!a.enabled && !c.usageConsent?.enabled) return true;
     const revision = (c.usageConsent?.revision ?? 0) + 1;
@@ -53,7 +53,7 @@ export const feedback = mutation({
     if (!c || c._id !== a.owner || a.version !== VERSION || !active(c,Date.now()) ||
         c.usageConsent?.revision !== a.revision || (a.useful === undefined && a.feeling === undefined)) return false;
     const row = await usageFor(ctx.db,c._id);
-    if (!row || row.revision !== a.revision || row.expiresAt <= Date.now()) return false;
+    if (!currentStudy(c,row,Date.now())) return false;
     if (a.feeling && a.feeling !== "clear" && !row.days.some(d=>d.flags.includes("posted"))) return false;
     await ctx.db.patch(row._id,{
       ...(a.useful !== undefined ? {useful:a.useful === "clear" ? undefined : a.useful} : {}),
@@ -86,7 +86,6 @@ export const briefOpened = mutation({
         c.usageConsent?.revision !== a.revision) return false;
     const idea = await ctx.db.get(a.idea);
     if (idea?.creatorId !== c._id || !idea.version?.hook) return false;
-    await observe(ctx.db,c._id,["briefOpened"]);
-    return true;
+    return await observe(ctx.db,c._id,["briefOpened"]);
   },
 });

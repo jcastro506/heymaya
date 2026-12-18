@@ -5,7 +5,7 @@ import type {Doc,Id} from "../../_generated/dataModel";
 import schema from "../../schema";
 import {modules} from "../../../tests/_modules";
 import {seedCreator} from "../../../tests/lib/creatorRow";
-import {DAY_MS, marks, messageMarks, observe, usageFor, VERSION} from "../../lib/usage";
+import {DAY_MS, marks, messageMarks, observe, projectMarks, usageFor, VERSION} from "../../lib/usage";
 import {pilotSummary} from "../../ops";
 
 const start = Date.UTC(2026,10,2,16);
@@ -38,6 +38,7 @@ describe("optional learning",()=>{
     expect(await user.mutation(api.account.usage.feedback,{...lease,useful:"helpful"})).toBe(false);
   });
   it.each([{beta:undefined},{beta:{...beta,slot:51}},{beta:{...beta,adultConfirmedAt:0}},
+    {beta:{...beta,joinedAt:start+1}},{beta:{...beta,adultConfirmedAt:start+1}},
     {plan:{status:"trialing",founding:false}},{plan:{...plan,status:"deleting"}}])("rejects ineligible accounts %o",async patch=>{
     const {user,enroll} = await setup(patch);
     expect(await user.query(api.account.usage.settings,{})).toBeNull();
@@ -75,7 +76,7 @@ describe("optional learning",()=>{
     vi.setSystemTime(start+5_000+DAY_MS);
     await message();
     const row = await read();
-    expect(row?.days).toEqual([{day:0,flags:["paired","messageIn","paused","started","filmed","editing"]},
+    expect(row?.days).toEqual([{day:0,flags:["paired","messageIn","paused","started","projectCreated","filmed","editing"]},
       {day:1,flags:["messageIn"]}]);
     expect(JSON.stringify(row)).not.toMatch(/private|first-pairing|1202555|@example/);
   });
@@ -84,6 +85,80 @@ describe("optional learning",()=>{
     expect(await enroll()).toBe(true);
     await t.run(ctx=>observe(ctx.db,owner,["posted","linkedPost"]));
     expect(await read()).toMatchObject({alreadyPaired:true,days:[{day:0,flags:["posted","linkedPost"]}]});
+  });
+  it("never treats preparing a draft, a failed claim or a stale pairing as current evidence",async()=>{
+    const {enroll,user,t,read} = await setup({channel:{paired:false,kind:"imessage",line:"+12025550101"}});
+    await enroll();
+    const link = await user.mutation(api.core.pairing.createPairingLink,{});
+    expect(link.ok).toBe(true);
+    expect((await user.mutation(api.core.pairing.createPairingLink,{})).token).toBe(link.token);
+    expect((await t.mutation(internal.core.pairing.claimPairingByPhone,
+      {token:"unknown",phone:"+12025550102"})).paired).toBe(false);
+    expect((await read())?.days).toEqual([]);
+    expect((await t.mutation(internal.core.pairing.claimPairingByPhone,
+      {token:link.token,phone:"+12025550102",now:start-1})).paired).toBe(true);
+    expect((await read())?.days).toEqual([]);
+  });
+  it("tracks a newly saved shoot and its first filmed step without backfilling or counting later editing",async()=>{
+    const {enroll,user,read} = await setup();
+    const old = await user.mutation(api.ui.project,{stage:"planned",title:"A prior idea"});
+    vi.setSystemTime(start+100);
+    await enroll();
+    await user.mutation(api.ui.project,{ideaId:old.ideaId,stage:"editing"});
+    await user.mutation(api.ui.project,{ideaId:old.ideaId,stage:"filmed"});
+    expect((await read())?.days).toEqual([{day:0,flags:["started","filmed","editing"]}]);
+    vi.setSystemTime(start+DAY_MS+100);
+    const plan = await user.mutation(api.onboarding.starter.create,
+      {subject:"my scratched blue mug",format:"change",camera:"hands",minutes:10});
+    expect(plan.ok).toBe(true);
+    vi.setSystemTime(start+2*DAY_MS+100);
+    await user.mutation(api.ui.project,{ideaId:plan.ideaId,stage:"filmed"});
+    await user.mutation(api.ui.project,{ideaId:plan.ideaId,stage:"filmed"});
+    vi.setSystemTime(start+3*DAY_MS+100);
+    await user.mutation(api.ui.project,{ideaId:plan.ideaId,stage:"ready"});
+    await user.mutation(api.ui.project,{ideaId:plan.ideaId,stage:"filmed"});
+    const row = await read();
+    expect(row?.days.slice(1)).toEqual([
+      {day:1,flags:["started","projectCreated"]},
+      {day:2,flags:["started","filmed","markedFilmed"]},
+      {day:3,flags:["started","filmed","ready"]},
+    ]);
+    expect(JSON.stringify(row)).not.toContain("mug");
+    expect(JSON.stringify(row)).not.toContain(plan.ideaId!);
+  });
+  it("rejects replayed project milestones and changes of owner",()=>{
+    const project = {stage:"filmed",startedAt:start-1,changedAt:start-1,filmedAt:start-1};
+    const old = {project,creatorId:"one"} as Doc<"ideas">;
+    expect(projectMarks(null,old)).toEqual([]);
+    const fresh = {project:{...project,stage:"filmed",startedAt:start,changedAt:start,filmedAt:start},
+      creatorId:"another"} as Doc<"ideas">;
+    expect(projectMarks({...old,project:undefined},fresh)).toEqual([]);
+    expect(projectMarks(null,fresh)).toEqual(["started","projectCreated","filmed","markedFilmed"]);
+    const editing = {...fresh,project:{...fresh.project!,stage:"editing" as const,filmedAt:undefined}};
+    expect(projectMarks(editing,{...fresh,project:{...fresh.project!,changedAt:start+1}})).toEqual(["started","filmed"]);
+  });
+  it("rejects a displaced grant even if its revision is unchanged",async()=>{
+    const {enroll,user,grant,read,t,message} = await setup();
+    await enroll();
+    const row = (await read())!;
+    await t.run(ctx=>ctx.db.patch(row._id,{since:start-1,expiresAt:row.expiresAt-1,useful:"off"}));
+    expect(await user.query(api.account.usage.settings,{})).toMatchObject({enabled:false,useful:null});
+    expect(await user.mutation(api.account.usage.feedback,{...grant,useful:"helpful"})).toBe(false);
+    await message();
+    expect((await read())?.days).toEqual([]);
+    expect(await user.mutation(api.account.usage.choose,{...grant,enabled:true})).toBe(true);
+    expect(await read()).toMatchObject({since:start,revision:2,days:[]});
+    expect((await read())?.useful).toBeUndefined();
+  });
+  it("keeps beta seats out of the separate legacy message report regardless of study choice",async()=>{
+    const channel = {paired:true,pairedAt:start-DAY_MS,kind:"imessage"};
+    const {t,enroll,message} = await setup({channel});
+    await message();
+    await t.run(ctx=>seedCreator(ctx,"legacy",{channel}));
+    const legacy = () => t.query(internal.onboarding.firstWeekMetrics.report,{});
+    expect((await legacy()).summary.creators).toBe(1);
+    await enroll();
+    expect((await legacy()).creators).toHaveLength(1);
   });
   it("selects, changes and clears the latest answers independently",async()=>{
     const {enroll,user,grant,read,t,owner} = await setup();
@@ -170,6 +245,25 @@ function participant(i:number,day=7):Doc<"pilotUsage"> {
   };
 }
 const group = (count:number,day=7,offset=0) => Array.from({length:count},(_,i)=>participant(i+offset,day));
+
+// Mixed opt-in histories. Some records arrive out of order and some
+// attendees only have the earlier, less specific activity flags.
+function milestones(age=28) {
+  return group(30,age).map((r,i) => {
+    const flags:Doc<"pilotUsage">["days"][number]["flags"] = [];
+    if (i>=5 && i<20) flags.push("paired");
+    if (i<25) flags.push("started");
+    if (i<20) flags.push("projectCreated","filmed");
+    if (i<15) flags.push("markedFilmed");
+    if (i>=15 && i<20) flags.push("editing");
+    r.alreadyPaired = i<5;
+    r.days = [{day:[0,6,27][Math.floor(i/5)%3],flags}];
+    if (i<5) r.days.unshift({day:27,flags:["started","projectCreated"]});
+    if (i>=25) for (const day of [-1,0.5,28]) r.days.push({day,flags:["paired","started","projectCreated","filmed","markedFilmed"]});
+    return r;
+  });
+}
+
 describe("pilot report",()=>{
   it("denies the console to creators and unrelated issuers",async()=>{
     const {user,t} = await setup();
@@ -199,6 +293,82 @@ describe("pilot report",()=>{
       week:{participants:10,repeat:5,appOnly:5,counts:{sharedDraft:null,posted:5,pass:null,open:null}},
       month:{participants:10,repeat:5,counts:{sharedDraft:5,posted:5,pass:null,open:null}}});
     expect(Object.keys(result.week!.counts)).toEqual([...marks]);
+  });
+  it("measures each first observed milestone independently, including boundary days and missing evidence",()=>{
+    const month = pilotSummary(milestones(),40,start).month!;
+    const timing = {firstDay:5,restOfWeek:5,afterwards:5};
+    expect(month.onboarding).toEqual({
+      entry:{alreadyPaired:5,unpaired:25},
+      pairing:{observed:15,noEvidence:10,timing},
+      projectCreated:{observed:20,noEvidence:10,timing:{...timing,firstDay:10}},
+      markedFilmed:{observed:15,noEvidence:15,timing},
+    });
+    expect(month.appOnly).toBe(10);
+    const week = pilotSummary(milestones(7),40,start).week!;
+    expect(week.onboarding.pairing).toEqual({observed:10,noEvidence:15,timing:{...timing,afterwards:0}});
+    expect(week.onboarding.projectCreated).toEqual({observed:15,noEvidence:15,timing:{...timing,firstDay:10,afterwards:0}});
+    expect(week.onboarding.markedFilmed).toEqual({observed:10,noEvidence:20,timing:{...timing,afterwards:0}});
+  });
+  it("does not turn a delivery, draft, vote or historical stage into an onboarding outcome",()=>{
+    const rows = group(10);
+    for (const [i,r] of rows.entries()) r.days = i%2===0 ? [{day:0,
+      flags:["messageIn","messageDelivered","suggestion","draft","handoff","sent","replied","sharedDraft","started","filmed","editing"]}] : [];
+    const result = pilotSummary(rows,20,start);
+    expect(result.usefulness).toEqual({helpful:5,off:5,missing:0});
+    expect(result.week?.counts).toMatchObject({messageDelivered:5,draft:5,started:5,filmed:5});
+    expect(result.week?.onboarding).toEqual({entry:{alreadyPaired:5,unpaired:5},pairing:null,projectCreated:null,markedFilmed:null});
+  });
+  it("suppresses sparse timing, re-pairs and the complement of a narrower milestone",()=>{
+    const rows = milestones();
+    rows[0].days[1].flags.push("paired"); // one re-pair among five already paired
+    rows[5].days[0].day = 0; // only four first observations in days 2–7
+    rows[15].days[0].flags.push("markedFilmed"); // four with broad footage evidence alone
+    const r = pilotSummary(rows,40,start).month!;
+    expect(r.onboarding.pairing).toEqual({observed:15,noEvidence:10,timing:null});
+    expect(r.onboarding.projectCreated).toEqual({observed:20,noEvidence:10,timing:null});
+    expect(r.counts).toMatchObject({paired:null,filmed:20,markedFilmed:null});
+    expect(r.onboarding.markedFilmed).toBeNull();
+    rows[0].alreadyPaired = false;
+    expect(pilotSummary(rows,40,start).month).toMatchObject({
+      counts:{paired:null},appOnly:null,onboarding:{entry:null,pairing:null},
+    });
+  });
+  it("rechecks each active seat and grant on an operator snapshot and suppresses after withdrawal",async()=>{
+    const t = convexTest(schema,modules);
+    const since = start-7*DAY_MS;
+    const owner = await t.run(async ctx=>{
+      const ids:Id<"creators">[] = [];
+      for (let i=0;i<23;i++) {
+        const slot = i+1;
+        await ctx.db.insert("betaInvites",{slot,issuedAt:since-1000,expiresAt:since+1000,redeemedAt:since,tier:"partner"});
+        const creatorId = await seedCreator(ctx,"maker_"+i,{
+          beta:{slot:i===18 ? 30 : slot,joinedAt:since,adultConfirmedAt:i===22?0:since},
+          plan:i===19 ? {status:"trialing",founding:true} : plan,
+          usageConsent:{enabled:i!==15,version:VERSION,revision:i===16?2:1,changedAt:i===17?since+1:since},
+          ...(i===20 ? {clerkUserId:"eval_nonmember"} : {}),
+        });
+        ids.push(creatorId);
+        await ctx.db.insert("pilotUsage",{creatorId,revision:1,version:VERSION,since,expiresAt:since+35*DAY_MS,
+          alreadyPaired:i>=10,days:i<5 ? [{day:0,flags:["paired","started","projectCreated","filmed","markedFilmed"]}] : []});
+        if (i===21) await ctx.db.delete(creatorId); // a dangling study row
+      }
+      return ids[0];
+    });
+    vi.stubEnv("MAYA_OPERATOR_SUBJECTS","user_Op");
+    vi.stubEnv("CLERK_JWT_ISSUER_DOMAIN","https://example.test");
+    const operator = t.withIdentity({issuer:"https://example.test",subject:"user_Op"});
+    const report = await operator.query(api.ops.pilot,{});
+    expect(report).toMatchObject({admitted:23,volunteers:15,week:{participants:15,onboarding:{
+      entry:{alreadyPaired:5,unpaired:10},pairing:{observed:5,noEvidence:5},
+      projectCreated:{observed:5,noEvidence:10},markedFilmed:{observed:5,noEvidence:10},
+    }}});
+    expect(JSON.stringify(report)).not.toContain(owner);
+    expect(JSON.stringify(report)).not.toMatch(/maker_|creatorId|slot|example|\d{10}|revision|expires|since|channel|body|token/i);
+    const creator = t.withIdentity({subject:"u_maker_0"});
+    expect(await creator.mutation(api.account.usage.choose,{owner,revision:1,version:VERSION,enabled:false})).toBe(true);
+    expect(await operator.query(api.ops.pilot,{})).toMatchObject({volunteers:14,
+      week:{counts:{paired:null,projectCreated:null,markedFilmed:null},appOnly:null,
+        onboarding:{pairing:null,projectCreated:null,markedFilmed:null}}});
   });
 });
 
