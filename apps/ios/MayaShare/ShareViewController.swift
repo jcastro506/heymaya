@@ -2,9 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Send to Maya" from the TikTok share sheet (app spec §10.1). It finds the post
-/// link in what the app shared, takes an optional one-line note, and posts both to the server
-/// with the creator's share token. Her answer comes back in Messages, not here.
+/// Send just the selected post link. All conversation stays in Messages.
 final class ShareViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -25,13 +23,11 @@ final class ShareViewController: UIViewController {
 final class ShareModel {
   enum Phase: Equatable { case finding, ready(url: String, platform: String), sending, sent(String), failed(String) }
   var phase: Phase = .finding
-  var note = ""
   let attempt = ShareAttempt()
   private var finished = false
   private weak var context: NSExtensionContext?
 
-  var remaining: Int { 280 - note.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count }
-  var canSend: Bool { if case .ready = phase { return remaining >= 0 }; return false }
+  var canSend: Bool { if case .ready = phase { return true }; return false }
 
   init(context: NSExtensionContext?) { self.context = context }
 
@@ -55,9 +51,8 @@ final class ShareModel {
   func send() async {
     guard !finished, canSend, case .ready(let url, _) = phase else { return }
     phase = .sending
-    let result = await attempt.send(url: url, note: note)
+    let result = await attempt.send(url: url, note: "")
     guard !finished else { return }
-    note = ""
     switch result {
     case .failed(let reason):
       phase = .failed(reason)
@@ -72,7 +67,6 @@ final class ShareModel {
 
   func cancel() {
     guard !finished, phase != .sending else { return }
-    note = ""
     finished = true
     context?.completeRequest(returningItems: nil)
   }
@@ -88,13 +82,6 @@ struct ShareSheet: View {
         if case .ready(let url, let platform) = model.phase {
           Label("A \(platform) post", systemImage: "link").font(.headline)
           Text(url).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-          TextField("Add a note (optional)", text: $model.note, axis: .vertical)
-            .lineLimit(1...3)
-            .textFieldStyle(.roundedBorder)
-          if model.remaining < 40 {
-            Text(model.remaining >= 0 ? "\(model.remaining) characters left" : "Trim \(-model.remaining) characters to send.")
-              .font(.caption).foregroundStyle(model.remaining < 0 ? Color.red : Color.secondary)
-          }
           Text(model.attempt.isPractice ? "Practice only. Nothing leaves this phone." : "She'll text you her take in Messages.")
             .font(.footnote).foregroundStyle(.secondary)
         }

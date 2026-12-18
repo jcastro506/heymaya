@@ -15,7 +15,40 @@ final class RouterTests: XCTestCase {
     XCTAssertEqual(r("https://hey-maya.ai/app/ideas"), .tab(.ideas))
     XCTAssertEqual(r("https://hey-maya.ai/app/lane"), .tab(.you))
     XCTAssertEqual(r("https://hey-maya.ai/app/results"), .tab(.today))
-    XCTAssertEqual(r("https://hey-maya.ai/app/settings"), .tab(.you))
+    XCTAssertEqual(r("https://hey-maya.ai/app/settings"), .settings)
+    XCTAssertEqual(r("maya://app/billing"), .settings)
+    XCTAssertEqual(r("https://staging.hey-maya.ai/app/plan"), .tab(.today))
+    XCTAssertEqual(r("maya://app/deals"), .tab(.deals))
+    XCTAssertEqual(r("https://hey-maya.ai/app/deals?handle=ignore"), .tab(.deals))
+  }
+
+  @MainActor func testLastRecognizedLinkWinsWhileWaitingForSignIn() throws {
+    let router = Router()
+    router.open(try XCTUnwrap(URL(string: "maya://o/idea/123")))
+    XCTAssertEqual(router.pendingIdea, "123")
+    router.open(try XCTUnwrap(URL(string: "maya://app/calendar")))
+    XCTAssertNil(router.pendingIdea)
+    XCTAssertTrue(router.pendingCalendar)
+    router.open(try XCTUnwrap(URL(string: "maya://app/settings")))
+    XCTAssertFalse(router.pendingCalendar)
+    XCTAssertTrue(router.pendingSettings)
+    router.open(try XCTUnwrap(URL(string: "maya://calendar/google")))
+    XCTAssertTrue(router.pendingSettings)
+    router.open(try XCTUnwrap(URL(string: "maya://app/deals")))
+    XCTAssertFalse(router.pendingSettings)
+    XCTAssertEqual(router.tab, .deals)
+  }
+
+  func testDoNotActOnProviderCallbacksOrEmbeddedPaths() {
+    for path in ["maya://calendar/google", "maya://billing/complete", "https://hey-maya.ai/o/billing?state=connected",
+                 "https://stale.hey-maya.ai/o/post/abc", "https://someone@hey-maya.ai/app/calendar",
+                 "https://hey-maya.ai:444/app/calendar", "http://hey-maya.ai/app/calendar"] {
+      XCTAssertNil(r(path), path)
+    }
+    for path in ["maya://app/calendar/extra", "https://hey-maya.ai/o/post/one/two",
+                 "maya://o/idea/x%2fy", "maya://o/post/%2E%2E", "https://hey-maya.ai/o/idea/abc%20def"] {
+      XCTAssertEqual(r(path), .tab(.today), path)
+    }
   }
 
   func testMalformedAndForeignLinksAreSafe() {

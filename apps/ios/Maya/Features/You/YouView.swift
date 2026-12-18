@@ -8,6 +8,8 @@ struct YouView: View {
   @State private var lane = Live<Lane?>("ui:lane")
   @State private var retry = 0
   @State private var retryLane = 0
+  @Environment(Router.self) private var router
+  @State private var showSettings = false
 
   var body: some View {
     Screen(title: "You", trailing: {
@@ -25,6 +27,12 @@ struct YouView: View {
       case .value(let s?):
         if let handle = s.linkedHandle { ProfileHeader(settings: s, handle: handle) }
         controls(s)
+          .navigationDestination(isPresented: $showSettings) { SettingsView(settings: s) }
+          .onChange(of: router.pendingSettings, initial: true) { _, pending in
+            guard pending else { return }
+            router.pendingSettings = false
+            showSettings = true
+          }
         watchlist(canText: s.paired && s.optedOut != true)
       }
     }

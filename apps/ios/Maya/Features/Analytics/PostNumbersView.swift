@@ -4,6 +4,8 @@ import SwiftUI
 /// when the data supports one, and what the platform doesn't share.
 struct PostNumbersView: View {
   let post: AnalyticsPost
+  @State private var openingDraft = false
+  @State private var draftUnavailable = false
   @State private var previewPromoted: Bool?
   @State private var data: Live<PostNumbers?>
   @Environment(\.openURL) private var openURL
@@ -39,10 +41,24 @@ struct PostNumbersView: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
-        Button { Task { await Actions.askMaya(kind: "post", id: post.id) } } label: {
-          Label("Ask Maya", systemImage: "bubble.left.and.text.bubble.right")
+        Button {
+          openingDraft = true
+          Task {
+            defer { openingDraft = false }
+            draftUnavailable = !(await Actions.askMaya(kind: "post", id: post.id))
+          }
+        } label: {
+          Label("Text Maya", systemImage: "message")
         }
+        .disabled(openingDraft)
+        .accessibilityHint("Opens a draft in Messages. You choose what to send.")
+        .accessibilityIdentifier("post.ask")
       }
+    }
+    .alert("Couldn’t open Messages", isPresented: $draftUnavailable) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("Open Messages and text Maya about this post.")
     }
     .task { await data.run() }
   }

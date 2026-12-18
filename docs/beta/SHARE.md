@@ -2,8 +2,8 @@
 
 ## What a creator experiences
 
-1. Sign in on the current build, finish setup and pair Messages. Open a TikTok post, select Share and choose Maya. The sheet shows the post without its tracking query. A note can contain up to 280 Unicode scalars.
-2. Tapping Send submits one link and the optional note. Close the sheet before sending to discard the note. A repeat within ten minutes opens no second turn. Quiet hours delay a new reply. An uncertain network result suggests checking Messages before retrying.
+1. Sign in on the current build, finish setup and pair Messages. Open a TikTok post, select Share and choose Maya. The sheet shows the post without its tracking query. The sheet has no composer. Follow-up questions go in Messages.
+2. Tapping Send submits only the link. Closing the sheet before sending submits nothing. Older clients may still include a note. A repeat within ten minutes opens no second turn. Quiet hours delay a new reply. An uncertain network result suggests checking Messages before retrying.
 3. Phone STOP blocks a share until the creator resumes in Messages. Pausing unsolicited outreach in the app still permits a share the creator requests. An unpaired account gets a pairing hint.
 4. A sign-out, switch, expired grant or revoked credential can require reopening Maya. An old sheet cannot pick up the new account. A submission already accepted by the server remains a message on the submitting account.
 5. Small and Lock Screen widgets open Ideas or Today. Only medium and large Home Screen sizes fetch personal information. A failed refresh displays a neutral state. The gallery uses drawn samples.
@@ -49,7 +49,7 @@ Regenerate the Xcode project with XcodeGen in `apps/ios`. Run `MayaTests/SharePr
 
 ### Controlled practice sheet
 
-On a disposable Debug install launch Maya with `-MayaFixtures -MayaShareFixture`. This clears that install's local sharing grant. Within five minutes use a host share sheet with a text fixture such as `https://www.tiktok.com/@test/video/123`. Do not navigate to the example. Verify that Maya shows Practice, type a synthetic note and tap Practice. Expect the local completion state and no request or text. A second attempt must require reconnecting. A normal launch ends practice mode. Release builds exclude the fixture switch.
+On a disposable Debug install launch Maya with `-MayaFixtures -MayaShareFixture`. This clears that install's local sharing grant. Within five minutes use a host share sheet with a text fixture such as `https://www.tiktok.com/@test/video/123`. Do not navigate to the example. Verify that Maya shows Practice and the link only, then tap Practice. Expect the local completion state and no request or text. A second attempt must require reconnecting. A normal launch ends practice mode. Release builds exclude the fixture switch.
 
 ### Signed-device gate before pilot
 

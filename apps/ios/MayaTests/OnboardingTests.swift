@@ -106,8 +106,9 @@ final class OnboardingTests: XCTestCase {
   /// TikTok only: the Connect step asks for their TikTok and says so.
   func testConnectAsksForTikTok() {
     XCTAssertEqual(ConnectWords.title, "Connect your TikTok.")
-    XCTAssertEqual(ConnectWords.button(connected: false), "Connect TikTok to continue")
-    XCTAssertEqual(ConnectWords.button(connected: true), "Continue")
+    XCTAssertEqual(SocialStatus.Access.disconnected.startLabel, "Connect TikTok")
+    XCTAssertTrue(SocialStatus.Access.disconnected.summary.contains("personal TikTok"))
+    XCTAssertNil(SocialStatus.Access.ready.startLabel)
   }
 
   /// A server that still sends the old Instagram flag decodes fine; the app ignores it.

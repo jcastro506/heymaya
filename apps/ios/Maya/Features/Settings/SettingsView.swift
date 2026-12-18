@@ -10,8 +10,6 @@ struct SettingsView: View {
   @State private var confirmation = ""
   @State private var deleting = false
   @State private var deleteProblem: String?
-  @State private var connecting = false
-  @State private var connectProblem: String?
 
   var body: some View {
     List {
@@ -22,21 +20,7 @@ struct SettingsView: View {
         row("Tone", settings.tone.capitalized)
         row("Time zone", settings.timezone.replacingOccurrences(of: "_", with: " "))
       }
-      Section("Your accounts") {
-        if let tiktok = settings.handles.tiktok {
-          row("TikTok", "@\(tiktok)")
-        } else {
-          Button("Connect TikTok") {
-            Task {
-              connecting = true
-              defer { connecting = false }
-              connectProblem = await OnboardingModel().connect(platform: "tiktok")
-            }
-          }
-          .disabled(connecting || Fixtures.enabled)
-          if let connectProblem { Text(connectProblem).font(MayaFont.caption).foregroundStyle(Palette.err) }
-        }
-      }
+      TikTokSection()
       Section {
         CalendarRow()
       } header: {
@@ -221,6 +205,7 @@ enum SessionActions {
   /// Through the Convex client, so its auth state flips to signed-out (and RootView shows
   /// the welcome screen) as well as ending the Clerk session.
   static func signOut() async {
+    guard !Fixtures.enabled else { return }
     CalendarSync.forget()
     ShareSetup.forget() // the share extension stops sending as them
     // The skipped-step marks belong to this person, not the phone.
@@ -231,10 +216,14 @@ enum SessionActions {
   /// Deletion runs on the server (cancel the plan, disconnect everything, purge every row, then the
   /// sign-in itself); the app signs out as soon as it's accepted. Returns a problem to show, or nil.
   static func deleteAccount() async -> String? {
+    guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else {
+      return "Sign in to manage your account."
+    }
     struct R: Decodable { let ok: Bool; let reason: String? }
     do {
       let r: R = try await convex.mutation("account/deletion:requestDelete", with: ["confirm": "DELETE"])
       guard r.ok else { return "That didn't go through: \(r.reason ?? "try again in a moment")." }
+      guard !Task.isCancelled, MayaAuthProvider.confirmedSession == session else { return nil }
       await signOut()
       return nil
     } catch {

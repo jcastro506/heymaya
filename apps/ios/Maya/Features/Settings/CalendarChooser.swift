@@ -92,7 +92,7 @@ struct CalendarChooser: View {
       }
     }
     .interactiveDismissDisabled(saving)
-    .onChange(of: Clerk.shared.session?.id) { _, _ in dismiss() }
+    .onChange(of: Fixtures.enabled ? nil : Clerk.shared.session?.id) { _, _ in dismiss() }
     .onChange(of: phase) { _, phase in
       if phase == .active && requested && !saving { Task { await loadChoices() } }
     }

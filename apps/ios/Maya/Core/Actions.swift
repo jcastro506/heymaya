@@ -25,10 +25,12 @@ enum Actions {
   @discardableResult
   static func askMaya(kind: String, id: String) async -> Bool {
     Haptics.tap()
-    guard !Fixtures.enabled else { return false }
-    struct R: Decodable { let ok: Bool; let url: String? }
+    guard !Fixtures.enabled, OnboardingPreview.step == nil,
+          let session = MayaAuthProvider.confirmedSession else { return false }
+    struct R: Decodable { let ok: Bool; let url: String?; let draft: String? }
     guard let r: R = try? await convex.mutation("share:askMaya", with: ["kind": kind, "id": id]), r.ok,
-          let s = r.url, let url = URL(string: s) else { return false }
+          !Task.isCancelled, session == MayaAuthProvider.confirmedSession,
+          let url = MessagesDraft.question(r.url, draft: r.draft) else { return false }
     return await UIApplication.shared.open(url)
   }
 

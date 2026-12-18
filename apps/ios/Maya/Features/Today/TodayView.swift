@@ -94,7 +94,7 @@ struct TodayView: View {
       router.pendingCalendar = false
       chooseCalendar = true
     }
-    .alert("Couldn’t open your chat", isPresented: $chatUnavailable) {
+    .alert("Couldn’t open Messages", isPresented: $chatUnavailable) {
       Button("OK", role: .cancel) {}
     } message: {
       Text("Open Messages and text Maya about this video.")
@@ -248,13 +248,13 @@ struct TodayView: View {
         chatUnavailable = !(await Actions.askMaya(kind: "idea", id: idea.id))
       }
     } label: {
-      TodayRow(icon: "message", title: "Ask Maya",
+      TodayRow(icon: "message", title: "Text Maya",
         detail: idea.project?.step == .planned ? "Talk through this shoot in Messages." : "Share a rough cut or up to four clips.",
         busy: asking)
     }
     .buttonStyle(PressableStyle()).disabled(asking)
     .accessibilityIdentifier("today.ask")
-    .accessibilityHint("Opens your chat. You choose what to send.")
+    .accessibilityHint("Opens Messages. You choose what to send.")
   }
 
   // MARK: coming up
@@ -377,7 +377,7 @@ private struct TodayRow: View {
 }
 
 /// The home page's iced latte, drawn as three little frames of a first shoot.
-private struct FirstShootStrip: View {
+struct FirstShootStrip: View {
   var body: some View {
     HStack(spacing: 7) {
       ForEach(0..<3, id: \.self) { index in
@@ -671,7 +671,7 @@ struct ReviewSheet: View {
         VStack(alignment: .leading, spacing: 24) {
           if let review = results.lastReview {
             Text(Format.day(review.ts)).font(MayaFont.kicker).foregroundStyle(Palette.muted)
-            MayaThread(text: review.body)
+            BriefNotes(text: review.body)
           }
           if !results.experiments.isEmpty {
             VStack(alignment: .leading, spacing: 10) {

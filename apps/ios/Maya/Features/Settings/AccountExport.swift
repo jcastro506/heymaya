@@ -111,7 +111,7 @@ struct AccountExportSection: View {
       clear()
     }
     .onChange(of: choosing) { _, active in if !active { clear() } }
-    .onChange(of: Clerk.shared.session?.id) { _, _ in clear() }
+    .onChange(of: Fixtures.enabled ? nil : Clerk.shared.session?.id) { _, _ in clear() }
     .onDisappear { if !choosing { clear() } }
   }
 

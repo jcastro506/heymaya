@@ -51,7 +51,7 @@ final class MayaAuthProvider: AuthProvider {
   }
 
   static var confirmedSession: ShareSession? {
-    guard let confirmed = access.confirmed, confirmed == scope(Clerk.shared.session) else { return nil }
+    guard !Fixtures.enabled, let confirmed = access.confirmed, confirmed == scope(Clerk.shared.session) else { return nil }
     return confirmed
   }
 
@@ -147,7 +147,7 @@ final class MayaAuthProvider: AuthProvider {
   /// Reconcile on foreground and on Clerk's initial load, including a cold signed-out
   /// launch that never emits a sessionChanged event. Never clear on the SDK's loading nil.
   static func reconcile() {
-    guard Clerk.shared.isLoaded else { return }
+    guard !Fixtures.enabled, Clerk.shared.isLoaded else { return }
     bound?.synchronize()
   }
 

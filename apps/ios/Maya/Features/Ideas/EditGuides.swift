@@ -146,7 +146,6 @@ struct EditsView: View {
                 Text("Stuck on a rough cut?").font(MayaFont.title)
                 Text("Text Maya up to four video files together and ask for a cut order. Your edit notes will appear here.")
                   .font(MayaFont.body)
-                MayaBubble(text: "Which shot should I open with? I want to keep the reveal a surprise.")
               }.padding(.vertical, 10)
             }
           } else {

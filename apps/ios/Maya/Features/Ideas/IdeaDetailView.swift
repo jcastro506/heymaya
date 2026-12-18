@@ -69,8 +69,8 @@ struct IdeaDetailView: View {
           PilotBrief(idea: idea.id, posted: outcome == .posted || idea.status == "posted")
         }
         if let message = idea.creatorMessage {
-          DisclosureGroup("Maya’s message", isExpanded: $showingMessage) {
-            MayaThread(text: message).padding(.top, 12)
+          DisclosureGroup("Notes", isExpanded: $showingMessage) {
+            BriefNotes(text: message).padding(.top, 12)
           }
           .font(MayaFont.headline)
           .accessibilityIdentifier("project.message")
@@ -151,13 +151,13 @@ struct IdeaDetailView: View {
     } label: {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 9) {
-          Label("Ask Maya", systemImage: "message")
+          Label("Text Maya", systemImage: "message")
             .font(MayaFont.headline)
           Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
         }.foregroundStyle(Palette.purple)
         Text([.filmed, .editing, .ready].contains(stage)
           ? "Attach a rough cut or up to four clips in Messages. You choose what to send."
-          : "Open your chat to talk through this shoot.")
+          : "Open Messages to talk through this shoot.")
           .font(.subheadline).foregroundStyle(Palette.muted)
       }
       .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

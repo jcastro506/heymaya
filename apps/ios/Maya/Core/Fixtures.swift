@@ -6,7 +6,7 @@ import Foundation
 enum Fixtures {
   static var enabled: Bool {
     #if DEBUG
-      ProcessInfo.processInfo.arguments.contains("-MayaFixtures")
+      ProcessInfo.processInfo.arguments.contains("-MayaFixtures") || OnboardingPreview.step != nil
     #else
       false
     #endif

@@ -16,7 +16,7 @@ let convex: ConvexClientWithAuth<String> = {
 @main
 struct MayaApp: App {
   init() {
-    Clerk.configure(publishableKey: Env.clerkPublishableKey)
+    if !Fixtures.enabled { Clerk.configure(publishableKey: Env.clerkPublishableKey) }
     let sharing = ShareStore.shared
     if sharing.purgeLegacy() { WidgetCenter.shared.reloadAllTimelines() }
     #if DEBUG
@@ -32,9 +32,14 @@ struct MayaApp: App {
 
   var body: some Scene {
     WindowGroup {
-      RootView()
-        .environment(Clerk.shared)
-        .tint(Palette.purple)
+      Group {
+        if Fixtures.enabled {
+          RootView()
+        } else {
+          RootView().environment(Clerk.shared)
+        }
+      }
+      .tint(Palette.purple)
     }
   }
 }

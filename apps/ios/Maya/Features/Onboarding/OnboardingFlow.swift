@@ -5,9 +5,19 @@ import SwiftUI
 struct OnboardingGate: View {
   @State private var model: OnboardingModel
   @State private var attempt = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(preview: OnboardingStep? = nil) {
     _model = State(initialValue: OnboardingModel(preview: preview))
+  }
+
+  private var waitingForAccount: Bool {
+    #if DEBUG
+    if model.preview && attempt == 0 && ProcessInfo.processInfo.arguments.contains("-MayaDelayedStart") {
+      return true
+    }
+    #endif
+    return !model.loaded
   }
 
   var body: some View {
@@ -21,15 +31,15 @@ struct OnboardingGate: View {
           Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
           Button("Sign out") { Task { await SessionActions.signOut() } }
         }
-      } else if !model.loaded {
-        LaunchView()
+      } else if waitingForAccount {
+        LaunchView(retry: { attempt += 1 }, signOut: { Task { await SessionActions.signOut() } })
       } else if model.step == .done && !model.celebrate {
         MainTabs()
       } else {
         OnboardingFlow(model: model)
       }
     }
-    .animation(.smooth(duration: 0.3), value: model.step)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.step)
     .task(id: attempt) { await model.run() }
     // "You're in" once, only for someone who went through the steps here (not a returning user), and
     // only if they skipped texting her: when their START lands they're in Messages, and coming back
@@ -67,6 +77,9 @@ struct OnboardingFlow: View {
 
 private struct StepFrame<Content: View, Footer: View>: View {
   @Environment(OnboardingModel.self) private var model
+  @Environment(\.dynamicTypeSize) private var type
+  @Environment(\.verticalSizeClass) private var verticalSize
+  private var scrollFooter: Bool { type.isAccessibilitySize || verticalSize == .compact }
   let step: OnboardingStep
   let kicker: String
   let title: String
@@ -81,7 +94,7 @@ private struct StepFrame<Content: View, Footer: View>: View {
         HStack(spacing: 10) {
           if model.canGoBack {
             Button { Haptics.tap(); model.back() } label: {
-              Image(systemName: "chevron.left").font(.headline).foregroundStyle(Palette.ink).frame(width: 32, height: 32)
+              Image(systemName: "chevron.left").font(.headline).foregroundStyle(Palette.ink).frame(width: 44, height: 44)
             }
             .accessibilityLabel("Back")
           }
@@ -90,21 +103,25 @@ private struct StepFrame<Content: View, Footer: View>: View {
               Capsule().fill(i <= model.stepNumber ? Palette.purple : Palette.line).frame(height: 4)
             }
           }
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("Step \(model.stepNumber) of \(model.totalSteps)")
+          MayaMark(size: 29).padding(.leading, 6)
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: 44)
         .padding(.horizontal, 24)
-        .padding(.top, 12)
-        .accessibilityLabel("Step \(model.stepNumber) of \(model.totalSteps)")
+        .padding(.top, 6)
       }
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           VStack(alignment: .leading, spacing: 8) {
-            Text(kicker.uppercased()).font(MayaFont.kicker).kerning(0.8).foregroundStyle(Palette.coral)
+            Text(kicker.uppercased()).font(MayaFont.kicker).kerning(0.8).foregroundStyle(Palette.purple)
             Text(title).font(MayaFont.display).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-            Text(subtitle).font(MayaFont.body).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+              .accessibilityAddTraits(.isHeader)
+            Text(subtitle).font(MayaFont.body).foregroundStyle(Palette.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
           }
           content
+          if scrollFooter { VStack(spacing: 12) { footer }.frame(maxWidth: .infinity) }
         }
         .padding(.horizontal, 24)
         .padding(.top, 24)
@@ -113,11 +130,13 @@ private struct StepFrame<Content: View, Footer: View>: View {
       }
       .scrollDismissesKeyboard(.interactively)
 
-      VStack(spacing: 10) { footer }
-        .padding(.horizontal, 24)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
-        .background(Palette.ground)
+      if !scrollFooter {
+        VStack(spacing: 10) { footer }
+          .padding(.horizontal, 24)
+          .padding(.top, 12)
+          .padding(.bottom, 8)
+          .background(Palette.ground)
+      }
     }
   }
 }
@@ -138,7 +157,7 @@ private struct PrimaryButton: View {
         if busy { ProgressView().tint(.white) }
       }
       .font(MayaFont.headline)
-      .frame(maxWidth: .infinity, minHeight: 54)
+      .frame(maxWidth: .infinity, minHeight: 48)
     }
     .buttonStyle(.borderedProminent)
     .buttonBorderShape(.roundedRectangle(radius: 16))
@@ -191,7 +210,10 @@ private struct NameStep: View {
   }
 
   private func save() {
-    Task { busy = true; problem = await model.saveName(name); busy = false }
+    guard !busy else { return }
+    focused = false
+    busy = true
+    Task { problem = await model.saveName(name); busy = false }
   }
 }
 
@@ -199,18 +221,27 @@ private struct InviteStep: View {
   let model: OnboardingModel
   @State private var code = ""
   @State private var adult = false
+  @FocusState private var typingCode: Bool
   @State private var busy = false
   @State private var problem: String?
 
   var body: some View {
     let paused = model.progress?.enrollment == "closed"
     StepFrame(step: .plan, kicker: "Creator pilot", title: "Your invitation",
-      subtitle: paused ? "New spots are paused. Please try again later." : "Your invitation includes all of Maya, from a first shoot to brand pitches. No card, no charge and no automatic renewal.") {
+      subtitle: paused ? "New spots are paused. Please try again later." : "Try every feature free during the pilot. No card or automatic renewal.") {
       if !paused {
-        TextField("Invitation code", text: $code)
+        SecureField("Invitation code", text: $code)
+          .textContentType(.oneTimeCode)
+          .accessibilityIdentifier("onboarding.invite")
           .textInputAutocapitalization(.characters).autocorrectionDisabled()
-          .textFieldStyle(.roundedBorder).font(.body.monospaced())
+          .focused($typingCode)
+          .font(.body.monospaced()).foregroundStyle(Palette.ink)
+          .padding(16)
+          .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
+          .overlay(RoundedRectangle(cornerRadius: 16).stroke(typingCode ? Palette.purple : Palette.line, lineWidth: typingCode ? 2 : 1))
         Toggle("I’m 18 or older", isOn: $adult)
+          .accessibilityIdentifier("onboarding.adult")
+          .onChange(of: adult) { _, _ in typingCode = false }
         Text("Maya is a software assistant. She can make mistakes. You decide what to share and post.")
           .font(MayaFont.callout).foregroundStyle(Palette.muted)
         HStack(spacing: 18) {
@@ -221,12 +252,22 @@ private struct InviteStep: View {
       }
     } footer: {
       if !paused {
-        PrimaryButton(title: "Join the pilot", busy: busy, disabled: !adult || code.isEmpty) {
-          Task { busy = true; problem = await model.redeem(code: code, adult: adult); busy = false }
+        PrimaryButton(title: "Join the pilot", busy: busy, disabled: !adult || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+          typingCode = false
+          busy = true
+          Task { problem = await model.redeem(code: code.trimmingCharacters(in: .whitespacesAndNewlines), adult: adult); busy = false }
         }
       }
       Button("Sign out") { Task { await SessionActions.signOut() } }
     }
+  }
+}
+
+private struct ShootPickerStyle: ViewModifier {
+  let large: Bool
+  @ViewBuilder func body(content: Content) -> some View {
+    if large { content.pickerStyle(.menu) }
+    else { content.pickerStyle(.segmented) }
   }
 }
 
@@ -236,6 +277,8 @@ struct StarterStep: View {
   var back: () -> Void
   @State private var format = "change"
   @State private var subject = ""
+  @FocusState private var typingSubject: Bool
+  @Environment(\.dynamicTypeSize) private var type
   @State private var camera = "hands"
   @State private var minutes = 10.0
   @State private var problem: String?
@@ -255,12 +298,14 @@ struct StarterStep: View {
         Text("A change").tag("change")
         Text("A routine").tag("routine")
         Text("A choice").tag("pick")
-      }.pickerStyle(.segmented)
+      }.modifier(ShootPickerStyle(large: type.isAccessibilitySize))
       VStack(alignment: .leading, spacing: 8) {
         Text(format == "pick" ? "What two things are you choosing between?" : format == "routine" ? "Which routine?" : "What would you change?")
           .font(MayaFont.headline)
         TextField("For example, " + example, text: $subject, axis: .vertical)
+          .accessibilityIdentifier("starter.subject")
           .lineLimit(1...3).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
+          .focused($typingSubject)
         Text("Leave out names, addresses and private details.").font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
       VStack(alignment: .leading, spacing: 8) {
@@ -269,7 +314,7 @@ struct StarterStep: View {
           Text("Hands only").tag("hands")
           Text("Voiceover").tag("voice")
           Text("On camera").tag("face")
-        }.pickerStyle(.segmented)
+        }.modifier(ShootPickerStyle(large: type.isAccessibilitySize))
       }
       VStack(alignment: .leading, spacing: 8) {
         Text("Time you usually have").font(MayaFont.headline)
@@ -277,13 +322,14 @@ struct StarterStep: View {
           Text("10 min").tag(10.0)
           Text("30 min").tag(30.0)
           Text("1 hour").tag(60.0)
-        }.pickerStyle(.segmented)
+        }.modifier(ShootPickerStyle(large: type.isAccessibilitySize))
       }
       Problem(text: problem)
     } footer: {
       PrimaryButton(title: "Save my shoot", busy: busy, disabled: subject.trimmingCharacters(in: .whitespacesAndNewlines).count < 2) {
         Task {
           busy = true
+          typingSubject = false
           problem = await model.firstShoot(subject: subject, format: format, camera: camera, minutes: minutes)
           busy = false
           if fromToday && problem == nil { back() }
@@ -377,24 +423,17 @@ private struct TierCard: View {
 
 // MARK: - 2. Connect
 
-/// The Connect step's words, for one platform or both. Pure.
+/// Starter invitations and existing subscribers have different entry paths.
 enum ConnectWords {
   static let title = "Connect your TikTok."
-  static let subtitle = "So her ideas come from your real posts. She never posts for you."
-  static func button(connected: Bool) -> String { connected ? "Continue" : "Connect TikTok to continue" }
+  static let subtitle = "Maya can use your posts to help plan your next video."
 }
 
 private struct ConnectStep: View {
   let model: OnboardingModel
-  @State private var busy: String?
-  @State private var problem: String?
-
   @State private var first = false
-
-  /// Their TikTok, connected and readable (TikTok only, 2026-11-13).
-  private var account: SocialStatus.Account? {
-    model.social?.accounts.first { !$0.needsReconnect && $0.platform == "tiktok" }
-  }
+  private var hasStarter: Bool { model.pilot || model.progress?.enrollment != nil }
+  private var ready: Bool { model.social?.readable != nil }
 
   var body: some View {
     if first {
@@ -407,61 +446,32 @@ private struct ConnectStep: View {
   private var options: some View {
     StepFrame(step: .connect, kicker: "Your first video", title: model.pilot ? "Where do we start?" : ConnectWords.title,
       subtitle: model.pilot ? "Use the posts you’ve already made or start with something you can film today." : ConnectWords.subtitle) {
-      if model.pilot || model.progress?.enrollment != nil {
+      if hasStarter {
         Button { first = true } label: {
           HStack(spacing: 14) {
-            Image(systemName: "camera.fill").frame(width: 44, height: 44).background(Palette.panel, in: Circle())
+            Image(systemName: "camera.fill").foregroundStyle(Palette.purple).frame(width: 44, height: 44).background(Palette.panel, in: Circle())
             VStack(alignment: .leading, spacing: 4) {
-              Text("Plan my first video").font(MayaFont.headline)
+              Text("Plan my first video").font(MayaFont.headline).foregroundStyle(Palette.ink)
               Text("Three shots. No TikTok needed.").font(MayaFont.caption).foregroundStyle(Palette.muted)
             }
             Spacer()
             Image(systemName: "chevron.right")
           }.padding(16).background(Palette.wash, in: RoundedRectangle(cornerRadius: 18))
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityIdentifier("onboarding.starter")
       }
-      VStack(spacing: 12) {
-        HStack(spacing: 14) {
-          Image(systemName: "music.note")
-            .font(.title3)
-            .frame(width: 44, height: 44)
-            .background(Circle().fill(Palette.wash))
-            .foregroundStyle(Palette.purple)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("TikTok").font(MayaFont.headline).foregroundStyle(Palette.ink)
-            Text(account.map { "@\($0.username ?? "connected")" } ?? "Your posts and how they did")
-              .font(MayaFont.caption).foregroundStyle(account == nil ? Palette.muted : Palette.ok)
-          }
-          Spacer()
-          if account != nil {
-            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(Palette.ok)
-          } else {
-            Button {
-              Task { busy = "tiktok"; problem = await model.connect(platform: "tiktok"); busy = nil }
-            } label: {
-              if busy == "tiktok" { ProgressView() } else { Text("Connect").font(MayaFont.headline) }
-            }
-            .buttonStyle(.bordered)
-            .disabled(busy != nil)
-          }
-        }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 18).fill(Palette.panel))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(account != nil ? Palette.ok.opacity(0.5) : Palette.line))
-      }
-      Problem(text: problem)
-      if account == nil {
-        Button("Already connected? Check again") {
-          Task { busy = "check"; problem = await model.recheck(); busy = nil }
-        }
-        .font(MayaFont.callout)
-        .disabled(busy != nil)
+      if let status = model.social {
+        TikTokAccess(social: status, model: model, onboarding: true)
+          .padding(16)
+          .background(RoundedRectangle(cornerRadius: 18).fill(Palette.panel))
+          .overlay(RoundedRectangle(cornerRadius: 18).stroke(ready ? Palette.ok.opacity(0.5) : Palette.line))
+      } else {
+        ProgressView("Checking TikTok")
       }
     } footer: {
-      if account != nil {
+      if ready {
         PrimaryButton(title: "Continue with TikTok") { model.connectSeen = true }
-      } else {
-        Text("Maya never posts for you. You can connect later in Settings.")
+      } else if hasStarter {
+        Text("Haven’t posted yet? Start with a video. You can connect later in Settings.")
           .font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
     }
@@ -476,42 +486,35 @@ private struct MeetStep: View {
   @State private var busy = false
   @State private var waiting = false
   @State private var problem: String?
-  @State private var sent = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
   var body: some View {
-    StepFrame(step: .meet, kicker: "Meet Maya", title: model.progress?.firstShot == nil ? "Meet Maya in Messages." : "Your first shot is ready.",
-      subtitle: model.progress?.firstShot ?? "Send the prefilled message to pair your phone. You can share a draft, a link or a question.") {
+    StepFrame(step: .meet, kicker: "Last step", title: "Finish in Messages.",
+      subtitle: "Tap Text Maya, then send the draft to connect this phone. Maya will reply there.") {
       VStack(alignment: .leading, spacing: 14) {
-        // The moment they're about to have: their "hey" goes out, she types, her real first reply lands by name.
-        HStack {
-          Spacer(minLength: 36)
-          Text("hey")
-            .font(MayaFont.body)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Palette.purple, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .opacity(sent ? 1 : 0)
-        .offset(y: sent ? 0 : 12)
-        .accessibilityLabel("Example text message from you: hey")
-        if sent { MayaTexts(messages: [model.progress?.firstShot != nil ? "I saved your shot list in Today. Send me the rough cut when you like." : MayaExamples.meet(name: model.progress?.firstName)]) }
-        if waiting {
-          HStack(spacing: 10) {
-            ProgressView()
-            Text("Waiting for your text…").font(MayaFont.callout).foregroundStyle(Palette.muted)
+        if let shot = model.progress?.firstShot {
+          VStack(alignment: .leading, spacing: 8) {
+            Label("Your first shot", systemImage: "viewfinder")
+              .font(MayaFont.headline).foregroundStyle(Palette.purple)
+            Text(shot).font(MayaFont.body).foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+            Text("Find the rest of your shot list in Today after you connect.")
+              .font(MayaFont.callout).foregroundStyle(Palette.muted)
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(18).background(Palette.wash, in: RoundedRectangle(cornerRadius: 20))
+          .accessibilityIdentifier("pair.firstShot")
+        } else {
+          Label("Text a draft, a TikTok link or a question whenever you need help.", systemImage: "paperclip")
+            .font(MayaFont.body).foregroundStyle(Palette.ink)
+        }
+        if waiting {
+          Text("Waiting for your text. Keep the code in the draft so Maya can recognize you.")
+            .font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .accessibilityIdentifier("pair.pending")
         }
         Problem(text: problem)
         if model.progress?.beta == true && !model.preview && !Fixtures.enabled {
           PilotFeedbackLink(setup: true)
         }
-      }
-      .task {
-        if reduceMotion { sent = true; return }
-        try? await Task.sleep(for: .milliseconds(500))
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { sent = true }
       }
     } footer: {
       PrimaryButton(title: waiting ? "Open Messages again" : "Text Maya", busy: busy) {
@@ -519,6 +522,7 @@ private struct MeetStep: View {
           busy = true
           let r = await model.meet()
           busy = false
+          guard !Task.isCancelled, model.step == .meet else { return }
           problem = r.problem
           if let link = r.link {
             waiting = true
@@ -528,6 +532,7 @@ private struct MeetStep: View {
           } else if model.preview { waiting = true }
         }
       }
+      .accessibilityIdentifier("pair.open")
       Text(model.progress?.beta == true
         ? "Send to agree to texts from Maya. After setup, up to three check-ins a week, plus replies and requested reminders. Change this in You. Reply STOP anytime. Message and data rates may apply."
         : "By texting Maya you agree to get texts from her. Message and data rates may apply. Reply STOP anytime.")
@@ -687,7 +692,8 @@ private struct NearbyStep: View {
 
   var body: some View {
     StepFrame(step: .nearby, kicker: "Near you", title: NearbyWords.title, subtitle: NearbyWords.subtitle) {
-      MayaTexts(messages: MayaExamples.nearby)
+      Label("Change this any time in Settings.", systemImage: "location")
+        .font(MayaFont.callout).foregroundStyle(Palette.muted)
       Problem(text: problem)
     } footer: {
       PrimaryButton(title: NearbyWords.allow, busy: busy) {

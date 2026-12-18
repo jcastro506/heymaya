@@ -14,7 +14,11 @@ struct RootView: View {
       if let step = OnboardingPreview.step {
         OnboardingGate(preview: step)
       } else if Fixtures.enabled {
-        MainTabs()
+        if ProcessInfo.processInfo.arguments.contains("-MayaWelcome") {
+          WelcomeView()
+        } else {
+          MainTabs()
+        }
       } else {
         authed
       }
@@ -46,14 +50,18 @@ struct RootView: View {
     Group {
       switch auth {
       case .loading:
-        LaunchView()
+        LaunchView(retry: MayaAuthProvider.reconcile)
       case .unauthenticated:
-        WelcomeView()
+        if Clerk.shared.isLoaded && Clerk.shared.session?.status != .active {
+          WelcomeView()
+        } else {
+          LaunchView(retry: MayaAuthProvider.reconcile)
+        }
       case .authenticated:
         if let session = MayaAuthProvider.confirmedSession {
           OnboardingGate().id(session.binding)
         } else {
-          LaunchView()
+          LaunchView(retry: MayaAuthProvider.reconcile)
         }
       }
     }
@@ -69,15 +77,13 @@ struct RootView: View {
         await Nearby.shared.refresh()
       }
     }
-    .task {
-      for await state in convex.authState.values {
-        switch state {
-        case .loading: auth = .loading
-        case .unauthenticated:
-          if auth == .authenticated { MayaAuthProvider.authorizationLost() }
-          auth = .unauthenticated
-        case .authenticated: auth = .authenticated
-        }
+    .onReceive(convex.authState.receive(on: DispatchQueue.main)) { state in
+      switch state {
+      case .loading: auth = .loading
+      case .unauthenticated:
+        if auth == .authenticated { MayaAuthProvider.authorizationLost() }
+        auth = .unauthenticated
+      case .authenticated: auth = .authenticated
       }
     }
   }
@@ -107,11 +113,39 @@ struct MainTabs: View {
   }
 }
 
+/// Give the connection time to recover in place. A delayed response can
+/// still finish setup after the recovery controls appear.
 struct LaunchView: View {
+  let retry: () -> Void
+  var signOut: (() -> Void)? = nil
+  @State private var delayed = false
+  @State private var cycle = 0
+
   var body: some View {
     ZStack {
       Palette.ground.ignoresSafeArea()
-      FlowerMark(size: 64)
+      VStack(spacing: 18) {
+        FlowerMark(size: 64).accessibilityLabel("Opening Maya")
+        if delayed {
+          Text("Still connecting").font(MayaFont.title).foregroundStyle(Palette.ink)
+          Text("Check your connection. Maya will keep trying while you wait.")
+            .font(MayaFont.body).foregroundStyle(Palette.muted)
+          Button("Try again") {
+            delayed = false
+            cycle += 1
+            retry()
+          }
+          .buttonStyle(.borderedProminent)
+          .accessibilityIdentifier("launch.retry")
+          if let signOut { Button("Sign out", action: signOut) }
+        }
+      }
+      .multilineTextAlignment(.center)
+      .padding(24)
+    }
+    .task(id: cycle) {
+      do { try await Task.sleep(for: .seconds(8)) } catch { return }
+      delayed = true
     }
   }
 }

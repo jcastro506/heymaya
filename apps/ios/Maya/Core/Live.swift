@@ -31,15 +31,17 @@ final class Live<T: Decodable & Equatable> {
       .removeDuplicates()
       .values
     do {
-      for try await next in stream { state = .value(next) }
+      for try await next in stream {
+        guard !Task.isCancelled else { return }
+        state = .value(next)
+      }
     } catch {
-      state = .failed(Self.plain(error))
+      if !Task.isCancelled { state = .failed(Self.plain(error)) }
     }
   }
 
-  /// Plain words for the user; the technical detail goes to the console for us.
+  /// Backend errors can include private request details.
   static func plain(_ error: Error) -> String {
-    print("[Live] \(error)")
-    return "Couldn't load this. Pull to try again."
+    "Couldn’t load this. Check your connection and try again."
   }
 }
