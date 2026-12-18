@@ -14,7 +14,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { dayKeyInZone } from "./cadence";
 import { THRESHOLDS } from "../config/thresholds";
 
-export type BudgetKind = "screener" | "writer" | "watch" | "onboarding_watch" | "credits" | "message";
+export type BudgetKind = "screener" | "writer" | "watch" | "onboarding_watch" | "credits" | "message" | "embedding";
 
 export function emptyDay(creatorId: Id<"creators">, day: string): Omit<Doc<"budgets">, "_id" | "_creationTime"> {
   return { creatorId, day, screenerTokens: 0, writerTokens: 0, watches: 0, onboardingWatches: 0, marginalCredits: 0, messages: 0, spentUsd: 0 };
@@ -22,7 +22,8 @@ export function emptyDay(creatorId: Id<"creators">, day: string): Omit<Doc<"budg
 
 /** What a cost event does to the day's row. Pure. */
 export function applyBump(row: Omit<Doc<"budgets">, "_id" | "_creationTime">, kind: BudgetKind, units: number, usd: number): Omit<Doc<"budgets">, "_id" | "_creationTime"> {
-  const next = { ...row, spentUsd: Math.round((row.spentUsd + usd) * 1_000_000) / 1_000_000 };
+  // Single-token costs can be well below one microdollar.
+  const next = { ...row, spentUsd: Math.round((row.spentUsd + usd) * 1e12) / 1e12 };
   if (kind === "screener") next.screenerTokens += units;
   else if (kind === "writer") next.writerTokens += units;
   else if (kind === "watch") next.watches += 1;
@@ -86,6 +87,10 @@ export const today = internalQuery({
 export function kindForCost(vendor: string, purpose: string, resource: string): BudgetKind | null {
   if (vendor === "scrapecreators") return "credits";
   if (vendor === "tavily") return "credits";
+  // Embeddings affect spend only. They are neither generated words nor watches.
+  if (vendor === "gemini" && (purpose === "embed_batch" || purpose === "embed_single")) return "embedding";
+  if (vendor === "openrouter" && purpose === "opportunity_choice") return "screener";
+  if (vendor === "openrouter" && purpose === "first_shot") return "writer";
   // `watch_own` is the one-time catalogue read of THEIR posts; lane watching is the daily cost.
   if (vendor === "gemini" && purpose === "watch_own") return "onboarding_watch";
   if (vendor === "gemini") return /watch|scene|media_kind|read_screenshot|voice/.test(purpose) ? "watch" : "writer";

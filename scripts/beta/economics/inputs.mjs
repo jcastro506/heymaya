@@ -46,6 +46,10 @@ export const PLAN = {
   // for storyboard frames are code limits. They do not cap direct requests.
   scoutLimits: { credits: 60, watches: 8, usd: 0.75 },
   onboardingWatchLimit: 40,
+  firstShot: { input: 1200, maxOutput: 3460 },
+  opportunity: { input: 2500, maxOutput: 3260 },
+  topicCount: 8,
+  // Historical subscription limits, not pilot limits.
   researchPerMonth: 40,
   draftsPerMonth: 30,
   framesPerWeek: 0,
@@ -160,6 +164,27 @@ export const DEFAULTS = {
   tavilyIncluded: 0,
   detailCredits: 1,
   publicReuse: 0,
+  // Average admissions across all watchlists and discovery, per engaged
+  // scout day. Hits consume admissions. Never assume shared handles are
+  // shared posts, or that a valid watch is also a current metrics read.
+  scoutCandidates: 1,
+  scoutMetadataReuse: 0,
+  scoutObservationReuse: 0,
+  // Draft finishes only. Known short clips use higher visual sampling.
+  shortShare: 0.5,
+  shortSeconds: 12,
+  finishFps: 4,
+  finishOutput: 850,
+  // Average model attempts across all arrivals, including offline starts.
+  firstShotAttempts: 0.5,
+  firstShotOutput: 460,
+  weeklyShare: 0.25,
+  choiceShare: 0.5,
+  choiceOutput: 500,
+  extraManualChecks: 0,
+  // Optional public search is off unless explicitly enabled.
+  topicCount: 0,
+  classifierFactor: 1,
   writerFactor: 2,
   retry: 0.05,
   cadence: "current",

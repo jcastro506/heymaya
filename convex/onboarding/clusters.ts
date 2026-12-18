@@ -143,7 +143,7 @@ export const read = internalAction({
     const now = Date.now();
     // Embed only what has no stored vector: each post spends the quota once, ever.
     const need = posts.filter((p) => p.text.length >= 8 && !p.vector);
-    const emb = need.length ? await ctx.runAction(internal.core.embeddings.embedTexts, { texts: need.map((p) => p.text) }) : { vectors: [], failed: 0 };
+    const emb = need.length ? await ctx.runAction(internal.core.embeddings.embedTexts, { creatorId: a.creatorId, texts: need.map((p) => p.text) }) : { vectors: [], failed: 0 };
     const vec = new Map(emb.vectors.map((x) => [x.text, x.values]));
     if (emb.failed > 0) console.error(`[clusters] embedder failed on ${emb.failed} of ${need.length} posts; those stand alone this read and are retried next time`);
     const fresh = need.filter((p) => vec.has(p.text)).map((p) => ({ rowId: p.rowId as Id<"ownPosts">, text: p.text, vector: vec.get(p.text)! }));

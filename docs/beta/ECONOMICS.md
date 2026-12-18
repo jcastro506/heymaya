@@ -6,11 +6,11 @@
 
 The decision depends on the following three findings from the model.
 
-- At 1,000 paying members, a conditional 15% Apple commission and bulk research credits, the estimated cost including reserves is **$6.64 per seat**. A $29.99 price leaves **62.9% of gross billings** after modeled payment fees and service costs. The planning target is 60%. At $24.99 the same workload leaves 58.4%. Choose that lower price if demand warrants it and service cost falls to **$6.2475 or less** per payer.
-- With the standard first-year 30% Apple commission, $29.99 leaves **47.9%**. A 60% target permits just **$2.999** of service cost. Confirm the route and eligibility before promising a margin. The mathematical $66.40 target price in that case is an affordability warning.
-- The long tail matters more than a cheaper writer. A mix with 5% extreme use and 20% heavy use drops the modeled margin to **45.4%**. Slowing background work alone lifts it to 47.5%. If this mix materializes, review optional spending and quality with creators before charging. Keep direct help, consent, export, deletion and support available.
+- At 1,000 paying members, a conditional 15% Apple commission and bulk research credits, the estimated cost including reserves is **$6.94 per seat**. A $29.99 price leaves **61.9% of gross billings** after modeled payment fees and service costs. The planning target is 60%. At $24.99 the same workload leaves 57.2%. Choose that lower price if demand warrants it and service cost falls to **$6.2475 or less** per payer.
+- With the standard first-year 30% Apple commission, $29.99 leaves **46.9%**. A 60% target permits just **$2.999** of service cost. Confirm the route and eligibility before promising a margin. The mathematical $69.39 target price in that case is an affordability warning.
+- The long tail matters more than a cheaper writer. A mix with 5% extreme use and 20% heavy use drops the modeled margin to **44.8%**. Slowing background work alone lifts it to 47.9%. If this mix materializes, review optional spending and quality with creators before charging. Keep direct help, consent, export, deletion and support available.
 
-All figures below are conditional estimates in US dollars. This revision was calculated on December 17, 2026 UTC. No invoices, production account records or private messages were read.
+All figures below are conditional estimates in US dollars. This revision was calculated on December 18, 2026 UTC. No invoices, production account records or private messages were read.
 
 ## First month of the free experiment
 
@@ -18,27 +18,29 @@ A 30-day window beginning December 17 starts with five people, reaches 15 on day
 
 | Admissions | Monthly service with reserves | Cash with Apple membership paid | Cash if Apple membership due |
 | --- | ---: | ---: | ---: |
-| Five throughout | $418.61 | $448.67 | $547.67 |
-| Fifteen throughout | $484.95 | $497.63 | $596.63 |
-| Staged 5 → 15 → 50 | **$696.78** | **$710.78** | **$809.78** |
-| Fifty from day one | $738.58 | $737.44 | $836.44 |
-| Fifty heavy users from day one | $1,354.88 | $1,358.65 | $1,457.65 |
+| Five throughout | $419.73 | $449.65 | $548.65 |
+| Fifteen throughout | $488.30 | $500.57 | $599.57 |
+| Staged 5 → 15 → 50 | **$706.70** | **$719.57** | **$818.57** |
+| Fifty from day one | $749.76 | $747.24 | $846.24 |
+| Fifty heavy users from day one | $1,372.28 | $1,373.28 | $1,472.28 |
 
-The staged case includes 1,235 creator-days, about 1,170 source minutes, 26 GB of private uploads and 7,185 inbound and outbound parts. These are workload assumptions. Its $696.78 comprises $338.25 of recurring prices, $258.53 of modeled usage and $100 of reserves. For the same assumptions without the $260 phone plan and $25 contact reserve, the remaining service allocation is $411.78. Add the complete phone quote once it is available. The 50-person pilot has zero revenue. A margin percentage and break-even price do not apply.
+The staged case includes 1,235 creator-days, about 1,380 source minutes, 26 GB of private uploads and 7,185 inbound and outbound parts. These are workload assumptions. Its $706.70 comprises $338.25 of recurring prices, $268.45 of modeled usage and $100 of reserves. For the same assumptions without the $260 phone plan and $25 contact reserve, the remaining service allocation is $421.70. Add the complete phone quote once it is available. The 50-person pilot has zero revenue. A margin percentage and break-even price do not apply.
 
 **Proposed operating envelope** — Set aside $900 for the staged month once supplier terms are confirmed. Review the projection at $630 and again at $765. If the projected cash need exceeds $900, hold new admissions, investigate unknown costs and reduce low-value background refreshes first. Keep already promised work available. This is a suggested operating decision, with no automatic stop or spending authorization. The heavy case shows how easily the envelope could be exceeded. The estimate excludes team time, support labor, taxes and other unpriced items below.
 
-The staged forecast uses about 38,165 research credits. Two retail packs leave 11,834 credits after rounding up expected use. Exceeding that balance would require another $47. Carry unused credits forward and check the balance before onboarding the next group.
+The staged forecast uses about 38,770 research credits. Two retail packs leave 11,229 credits after rounding up expected use. Exceeding that balance would require another $47. Carry unused credits forward and check the balance before onboarding the next group.
 
 ## Reproduce and change the assumptions
 
-The [command](../../scripts/beta/economics/index.mjs) uses local arithmetic only. It accepts typed flags, rejects unknown fields, and reads no account or environment data. Run from the repository root with Node 22. The default report contains 48 service cases, nine cache comparisons and seven price points.
+The [command](../../scripts/beta/economics/index.mjs) uses local arithmetic only. It accepts typed flags, rejects unknown fields, and reads no account or environment data. Run from the repository root with Node 22. The default report contains 59 service cases, nine cache comparisons and seven price points.
 
 ```sh
 node scripts/beta/economics/index.mjs
 node scripts/beta/economics/index.mjs --help
 node scripts/beta/economics/index.mjs --channel=pilot --json
 node scripts/beta/economics/index.mjs --people=1000 --channel=apple15 --pack=bulk --price=29.99 --json
+node scripts/beta/economics/index.mjs --people=1000 --channel=apple15 --pack=bulk --scoutCandidates=2 --scoutMetadataReuse=0.25 --scoutObservationReuse=0.75
+node scripts/beta/economics/index.mjs --people=50000 --channel=apple30 --pack=bulk --profile=tail --topicCount=8
 node scripts/beta/economics/index.mjs --people=200 --profile=heavy --newShare=0.5 --phoneQuote=620
 node_modules/.bin/vitest run tests/beta/economics --maxWorkers=1 --minWorkers=1
 ```
@@ -53,29 +55,29 @@ In this section every seat pays $29.99 a month unless indicated. The comparison 
 
 | Seats | Credit purchase | Monthly service | Cost per seat | Margin on gross | Break-even price | Price for 60% |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 50 | Retail | $742.91 | $14.86 | 35.5% | $17.49 | $59.44 |
-| 50 | Bulk | $702.47 | $14.05 | 38.2% | $16.53 | $56.20 |
-| 200 | Retail | $1,739.02 | $8.70 | 56.0% | $10.23 | $34.79 |
-| 200 | Bulk | $1,588.46 | $7.94 | 58.5% | $9.35 | $31.77 |
-| 1,000 | Retail | $7,347.53 | $7.35 | 60.5% | $8.65 | $29.40 |
-| 1,000 | Bulk | $6,639.36 | $6.64 | 62.9% | $7.82 | $26.56 |
-| 2,500 | Bulk | $15,844.66 | $6.34 | 63.9% | $7.46 | $25.36 |
+| 50 | Retail | $757.87 | $15.16 | 34.5% | $17.84 | $60.63 |
+| 50 | Bulk | $716.78 | $14.34 | 37.2% | $16.87 | $57.35 |
+| 200 | Retail | $1,798.87 | $8.99 | 55.0% | $10.59 | $35.98 |
+| 200 | Bulk | $1,645.70 | $8.23 | 57.6% | $9.69 | $32.92 |
+| 1,000 | Retail | $7,659.60 | $7.66 | 59.5% | $9.02 | $30.64 |
+| 1,000 | Bulk | $6,938.40 | $6.94 | 61.9% | $8.17 | $27.76 |
+| 2,500 | Bulk | $16,594.22 | $6.64 | 62.9% | $7.81 | $26.56 |
 
-The 1,000-seat bulk case includes $4,731.11 of variable costs, $338.25 of recurring prices and $1,570 of reserves. Underlying usage is about 799,292 research credits, 21,763 source minutes, 635 GB of private uploads and 171,200 phone parts. Expected cost by provider is shown below. Values use unrounded inputs, so displayed components can differ by cents.
+The 1,000-seat bulk case includes $5,030.15 of variable costs, $338.25 of recurring prices and $1,570 of reserves. Underlying usage is about 813,992 research credits, 26,863 source minutes, 635 GB of private uploads and 171,200 phone parts. Expected cost by provider is shown below. Values use unrounded inputs, so displayed components can differ by cents.
 
 | Item | Monthly allocation |
 | --- | ---: |
-| OpenRouter text models and card funding | $2,561.23 |
-| Direct Gemini video and embeddings | $791.34 |
-| ScrapeCreators | $794.50 |
-| Tavily | $64.68 |
+| OpenRouter text models and card funding | $2,544.62 |
+| Direct Gemini video and embeddings | $1,109.77 |
+| ScrapeCreators | $809.11 |
+| Tavily | $34.44 |
 | Zernio, 200 connections | $418.00 |
-| Convex overages | $101.37 |
+| Convex overages | $114.22 |
 | Convex, Vercel, Clerk, Apple membership and first phone line | $338.25 |
 | Contact and extra line reserves | $1,020.00 |
 | Additional variable and fixed reserves | $550.00 |
 
-Holding that full workload fixed, **261 payers** cover the service budget and **886 payers** meet the 60% target. This answers how many of the same 1,000 people would need to pay. Shrinking the cohort also changes its costs. At 85% paying, the model leaves 59.0%. At 100% paying the remaining allowance for any extra cost is $858.14 per month. A complete phone invoice above **$2,138.14** breaches the target if everything else stays constant.
+Holding that full workload fixed, **273 payers** cover the service budget and **926 payers** meet the 60% target. This answers how many of the same 1,000 people would need to pay. Shrinking the cohort also changes its costs. At 85% paying, the model leaves 57.8%. At 100% paying the remaining allowance for any extra cost is $559.10 per month. A complete phone invoice above **$1,839.10** breaches the target if everything else stays constant.
 
 ### Maximum service budget per paying member
 
@@ -91,7 +93,7 @@ For a 60% target, multiply the sticker price by 40% less the channel percentage,
 
 Margin on gross equals billings minus channel fees and the service allocation, divided by gross billings. The service allocation includes variable usage, recurring commitments and the explicitly labeled reserves. `marginBeforeFixed` additionally shows contribution before fixed commitments, extra line capacity and fixed reserves. The minimum price for a target is service cost per payer plus the flat payment fee, divided by one minus the percentage fee and target. Round minimum prices **up** to whole cents. A zero or negative denominator gives no attainable price. Taxes, refunds, acquisition and other unpriced costs remain separate.
 
-For the same 1,000-seat bulk workload at $29.99, the model yields 47.9% under standard first-year Apple terms, 62.9% at the lower Apple rate and 73.3% with the modeled web fees. These cases do not stack fees. At $19.99 the estimates are 36.8%, 51.8% and 61.7% respectively.
+For the same 1,000-seat bulk workload at $29.99, the model yields 46.9% under standard first-year Apple terms, 61.9% at the lower Apple rate and 72.3% with the modeled web fees. These cases do not stack fees. At $19.99 the estimates are 35.3%, 50.3% and 60.2% respectively.
 
 ## Workload and risk
 
@@ -103,41 +105,74 @@ These are invented frequencies for stress testing. A creator may behave differen
 | Ordinary public lookups per text | 1 | 2 | 3 | 4 |
 | Own posts and public links | 6 + 2 | 14 + 6 | 40 + 25 | 90 + 90 |
 | Draft requests × clips | 1 × 2 | 5 × 2 | 20 × 3 | 60 × 4 |
-| Seconds per video | 20 | 35 | 60 | 120 |
+| Seconds per video outside the short draft group | 20 | 35 | 60 | 120 |
 | Private MB per clip | 15 | 35 | 80 | 140 |
 | New member catalogue videos, once | 4 | 12 | 25 | 40 |
-| Web lookups and brand research credits | 1 + 0 | 4 + 4 | 20 + 20 | 60 + 40 |
+| Web credits and manual Deals checks | 1 + 0 | 4 + 4 | 20 + 20 | 60 + 40 |
 | Requested pitch drafts | 0 | 1 | 8 | 30 |
 | Scout passes and proactive contacts | 8 + 1 | 18 + 4 | 28 + 10 | 30 + 15 |
-| Monthly cost per seat at 1,000 homogeneous seats, bulk | $3.57 | $6.73 | $21.06 | $79.01 |
-| Margin under the conditional 15% rate | 73.1% | 62.5% | 14.8% | −178.5% |
+| Monthly cost per seat at 1,000 homogeneous seats, bulk | $3.72 | $7.15 | $21.59 | $76.23 |
+| Margin under the conditional 15% rate | 72.6% | 61.1% | 13.0% | −169.2% |
 
 The mixed case is 50% light, 40% typical and 10% heavy. The tail case is 40% light, 35% typical, 20% heavy and 5% extreme. A small population uses expected shares including fractional demand. One account and one contact are assumed per seat. Utilization scales direct participation. Scheduled discovery and connected accounts persist even when some members are silent. Confirm actual eligibility, including app-only users, before extrapolating. The 50-seat rehearsal and this projection use different assumptions.
 
-Changing one assumption at a time from the $6,639.36 comparison case gives these results.
+Changing one assumption at a time from the $6,938.40 comparison case gives these results.
 
 | Change | Monthly service | Margin | What to investigate |
 | --- | ---: | ---: | --- |
-| Only half initiate work | $4,814.66 | 68.9% | Background reads for dormant accounts |
-| Every person is new | $7,047.10 | 61.5% | Catalogue watch volume and extra lines for the peak day |
-| All analytics accounts connect | $7,439.36 | 60.2% | Billed connections and disconnections |
-| Permanent downloads for every available video | $6,822.24 | 62.3% | Credits charged per endpoint |
-| Discounted writer rates persist | $5,376.61 | 67.1% | Actual route and promotion expiry |
-| Billed repeat work rises from 5% to 25% | $7,314.81 | 60.6% | Failures with missing usage, timeout and fallback charges |
-| Half of eligible public links can reuse a watch | $6,559.50 | 63.1% | Source validity and successful cache reuse |
-| Three times the hosting usage assumptions | $7,083.65 | 61.4% | Egress, storage, actions and database I/O |
-| $2 contact reserve instead of $0.50 | $8,139.36 | 57.9% | Written terms for the active contact pool |
-| Proposed reduction in discretionary work | $6,135.54 | 64.5% | Effect on the usefulness and freshness of suggestions |
+| Only half initiate work | $4,958.11 | 68.5% | Background reads for dormant accounts |
+| Every person is new | $7,348.74 | 60.5% | Catalogue watch volume and extra lines for the peak day |
+| All analytics accounts connect | $7,738.40 | 59.2% | Billed connections and disconnections |
+| Permanent downloads for every available video | $7,253.05 | 60.8% | Credits charged per endpoint |
+| Discounted writer rates persist | $5,684.01 | 66.0% | Actual route and promotion expiry |
+| Billed repeat work rises from 5% to 25% | $7,631.46 | 59.6% | Failures with missing usage, timeout and fallback charges |
+| Half of eligible public links can reuse a watch | $6,858.25 | 62.1% | Source validity and successful cache reuse |
+| Three times the hosting usage assumptions | $7,410.73 | 60.3% | Egress, storage, actions and database I/O |
+| $2 contact reserve instead of $0.50 | $8,438.40 | 56.9% | Written terms for the active contact pool |
+| Proposed reduction in discretionary work | $6,264.29 | 64.1% | Effect on the usefulness and freshness of suggestions |
 
-The adverse combination uses the tail mix, all distinct active handles, retail credits, 50% new, 75% connected, four times average peak load, 25% extra billed work, three times hosting, the $2 contact reserve and a 30% Apple fee. Estimated monthly service is $19,840.75. The 3.8% margin before acquisition becomes a **$4,847.75 shortfall** after allowing $12 each for 500 new accounts. In the comparison case, the same acquisition assumption costs $1,200 for 100 arrivals. No paid acquisition is assumed in the baseline. The actual cost of acquisition, churn and lifetime value remain unknown.
+The adverse combination uses the tail mix, all distinct active handles, retail credits, 50% new, 75% connected, four times average peak load, 25% extra billed work, three times hosting, the $2 contact reserve and a 30% Apple fee. Estimated monthly service is $20,108.09. The 3.0% margin before acquisition becomes a **$5,115.09 shortfall** after allowing $12 each for 500 new accounts. In the comparison case, the same acquisition assumption costs $1,200 for 100 arrivals. No paid acquisition is assumed in the baseline. The actual cost of acquisition, churn and lifetime value remain unknown.
+
+### What changed for this build
+
+The following amounts are **already included** in the 1,000-seat bulk comparison when the feature is on. Each is a volume estimate. A provider attempt, a creator request and a delivered message can have very different counts.
+
+| Feature | Planning assumption | Estimated monthly effect |
+| --- | --- | ---: |
+| [First shot](../../convex/onboarding/starter.ts) | 0.5 custom model calls per arrival, 1,200 input and 460 output tokens. Familiar options work locally. | $0.26 before funding fees |
+| [Draft finish](../../convex/agent/finish.ts) | 5,500 of 11,000 clips are 12 seconds long. Four visual samples each second on those clips. | $77.26 more than the same clips at one frame per second |
+| [Public examples](../../convex/agent/publicWatch.ts) | One fresh candidate per engaged scout day, across discovery and watchlists combined | $350.51 above the no-example case, including reads and hosting |
+| Optional Deals ranking | Half the manual and opted-in scheduled checks need a small model, about 2,336 calls at 2,500 input and 500 total output tokens | $0.46 before funding fees |
+| [Shared topic search](TOPIC_SEARCH.md) | Off by default. Up to eight exact public searches per deployment per rolling day if enabled. | $0 off or up to $1.92 at basic rates in 30 days |
+
+**Drafts.** Only private `watch_finish` videos with a known duration up to 15 seconds get the higher frame rate. A shorter clip does not multiply its audio, uploads, prompt, outputs or watch count. A billed fallback inherits the same sampling request. `--shortShare=0.5 --shortSeconds=12 --finishFps=4 --finishOutput=850` sizes the default. With every draft set to 15 seconds and 3,200 output tokens, modeled service rises to $7,179.43. Count a follow-up that reuses the same draft card as a conversation only. Measure actual provider tokens and outcomes before extrapolating a frame count to a bill.
+
+**First shots and Deals.** `--firstShotAttempts` is an average across arrivals. The separate onboarding allowance is retained for anyone who subsequently connects a catalogue. A 460-token answer budget plus reasoning permits 3,460 generated tokens. At that limit, 1,000 custom starts cost $27.75 at the planning rate. The Deals estimate also includes one choice at most per eligible check, only when verified candidates leave a useful question unresolved. Assume 25% opt into weekly checks, equivalent to 30/7 checks per month for participants, in addition to manual checks. `--choiceShare=0` removes ranking without removing the underlying checks. Pilot pitch templates incur no separate writing call. The forecast charges neither model route an automatic retry.
+
+At the listed GLM rate, 90 choices per person over 30 days, each using 2,500 input tokens and the full 260 plus 3,000 output allowance, would cost $63.44 across 1,000 creators. That is a stress test for three daily choices. Only the service can enforce a frequency limit. With `--classifierFactor=6` for alternate small-model pricing on all primary decisions, the ordinary mixed service estimate is $7,108.25. These are estimates of model usage. They exclude any separate verification bandwidth beyond the hosting reserve.
+
+**Shared search.** One [basic request](https://docs.tavily.com/documentation/api-credits) costs one credit at $0.008. With `--topicCount=8`, the calculator reserves the smaller of daily checks and eight credits per deployment, with no retry uplift. It applies any free allocation once across both general web usage and topic search. A warm topic cannot create a second creator charge. Cache resets, multiple deployments or an unexpected vendor tariff can exceed this estimate.
 
 ### Limits and proposed reductions
 
-The [scout gate](../../convex/scout/gate.ts) considers [daily thresholds](../../convex/config/thresholds.ts) of $0.75, eight watches and 60 marginal credits. A catalogue read can watch up to [40 videos](../../convex/onboarding/watch.ts). Its dedicated watch counter does not consume the ordinary watch allowance, though attributed spend still matters. The current brand allowance includes up to 40 research actions and 30 drafts a month. Storyboard generation is off. Contact rules also restrict starts. These checks do **not** imply a $22.50 ceiling on total monthly service. Replies, shared reads, provider commitments and some failures can outlive that estimate.
+The [scout gate](../../convex/scout/gate.ts) considers [daily thresholds](../../convex/config/thresholds.ts) of $0.75, eight watches and 60 marginal credits. A catalogue read can watch up to [40 videos](../../convex/onboarding/watch.ts). Its dedicated watch counter does not consume the ordinary watch allowance, though attributed spend still matters. Only the older Partner subscription has a 40-research and 30-draft allowance. Pilot Deals checks and templates are modeled independently. Storyboard generation is off. Contact rules also restrict starts. These checks do **not** imply a $22.50 ceiling on total monthly service. Replies, shared reads, provider commitments and some failures can outlive that estimate.
 
 The forecast keeps full stated demand visible and does not assume threshold savings. The hypothetical `--cadence=conserve` halves active watch and own-post checks to twice a day, limits searches to two daily slots, caps discretionary scout passes at eight a month and halves other background lookups. It preserves requested texts, draft work, linked examples, brand requests and new account catalogues. This option changes no runtime behavior. Verify quality and freshness before adopting any change. Never use a budget to ignore STOP or silently drop a request.
 
 ## Value of the shared research cache
+
+Use a maximum of two public candidates per engaged scout day across both discovery and watchlists. A hit uses one of those slots. Estimate the number admitted **before** reuse. An exact match can avoid a new [source lookup](../../convex/agent/publicWatch.ts) for 15 minutes and a new observation for 24 hours. A creator arriving 20 minutes after another can therefore require a new metadata read and still use the existing observation. A changed author, video, snapshot, prompt or model invalidates reuse. The calculator assumes valid, playable sources and reserves for billed extra work. It adds one detail credit per fresh lookup, no transcript credits and no new message per example.
+
+| Combined admissions per engaged day | Metadata hits | Observation hits | New lookups | New watches | Monthly service | Margin |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | — | — | 0 | 0 | $6,587.89 | 63.0% |
+| One | 0% | 0% | 14,000 | 14,000 | $6,938.40 | 61.9% |
+| Two | 0% | 0% | 28,000 | 28,000 | $7,288.92 | 60.7% |
+| Two | 25% | 75% | 21,000 | 7,000 | $6,778.64 | 62.4% |
+
+These 1,000-seat cases use `--scoutCandidates`, `--scoutMetadataReuse` and `--scoutObservationReuse`. Source counts precede retries. Enter reuse fractions measured across exact matching requests, including earlier requests from another creator or an explicit link. Charge the cold observation to its first request only. `--publicReuse` controls the observation hit fraction for explicit links. A shared account roster alone establishes no clip hit rate.
+
+At 50,000 paid seats with topics enabled, one fresh candidate per engaged scout day and a 30% Apple fee, the mixed model estimates **$6.56 per seat and 48.1% margin**. The heavier mix estimates **$11.82 and 30.6%**. Both fall short of 60% under that fee assumption. This is an arithmetic sensitivity test. Carrier capacity, provider quotas, enterprise pricing and a real distribution of requests remain unverified.
 
 The [scale fixture](../../scripts/beta/local/qaScale.ts.template) has 2,500 creators with four watchlist entries each. The [scheduler](../../convex/crons.ts) checks active handles every six hours. [Quiet accounts](../../convex/lib/discovery.ts) qualify for daily checks once previously sampled and silent for 21 days or missing a posting date. These calculations count successful demand for one public page per distinct handle at each eligible check. They exclude all other work and any retries.
 
@@ -153,13 +188,13 @@ Separate monthly allowances cover four own-post polls per person per day and up 
 
 ## Supplier assumptions and open quotes
 
-Official prices reviewed December 17, 2026 UTC. Public lists can change and a signed agreement can differ. The calculations use expected use and explicit reserves. `settledCostUsd` and `settledMargin` remain null. A known zero, an unpriced failure and a prepaid purchase mean different things.
+Official prices reviewed December 17, 2026 UTC, with Gemini video and embedding rates, GLM, the primary writer and basic search rechecked December 18. Public lists can change and a signed agreement can differ. The calculations use expected use and explicit reserves. `settledCostUsd` and `settledMargin` remain null. A known zero, an unpriced failure and a prepaid purchase mean different things.
 
 ### Messaging and public research
 
 - [Linq Business](https://linqapp.com/pricing) lists $260 a month with a dedicated line. Core messaging is contact-based with unlimited messages. The included contact count, definition of a billable contact, extra lines, attachments, minimums, taxes and enterprise terms for Maya are unverified. Linq’s [FAQ](https://docs.linqapp.com/channel/imessage/guides/resources/faq/) describes 30 messages per phone pair per minute and recommends staying below 7,000 total daily messages per line. The forecast uses a planning threshold of 5,000 daily parts per line at twice the busiest expected day. It estimates one inbound per question, link, edit or pairing, 1.4 outbound parts per answer or finding and two per greeting. This cannot test intra-minute bursts or carrier approval.
 - The additional $0.50 per contact and $260 per line beyond the first are hypothetical reserves. `--phoneQuote` replaces the entire phone amount. If the actual provider changes, price that route separately. [Claw Agency](https://www.clawmessenger.com/agency) lists $199 monthly per line with 1,000 messages, $0.005 per extra message and $250 setup. Product deployment may require a [separate agreement](https://www.clawmessenger.com/pricing). The default forecast uses Linq only.
-- [ScrapeCreators](https://scrapecreators.com/pricing) has non-expiring prepaid packs. Retail is $47 for 25,000 credits, or $0.00188 per credit. Bulk is $497 for 500,000, or **$0.000994**. Custom terms for million-credit volumes need a quote. No signup bonus is counted. Cash rounds up to full packs after `--openingCredits`. Monthly usage charges each consumed credit at the selected rate. At 50 paid seats, bulk reduces service by about $40 but raises first-month cash from $743 to $1,146 when starting with no balance.
+- [ScrapeCreators](https://scrapecreators.com/pricing) has non-expiring prepaid packs. Retail is $47 for 25,000 credits, or $0.00188 per credit. Bulk is $497 for 500,000, or **$0.000994**. Custom terms for million-credit volumes need a quote. No signup bonus is counted. Cash rounds up to full packs after `--openingCredits`. Monthly usage charges each consumed credit at the selected rate. At 50 paid seats, bulk reduces service by about $41 but raises first-month cash from $756 to $1,159 when starting with no balance.
 - [Profile pages](https://docs.scrapecreators.com/v3/tiktok/profile/videos/) and [keyword searches](https://docs.scrapecreators.com/v1/tiktok/search/keyword/) are one credit. [Comment pages](https://docs.scrapecreators.com/v1/tiktok/video/comments/) may cost zero when empty. The [video endpoint](https://docs.scrapecreators.com/v2/tiktok/video/) lists one credit for a plain request and higher costs for permanent media downloads. The [adapter](../../convex/integrations/scrapeCreators/platforms/tiktok.ts) passes the URL. Use **one credit by default** for that request. The `--detailCredits=10` stress case assumes `download=true` with media available for every detail. Reconcile [endpoint estimates](../../convex/integrations/scrapeCreators/platforms/cross.ts) against the returned `credits_charged` and provider statements. The model prices one detail per linked, newly posted or catalogue video. It allows two extra ordinary reads per link or own post, three per onboarding and a profile-dependent research allowance. It does not routinely schedule expensive audience or paid transcript jobs.
 - [Tavily](https://docs.tavily.com/documentation/api-credits) pay-as-you-go is $0.008 per credit. A basic search costs one. The published basic extraction rate is one per five successful URLs. The model reserves one per search or separate extract, matching [the app allowance](../../convex/agent/web.ts). Set `--tavilyIncluded=1000` only if that monthly free allowance remains available to the modeled workload.
 - [Zernio Social](https://docs.zernio.com/pricing/social) charges progressively per connected account. The first two are free, then $6 through ten, $3 through 100 and $1 thereafter with no published cap. The [server estimate](../../convex/config/costs.ts) now also continues past 2,000. Tests compare both implementations through 10,000 accounts. Check the actual initial credit, parked connections and terms. The scenario uses one TikTok account per connected creator and no X or messaging charges from Zernio.
@@ -174,11 +209,11 @@ The [registry](../../convex/agent/registry.ts) selects the model. Production sho
 | [GLM 5.3 Flash](https://openrouter.ai/z-ai/glm-5.3-flash) for small decisions | $0.042 / $0.184 | Model fallbacks split two thirds [DeepSeek V4 Flash](https://openrouter.ai/deepseek/deepseek-v4-flash) at $0.06986 / $0.1397 and one third [GPT OSS 120B](https://openrouter.ai/openai/gpt-oss-120b) at $0.03 / $0.15. Routing can change the actual bill. |
 | [Direct Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) for detailed watches | $0.75 / $3.75 through December 31, 2026, then $1.50 / $7.50 | Apply the announced change by UTC service date, including within a staged month. |
 | [Direct Gemini 3.1 Flash Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) for sampling and fallback | $0.25 / $1.50 with $0.50 audio input | Estimate 60% of initial catalogue work with Lite. Other watches default to detail. |
-| [Gemini Embedding 2](https://ai.google.dev/gemini-api/docs/pricing#gemini-embedding-2) | $0.20 per million text tokens | Allow 500 tokens per text, linked post, edit, own post and catalogue item. Actual retrieval volume needs metering. |
+| [Gemini Embedding 2](https://ai.google.dev/gemini-api/docs/pricing#gemini-embedding-2) | $0.20 per million text tokens | Allow 500 tokens per text, linked post, edit, own post and catalogue item. Track actual token counts and unpriced attempts in the ledger. |
 
-[OpenRouter’s Standard card fee](https://openrouter.ai/docs/faq) is 5.5% with a minimum of $0.80 per purchase. Assume one monthly funding transaction. A more expensive business plan, multiple small purchases, routing changes, unreported failures, tax and prompt caching need separate measurement. No token caching credit is assumed. [Google’s video guide](https://ai.google.dev/gemini-api/docs/video-understanding) motivates the sizing proxy of 70 or 258 visual tokens plus 32 audio tokens per second, with 650 prompt tokens and 500 or 850 output tokens per clip. Actual sampling, rescaling, audio and usage metadata vary.
+[OpenRouter’s Standard card fee](https://openrouter.ai/docs/faq) is 5.5% with a minimum of $0.80 per purchase. Assume one monthly funding transaction. A more expensive business plan, multiple small purchases, routing changes, unreported failures, tax and prompt caching need separate measurement. No token caching credit is assumed. [Google’s video guide](https://ai.google.dev/gemini-api/docs/video-understanding) motivates the sizing proxy of 66 low-resolution or 258 standard visual tokens per frame plus 32 audio tokens per second, with 650 prompt tokens and 500 or 850 output tokens per clip. Actual sampling, rescaling, audio and usage metadata vary.
 
-A text reply is modeled at 10,500 input and 500 output tokens. Allow one rewrite in 213 of 661 cases, one tool follow-up in 15% and three small decisions per text. The [historical measurement](../CREATOR_COGS_MODEL.md) covered 3,905 development ledger rows from September 2026, mostly evaluation work. Its $0.00789 reply price and rewrite rate inform sizing. The model uses current routes and explicit token assumptions. Further parameters for recommendations, weekly work, pitch drafts and cold starts are in [demand](../../scripts/beta/economics/model.mjs). The retry assumption charges the primary and budgets an extra fallback on 5% of modeled calls, including extra paid lookup volume. Real attempts can cost less or more.
+A text reply is modeled at 10,500 input and 500 output tokens. Allow one rewrite in 213 of 661 cases, one tool follow-up in 15% and three small decisions per text. The [historical measurement](../CREATOR_COGS_MODEL.md) covered 3,905 development ledger rows from September 2026, mostly evaluation work. Its $0.00789 reply price and rewrite rate inform sizing. The model uses current routes and explicit token assumptions. Further parameters for recommendations, weekly work, Deals choices and cold starts are in [demand](../../scripts/beta/economics/model.mjs). The retry assumption charges the primary and budgets an extra fallback on 5% of ordinary calls, including extra paid lookup volume. Custom first shots, Deals ranking, approved topic searches and embeddings have separate volume assumptions. Real attempts can cost less or more.
 
 ### Payments, hosting and missing costs
 
@@ -189,6 +224,10 @@ A text reply is modeled at 10,500 input and 500 output tokens. Allow one rewrite
 - Reserve $50 fleet-wide for monitoring, CI, domain and email, and another $0.50 per seat for miscellaneous service variance. These estimates cannot account for unmeasured labor. Verify actual bills, provider commitments and all variable units. A local compose handoff assumes no background mailbox service. New Gmail API access, security reviews, relay servers, additional media generation, higher limits, paid support or a different message provider each require an updated quote.
 
 ## Evidence and monthly review
+
+[Operator accounting](../../convex/core/opsReport.ts) reports a fixed set of purpose groups. These partition the same ledger as the vendor and cohort views. Never add the views together. A partial scan or an identified group below five suppresses the purpose breakdown. Cached prompt tokens are included in the input count. Attempted seconds include retries and exclude missing durations. `watch_public` combines shared link and discovery attempts. The ledger alone cannot measure hits, billed FPS or distinct watches. Use the [cache tests](CACHE.md) and aggregate cache outcomes for that comparison.
+
+The [embedding client](../../convex/core/embeddings.ts) records each synchronous batch or individual attempt once, including failed and partial batches. Use [reported prompt tokens](https://aistudio.google.com/api-reference/embeddings) and the standard [text embedding rate](https://aistudio.google.com/docs/pricing#gemini-embedding-2). Missing or invalid counts stay unpriced. Daily spend includes embedding costs without incrementing writer or watch counters. Provider response bodies, inputs, keys and thrown error strings stay out of the embedding logs and ledger. A ledger write failure can still leave a gap, so reconcile vendor totals before making financial decisions.
 
 Run [the unit tests](../../tests/beta/economics/economics.test.ts) and [the ledger comparison](../../tests/beta/economics/ledger.test.ts) after a rate or routing change. They compare the published bands, rounded pack boundaries, dated direct pricing, sizing, margins, channel math and sensitivity controls. They also insert the individual figures from an [eight-second development edit](PROGRESS.md) into an isolated database using the real expense mutation. Its watch estimate of $0.0022695 and two reported charges of $0.004245 and $0.0003931875 total **$0.0069076875**. A separate [public watch probe](CACHE.md) at 739 input and 298 output tokens reconciles to $0.00167175 at December rates. These are calibration checks on synthetic material.
 

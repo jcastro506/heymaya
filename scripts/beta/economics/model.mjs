@@ -26,8 +26,19 @@ export function scenario(options = {}) {
     typeof c.stagger === "boolean" && (!c.stagger || (free && c.people === 50 && c.newShare === 1)),
     "Staggering requires 50 new pilot seats",
   );
-  for (const field of ["utilization", "payerShare", "newShare", "zernioShare", "publicReuse", "retry"])
+  for (const field of ["utilization", "payerShare", "newShare", "zernioShare", "publicReuse", "retry",
+    "shortShare", "weeklyShare", "choiceShare", "scoutMetadataReuse", "scoutObservationReuse"])
     inRange(c[field], 0, 1, field);
+  inRange(c.scoutCandidates, 0, 2, "scoutCandidates");
+  inRange(c.shortSeconds, 1, 15, "shortSeconds", true);
+  inRange(c.finishFps, 1, 4, "finishFps", true);
+  inRange(c.finishOutput, 1, 3200, "finishOutput", true);
+  inRange(c.firstShotAttempts, 0, 10, "firstShotAttempts");
+  inRange(c.firstShotOutput, 1, PLAN.firstShot.maxOutput, "firstShotOutput", true);
+  inRange(c.choiceOutput, 1, PLAN.opportunity.maxOutput, "choiceOutput", true);
+  inRange(c.extraManualChecks, 0, 90, "extraManualChecks");
+  inRange(c.topicCount, 0, PLAN.topicCount, "topicCount", true);
+  inRange(c.classifierFactor, 1, 6, "classifierFactor");
   check(free ? c.payerShare === 0 : Math.round(c.people * c.payerShare) > 0, "Invalid payer share");
   check([1, 10].includes(c.detailCredits), "Expected 1 or 10 detail credits");
   check(Object.hasOwn(MIX, c.profile), "Unknown demand mix");
@@ -59,11 +70,11 @@ export function scenario(options = {}) {
 
 // Durations are sizing assumptions. Real billing uses model-reported token
 // counts, including thought tokens. No expected prompt-cache discount.
-function observation(seconds, detail, date) {
-  const visual = (detail ? 258 : 70) * seconds;
+function observation(seconds, date, { lite = false, low = false, fps = 1, output = 850 } = {}) {
+  const visual = (low ? 66 : 258) * seconds * fps;
   const audio = 32 * seconds;
-  const model = detail ? "gemini-3.8-flash" : "gemini-3.1-flash-lite";
-  return tokenPrice(model, 650 + visual + audio, detail ? 850 : 500, audio, date);
+  const model = lite ? "gemini-3.1-flash-lite" : "gemini-3.8-flash";
+  return tokenPrice(model, 650 + visual + audio, output, audio, date);
 }
 
 // Each line below represents a route through the app. Add setup work only
@@ -77,39 +88,63 @@ function demand(c, p, population, newcomers, date) {
   const clips = edits * p.clipsPerEdit;
   const posts = used * p.posts;
   const newVideos = newcomers * Math.min(PLAN.onboardingWatchLimit, p.newVideos);
-  const watches = clips + links * (1 - c.publicReuse) + posts;
-  const high = watches + newVideos * 0.4,
-    low = newVideos * 0.6;
-  const pitches = used * Math.min(PLAN.draftsPerMonth, p.pitches);
+  const short = clips * c.shortShare;
+  const pitches = used * p.pitches;
+  const manualChecks = used * (p.dealResearch + c.extraManualChecks);
+  const weeklyChecks = (population * c.weeklyShare) / 7;
+  const choices = (manualChecks + weeklyChecks) * c.choiceShare;
+  const shots = newcomers * c.firstShotAttempts;
   // Limit only discretionary background work in the proposed policy.
   const conserve = c.cadence === "conserve";
   const scoutDays = conserve ? Math.min(8, p.scoutDays) : p.scoutDays;
   const scout = all * scoutDays;
+  // Only incremental, post-specific work. Discovery pages and watchlist
+  // polling already appear separately. A warm 24h watch still needs fresh
+  // 15-minute metadata. No separate transcript or message for a candidate.
+  const scoutCandidates = scout * c.utilization * c.scoutCandidates;
+  const scoutMetadataReads = scoutCandidates * (1 - c.scoutMetadataReuse);
+  const scoutWatches = scoutCandidates * (1 - c.scoutObservationReuse);
+  const high = links * (1 - c.publicReuse) + scoutWatches + posts + newVideos * 0.4;
+  const low = newVideos * 0.6;
   const reviews = all * p.reviews;
   const contact = all * Math.min(p.outreach, scoutDays);
   const ordinaryReads = text * p.lookupsPerText + links * 2 + posts * 2 + newcomers * 3;
   const backgroundReads = all * p.backgroundReads * (conserve ? 0.5 : 1);
-  const postDetails = (posts + links + newVideos) * c.detailCredits;
+  const postDetails = (posts + links + newVideos + scoutMetadataReads) * c.detailCredits;
 
   // Prompt + completion estimates per model call. Include reasoning in output.
   const writer = (input, output) => tokenPrice("google/gemini-3.7-flash", input, output) * c.writerFactor;
   const answer = text * (writer(10500, 500) + (213 / 661) * writer(9000, 500) + 0.15 * writer(8000, 200));
-  const creative = (links + edits + pitches) * writer(4800, 700);
+  // Pilot pitch templates and public-page verification use no text model.
+  const creative = (links + edits) * writer(4800, 700);
   const scheduled = scout * writer(18000, 600) + reviews * writer(14000, 1200) + contact * writer(4500, 350);
   const initial = newcomers * writer(18000, 1200);
-  const writerUsd = answer + creative + scheduled + initial;
-  const smallCalls = 3 * text + 2 * (links + edits + pitches) + 2 * scout + reviews + newcomers;
-  const classifier = smallCalls * tokenPrice("z-ai/glm-5.3-flash", 2000, 300);
+  const firstShotUsd = shots * writer(PLAN.firstShot.input, c.firstShotOutput);
+  const writerUsd = answer + creative + scheduled + initial + firstShotUsd;
+  const smallCalls = 3 * text + 2 * (links + edits) + 2 * scout + reviews + newcomers;
+  const small = (input, output) => tokenPrice("z-ai/glm-5.3-flash", input, output) * c.classifierFactor;
+  const choiceUsd = choices * small(PLAN.opportunity.input, c.choiceOutput);
+  const classifier = smallCalls * small(2000, 300) + choiceUsd;
   const writerFallback = tokenPrice("google/gemini-3.6-flash", 10500, 500) * c.writerFactor;
-  const writerCalls = text * (1 + 213 / 661 + 0.15) + links + edits + pitches + scout + reviews + contact + newcomers;
+  const writerCalls = text * (1 + 213 / 661 + 0.15) + links + edits + scout + reviews + contact + newcomers;
   const smallerFallback =
     (2 * tokenPrice("deepseek/deepseek-v4-flash", 2000, 300) + tokenPrice("openai/gpt-oss-120b", 2000, 300)) / 3;
-  const lite = observation(p.seconds, false, date);
-  const detailed = observation(p.seconds, true, date);
+  const lite = observation(p.seconds, date, { lite: true, low: true, output: 500 });
+  const detailed = observation(p.seconds, date);
+  // The lighter fallback inherits the same request resolution and FPS. Count
+  // a second provider attempt only where the reserve assumes one was billed.
+  const draft = (seconds, fps, fallback) => observation(seconds, date, {
+    lite: fallback, fps, output: c.finishOutput,
+  });
+  const drafts = fallback => (clips - short) * draft(p.seconds, 1, fallback)
+    + short * draft(c.shortSeconds, c.finishFps, fallback);
+  const extraFrames = fallback => short * (
+    draft(c.shortSeconds, c.finishFps, fallback) - draft(c.shortSeconds, 1, fallback));
   const embedTokens = 500 * (text + links + edits + posts + newVideos);
   const messagesIn = text + links + edits + newcomers;
   const messagesOut = 1.4 * (text + links + edits + contact) + 2 * newcomers;
-  const media = high + low;
+  const media = high + low + clips;
+  const watchSeconds = (media - short) * p.seconds + short * c.shortSeconds;
   return {
     text,
     edits,
@@ -118,30 +153,46 @@ function demand(c, p, population, newcomers, date) {
     posts,
     newVideos,
     scoutPasses: scout,
+    scoutCandidates,
+    scoutMetadataReads,
+    scoutWatches,
+    savedScoutWatches: scoutCandidates - scoutWatches,
+    scoutWatchUsd: scoutWatches * (detailed + c.retry * observation(p.seconds, date, { lite: true, output: 500 })),
     requestedPitches: pitches,
-    webCredits: used * (p.web + Math.min(PLAN.researchPerMonth, p.dealResearch)),
+    webCredits: used * p.web,
+    manualChecks,
+    weeklyChecks,
+    choices,
+    choiceUsd,
+    firstShotCalls: shots,
+    firstShotUsd,
     ordinaryReads,
     backgroundReads,
     postDetails,
-    watchSeconds: media * p.seconds,
+    watchSeconds,
+    attemptedSeconds: watchSeconds * (1 + c.retry),
+    shortClips: short,
+    extraDraftFrames: short * c.shortSeconds * (c.finishFps - 1),
+    extraFramesUsd: extraFrames(false) + c.retry * extraFrames(true),
     watchAttempts: media * (1 + c.retry),
     savedPublicWatches: links * c.publicReuse,
     privateUploadGB: (clips * p.uploadMB) / 1000,
     messagesIn,
     messagesOut,
     parts: messagesIn + messagesOut,
-    writerCalls,
-    smallCalls,
+    writerCalls: writerCalls + shots,
+    smallCalls: smallCalls + choices,
     embedTokens,
     openRouterWriter: writerUsd,
     openRouterSmall: classifier,
     openRouterExtra: c.retry * (writerCalls * writerFallback + smallCalls * smallerFallback),
-    directWatch: high * detailed + low * lite,
-    directExtra: media * c.retry * lite,
+    directWatch: high * detailed + low * lite + drafts(false),
+    directExtra: c.retry * (high * observation(p.seconds, date, { lite: true, output: 500 })
+      + low * lite + drafts(true)),
     embedding: embedTokens * tokenPrice("gemini-embedding-2", 1, 0),
     // Component of the model subtotal, useful for checking acquisition loads.
     setupSubset:
-      initial + newcomers * tokenPrice("z-ai/glm-5.3-flash", 2000, 300) + newVideos * (0.4 * detailed + 0.6 * lite),
+      initial + firstShotUsd + newcomers * small(2000, 300) + newVideos * (0.4 * detailed + 0.6 * lite),
   };
 }
 
@@ -151,6 +202,7 @@ function activity(c) {
   const peak = { messages: 0, contacts: 0 };
   const workload = demand(c, PROFILES.light, 0, 0, c.start);
   let watchReads = 0,
+    sharedTopicCredits = 0,
     unshared = 0,
     topics = 0,
     ownPages = 0,
@@ -165,13 +217,17 @@ function activity(c) {
     previous = people;
     creatorDays += people;
     const weights = MIX[c.profile];
-    let dailyParts = 0;
+    let dailyParts = 0, checks = 0;
     const day = new Date(start + i * DAY_MS).toISOString().slice(0, 10);
     for (const [profile, share] of Object.entries(weights)) {
       const slice = demand(c, PROFILES[profile], people * share, added * share, day);
       for (const [key, value] of Object.entries(slice)) workload[key] = (workload[key] ?? 0) + value;
       dailyParts += slice.parts;
+      checks += slice.manualChecks + slice.weeklyChecks;
     }
+    // A single deployment, a rolling 24h cache, and no provider retries.
+    // Even high usage cannot multiply a shared topic by creator count.
+    sharedTopicCredits += Math.min(checks, c.topicCount);
     peak.messages = Math.max(peak.messages, dailyParts);
     peak.contacts = Math.max(peak.contacts, added);
     const quiet = c.quiet === "recent" ? (i < 21 ? "active" : "steady") : c.quiet;
@@ -187,6 +243,7 @@ function activity(c) {
     subscriptionsAtEnd: max.subscriptions,
     distinctHandlesAtEnd: max.distinctHandles,
     watchReads,
+    sharedTopicCredits,
     withoutSharing: unshared,
     avoidedBySharing: unshared - watchReads,
     topics,
@@ -202,7 +259,7 @@ function activity(c) {
 // Quotas apply once per workspace. Factors model a different payload or load.
 function hosting(c, w, creditUnits) {
   const engaged = w.text + w.edits + w.links;
-  const reads = w.watchReads + w.topics + w.ownPages + w.ordinaryReads + w.backgroundReads;
+  const reads = w.watchReads + w.topics + w.ownPages + w.ordinaryReads + w.backgroundReads + w.scoutCandidates;
   const k = c.infraFactor;
   const volume = {
     millionCalls: (k * (c.people * 800 + reads * 12 + engaged * 90 + w.watchAttempts * 15)) / 1e6,
@@ -227,9 +284,11 @@ export function forecast(options = {}) {
   const infra = hosting(c, w, scrape.expectedCredits);
   const lines = Math.max(1, Math.ceil(w.peakParts / 5000));
   const router = w.openRouterWriter + w.openRouterSmall + w.openRouterExtra;
+  const web = retry => Math.max(0,
+    w.webCredits * (1 + retry) + w.sharedTopicCredits - c.tavilyIncluded) * PLAN.tavily;
   const variable = {
     scrape: scrape.usageUsd,
-    tavily: Math.max(0, w.webCredits * (1 + c.retry) - c.tavilyIncluded) * PLAN.tavily,
+    tavily: web(c.retry),
     openRouter: router,
     // Assume one monthly purchase by card, no credits at the start.
     routerFee: router > 0 ? Math.max(0.8, router * 0.055) : 0,
@@ -264,7 +323,7 @@ export function forecast(options = {}) {
     ...(c.phoneQuote === null ? ["Confirm the contact basis, included contacts, add-ons and line terms"] : []),
     ...(scrape.checkVolumeQuote ? ["Ask for the million-credit volume rate before buying packs"] : []),
     ...(connected > 2000
-      ? ["The server estimate currently stops at 2,000 accounts. This scenario continues the published band."]
+      ? ["Confirm the contracted graduated price beyond 2,000 connected accounts."]
       : []),
     ...(c.detailCredits === 10
       ? ["Stress case assumes permanent downloads with media. The current adapter requests plain video details."]
@@ -282,7 +341,7 @@ export function forecast(options = {}) {
     serviceUsd,
     servicePerSeat: serviceUsd / c.people,
     setupCostSubset,
-    extraAttemptSubsetUsd: w.openRouterExtra + w.directExtra + beforeRetry * c.retry * scrape.usdPerCredit,
+    extraAttemptSubsetUsd: w.openRouterExtra + w.directExtra + beforeRetry * c.retry * scrape.usdPerCredit + web(c.retry) - web(0),
     cash: {
       // Replace the annual amortization with the actual charge only when due.
       ifMembershipPaidAlready: estimatedCashUsd - PLAN.monthly.developer,

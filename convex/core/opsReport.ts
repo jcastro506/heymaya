@@ -13,6 +13,24 @@ export function bounds(period: Period, now: number) {
 
 export const MIN_GROUP = 5;
 
+/** Fixed labels only. A historical model, URL or failure string never becomes a dimension. */
+function expensePurpose(c: Cost) {
+  const purpose = c.kind.split(":", 1)[0];
+  if (c.vendor === "openrouter") {
+    if (purpose === "first_shot") return "first_shot";
+    if (purpose === "opportunity_choice") return "opportunity_choice";
+    if (purpose === "edit_guide") return "edit_guide";
+  }
+  if (c.vendor === "gemini") {
+    if (purpose === "watch_finish") return "watch_finish";
+    if (purpose === "watch_public" && !c.creatorId && c.cohort === "shared") return "watch_public";
+    if (purpose === "embed_batch" || purpose === "embed_single") return "embeddings";
+  }
+  if (c.vendor === "tavily" && !c.creatorId && c.cohort === "shared" && c.kind === "topic_search:search_basic")
+    return "topic_search";
+  return "other";
+}
+
 /** A page of ledger reads never leaves Convex. Keep only accounting columns.
  * Labels such as kind, environment and failureKind can contain arbitrary text. */
 export function compactCost(c: Cost) {
@@ -20,11 +38,13 @@ export function compactCost(c: Cost) {
     vendor: c.vendor, owner: c.creatorId, cohort: c.cohort ?? "unassigned" as const,
     usd: unpriced(c) ? null : c.costUsd, source: c.costSource, unit: c.unit,
     units: c.units, latency: c.latencyMs, success: c.succeeded,
+    purpose: expensePurpose(c), prompt: c.promptTokens, completion: c.completionTokens,
+    cached: c.cachedTokens, seconds: c.mediaSeconds,
   };
 }
 export type Observation = ReturnType<typeof compactCost>;
 const LATENCY = [250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000];
-const usd = (n: number) => Math.round(n * 1e6) / 1e6;
+const usd = (n: number) => Math.round(n * 1e9) / 1e9;
 const count = (n: number | undefined) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
 
 class Bucket {
@@ -41,6 +61,11 @@ class Bucket {
   credits = 0;
   requests = 0;
   images = 0;
+  prompt = 0;
+  completion = 0;
+  cached = 0;
+  seconds = 0;
+  durationSamples = 0;
   add(c: Observation) {
     if (c.owner && this.owners.size < MIN_GROUP) this.owners.add(c.owner);
     this.events++;
@@ -51,6 +76,13 @@ class Bucket {
     if (c.success !== undefined) this.outcomes++;
     if (c.success === false) this.failed++;
     if (c.unit) this[c.unit] += count(c.units);
+    this.prompt += count(c.prompt);
+    this.completion += count(c.completion);
+    this.cached += Math.min(count(c.cached), count(c.prompt));
+    if (count(c.seconds)) {
+      this.seconds += count(c.seconds);
+      this.durationSamples++;
+    }
     if (c.latency !== undefined && c.latency >= 0 && Number.isFinite(c.latency)) {
       this.timeSamples++;
       const i = LATENCY.findIndex(limit => c.latency! <= limit);
@@ -75,6 +107,10 @@ class Bucket {
       tokens: this.tokens, credits: this.credits, requests: this.requests, images: this.images,
       timeSamples: this.timeSamples, p50Ms: this.percentile(.5), p95Ms: this.percentile(.95)};
   }
+  usage() {
+    return {promptTokens: this.prompt, completionTokens: this.completion, cachedPromptTokens: this.cached,
+      attemptedSeconds: this.seconds, durationSamples: this.durationSamples};
+  }
 }
 
 export function budgetUsd(value: string | undefined): number | null {
@@ -86,6 +122,10 @@ export function accumulator() {
   const fleet = new Bucket();
   const vendors = new Map<Cost["vendor"], Bucket>();
   const groups = new Map<Observation["cohort"], Bucket>();
+  const purposes = new Map<Observation["purpose"], Bucket>();
+  // Suppress the entire purpose partition when another visible breakdown
+  // would let someone isolate a small remainder by subtraction.
+  const cells = new Map<string, Set<string>>();
   function add(rows: Observation[]) {
     for (const row of rows) {
       fleet.add(row);
@@ -95,6 +135,15 @@ export function accumulator() {
       const group = groups.get(row.cohort) ?? new Bucket();
       group.add(row);
       groups.set(row.cohort, group);
+      const purpose = purposes.get(row.purpose) ?? new Bucket();
+      purpose.add(row);
+      purposes.set(row.purpose, purpose);
+      if (row.owner) {
+        const key = [row.vendor, row.cohort, row.purpose, Boolean(count(row.seconds))].join("/");
+        const owners = cells.get(key) ?? new Set<string>();
+        if (owners.size < MIN_GROUP) owners.add(row.owner);
+        cells.set(key, owners);
+      }
     }
   }
   function result(complete: boolean, daily: number | null, days: number) {
@@ -104,6 +153,7 @@ export function accumulator() {
       totals.knownUsd >= limitUsd * .8 ? "watch" : !complete || totals.unpriced ? "unknown" : "within";
     // Do not expose the complement of a small group through totals or another slice.
     const visible = fleet.visible() && [...groups.values(), ...vendors.values()].every(b => b.visible());
+    const showPurposes = complete && visible && [...cells.values()].every(owners => owners.size >= MIN_GROUP);
     return {
       complete, limitUsd, budget, totals, breakdowns: visible,
       highFailures: totals.outcomes >= 20 && totals.failed / totals.outcomes >= .05,
@@ -111,6 +161,8 @@ export function accumulator() {
         .map(([vendor, b]) => ({vendor, ...b.output()})) : [],
       groups: visible ? [...groups].sort(([a],[b]) => a.localeCompare(b))
         .map(([group, b]) => ({group, ...b.output()})) : [],
+      purposes: showPurposes ? [...purposes].sort(([a],[b]) => a.localeCompare(b))
+        .map(([purpose, b]) => ({purpose, ...b.output(), ...b.usage()})) : [],
     };
   }
   return {add, result};

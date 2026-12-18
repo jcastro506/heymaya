@@ -69,6 +69,18 @@ export function definedCases() {
     "no billed retries": { retry: 0 },
     "25% extra bills": { retry: 0.25 },
     "half links reusable": { publicReuse: 0.5 },
+    "no scout examples": { scoutCandidates: 0 },
+    "two fresh scout examples": { scoutCandidates: 2 },
+    "two shared scout examples": { scoutCandidates: 2, scoutMetadataReuse: 0.25, scoutObservationReuse: 0.75 },
+    "finish at 1 fps": { finishFps: 1 },
+    "finish maximum output": { shortShare: 1, shortSeconds: 15, finishOutput: 3200 },
+    "Deals shared topics": { topicCount: 8 },
+    "Deals high frequency": { profile: "light", choiceShare: 1, weeklyShare: 0, extraManualChecks: 90,
+      choiceOutput: 3260, topicCount: 8 },
+    "all new custom shots": { newShare: 1, firstShotAttempts: 1, firstShotOutput: 3460 },
+    "small model routing x6": { classifierFactor: 6 },
+    "scale 50000 with topics": { people: 50_000, topicCount: 8, channel: "apple30" },
+    "tail 50000 with topics": { people: 50_000, topicCount: 8, channel: "apple30", profile: "tail" },
     "upper sharing": { overlap: "high", topicOverlap: "high" },
     "all distinct active": { overlap: "none", quiet: "active" },
     "slower background": { cadence: "conserve" },
@@ -92,7 +104,7 @@ export function definedCases() {
     },
   };
   for (const [name, change] of Object.entries(variations)) add(name, { ...CANDIDATE, ...change });
-  return { revision: 1, cases, overlap: overlapGrid(), budgets: priceGrid() };
+  return { revision: 2, cases, overlap: overlapGrid(), budgets: priceGrid() };
 }
 
 const fmt = (n, d = 2) =>
@@ -169,6 +181,13 @@ export function renderSingle(r) {
       fmt(r.overhead.fixedUsd) +
       ", reserves " +
       fmt(r.overhead.reserveUsd),
+    "Included model spend for custom first shots $" + fmt(r.work.firstShotUsd, 4) +
+      ", opportunity choices $" + fmt(r.work.choiceUsd, 4) +
+      ", extra draft frames $" + fmt(r.work.extraFramesUsd, 4) + ".",
+    "Shared Deals searches " + fmt(r.work.sharedTopicCredits) +
+      " basic credits across the deployment, before allowances.",
+    "Scout examples " + fmt(r.work.scoutCandidates) + " including hits, " +
+      fmt(r.work.scoutMetadataReads) + " fresh lookups and " + fmt(r.work.scoutWatches) + " fresh watches.",
     "Credits " +
       fmt(r.scrape.expectedCredits) +
       ", " +

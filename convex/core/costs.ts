@@ -1,7 +1,7 @@
 /**
  * Cost recording for model calls (plan §3, §16.4). One row per call, on success and
  * on failure, because a timed-out or empty completion still cost money. Vendor-reported
- * usage when the vendor gives it; the row is never computed from local price math.
+ * usage when the vendor gives it. Price tables and unknowns stay separately marked.
  */
 
 import { internalQuery, type MutationCtx } from "../_generated/server";
@@ -22,18 +22,39 @@ const vendorArg = v.union(
   v.literal("tavily"),
 );
 
+// The latency view also reads historical rows. Never publish an arbitrary
+// label as a metric name, even if the caller prefixed it with a valid model.
+const latencyPurposes = new Set((
+  "writer critic critic_fallback classify converse converse_fallback converse_rewrite reply " +
+  "watch_own watch_finish watch_draft watch_link watch_public watch_trend format_watch media_kind " +
+  "edit_guide finish finish_rewrite first_shot first_read first_read_rewrite opportunity_choice topic_search " +
+  "embed_batch embed_single remember scout scout_rewrite weekly_review weekly_review_screen weekly_review_rewrite " +
+  "learn_creator learn_creator_weekly name_clusters taste_profile taste_reply frames web_read web_search"
+).split(" "));
+const failures = new Set([
+  "http", "network", "timeout", "limit", "payload", "usage", "abandoned",
+  "overload", "watch_failed", "incomplete", "provider_error",
+]);
+const safeFailure = (name?: string) => name && failures.has(name) ? name : "unknown";
+
 export function summarizeLatency(rows: Array<{ kind: string; latencyMs?: number; succeeded?: boolean; failureKind?: string }>): Array<{ purpose: string; calls: number; p50Ms: number; p95Ms: number; failures: number; failureKinds: Record<string, number> }> {
   const groups = new Map<string, typeof rows>();
   for (const row of rows) {
-    if (typeof row.latencyMs !== "number") continue;
-    const purpose = row.kind.split(":", 1)[0];
-    groups.set(purpose, [...(groups.get(purpose) ?? []), row]);
+    if (typeof row.latencyMs !== "number" || !Number.isFinite(row.latencyMs) || row.latencyMs < 0) continue;
+    const label = row.kind.split(":", 1)[0];
+    const purpose = latencyPurposes.has(label) ? label : "other";
+    const bucket = groups.get(purpose) ?? [];
+    bucket.push(row);
+    groups.set(purpose, bucket);
   }
   return [...groups.entries()].map(([purpose, values]) => {
     const times = values.map((row) => row.latencyMs!).sort((a, b) => a - b);
     const at = (p: number) => times[Math.min(times.length - 1, Math.ceil(times.length * p) - 1)];
     const failureKinds: Record<string, number> = {};
-    for (const row of values.filter((value) => value.succeeded === false)) failureKinds[row.failureKind ?? "unknown"] = (failureKinds[row.failureKind ?? "unknown"] ?? 0) + 1;
+    for (const row of values) if (row.succeeded === false) {
+      const failure = safeFailure(row.failureKind);
+      failureKinds[failure] = (failureKinds[failure] ?? 0) + 1;
+    }
     return { purpose, calls: values.length, p50Ms: at(0.5), p95Ms: at(0.95), failures: values.filter((value) => value.succeeded === false).length, failureKinds };
   }).sort((a, b) => b.p95Ms - a.p95Ms);
 }
@@ -74,10 +95,12 @@ export async function recordExpense(ctx: MutationCtx, a: {
   const units = Number.isFinite(a.units) && a.units >= 0 ? a.units : 0;
   const cohort = costCohort(owner, Boolean(a.creatorId));
   await ctx.db.insert("costEvents", {
-    creatorId: owner?._id, cohort, vendor:a.vendor, kind:a.kind, unit:a.unit, units, at:a.at,
+    creatorId: owner?._id, cohort, vendor:a.vendor,
+    kind:/^[a-z0-9][a-z0-9_.-]{0,63}(?::[a-z0-9][a-z0-9_./:-]{0,119})?$/i.test(a.kind) && !a.kind.includes("://") ? a.kind : "other",
+    unit:a.unit, units, at:a.at,
     costUsd:price, costSource:known ? a.costSource ?? "vendor_reported" : "unknown",
     environment:a.environment ?? process.env.ENVIRONMENT_NAME ?? "local",
-    latencyMs:a.latencyMs,succeeded:a.succeeded,failureKind:a.failureKind,
+    latencyMs:a.latencyMs,succeeded:a.succeeded,failureKind:a.failureKind ? safeFailure(a.failureKind) : undefined,
     promptTokens:a.promptTokens,completionTokens:a.completionTokens,mediaSeconds:a.mediaSeconds,cachedTokens:a.cachedTokens,
   });
   const kind = kindForCost(a.vendor,a.purpose,a.resource);

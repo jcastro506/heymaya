@@ -36,6 +36,7 @@
 
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
+import { internal } from "../_generated/api";
 
 /**
  * Calibrated 2026-07-31 against a five-string sample. Sits between the highest
@@ -94,9 +95,9 @@ export function similarityFromVectors(
  * caller falls back to word overlap.
  */
 export const embedTexts = internalAction({
-  args: { texts: v.array(v.string()) },
+  args: { texts: v.array(v.string()), creatorId: v.optional(v.id("creators")) },
   handler: async (
-    _ctx,
+    ctx,
     args
   ): Promise<{ vectors: Array<{ text: string; values: number[] }>; failed: number }> => {
     const key = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
@@ -108,6 +109,55 @@ export const embedTexts = internalAction({
     const vectors: Array<{ text: string; values: number[] }> = [];
     let failed = 0;
 
+    // One row per HTTP attempt. The synchronous batch endpoint is not the
+    // discounted async Batch API. Neither a vector count nor its dimensions
+    // tell us the input tokens. Missing usage must remain unpriced.
+    async function request(batch: boolean, texts: string[], body: string) {
+      const started = Date.now();
+      const method = batch ? "batchEmbedContents" : "embedContent";
+      let tokens: number | undefined;
+      let failure: "network" | "http" | "payload" | "incomplete" | undefined = "network";
+      try {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:${method}?key=${key}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body,
+        });
+        if (!response.ok) {
+          failure = "http";
+          console.error(`[maya.embeddings] ${method} HTTP ${response.status}`);
+          return { ok: false as const, status: response.status };
+        }
+        failure = "payload";
+        const result = await response.json() as {
+          usageMetadata?: { promptTokenCount?: number };
+          embeddings?: Array<{ values?: number[] }>;
+          embedding?: { values?: number[] };
+        };
+        const reported = result.usageMetadata?.promptTokenCount;
+        if (typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0) tokens = reported;
+        const rows = batch ? result.embeddings ?? [] : [result.embedding];
+        const complete = texts.every((_, i) => {
+          const values = rows[i]?.values;
+          return Array.isArray(values) && values.length > 0;
+        });
+        failure = complete ? undefined : "incomplete";
+        return { ok: true as const, rows };
+      } finally {
+        try {
+          await ctx.runMutation(internal.core.costs.record, {
+            creatorId: args.creatorId, vendor: "gemini", resource: MODEL,
+            purpose: batch ? "embed_batch" : "embed_single",
+            unit: "tokens", promptTokens: tokens, costSource: "endpoint_table",
+            costUsd: tokens === undefined ? undefined : tokens * 0.20 / 1_000_000,
+            latencyMs: Math.max(0, Date.now() - started),
+            succeeded: !failure, failureKind: failure,
+          });
+        } catch {
+          // A ledger outage must never cause a second billable request.
+          console.error("[maya.embeddings] cost recording failed");
+        }
+      }
+    }
+
     // Live 2026-09-06: sequential single embeds hit the per-minute quota (429) on a batch of
     // nine. One batchEmbedContents request per fifty texts is one quota unit, not fifty.
     // Anything the batch does not return falls through to the per-text loop below.
@@ -115,19 +165,16 @@ export const embedTexts = internalAction({
     for (let i = 0; i < args.texts.length; i += 50) {
       const chunk = args.texts.slice(i, i + 50);
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:batchEmbedContents?key=${key}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requests: chunk.map((text) => ({ model: `models/${MODEL}`, content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS })) }),
-        });
-        if (!response.ok) { console.error(`[maya.embeddings] batch ${response.status}: ${(await response.text().catch(() => "")).slice(0, 160)}`); continue; }
-        const body = (await response.json()) as { embeddings?: Array<{ values?: number[] }> };
-        (body.embeddings ?? []).forEach((e, j) => {
+        const response = await request(true, chunk, JSON.stringify({
+          requests: chunk.map((text) => ({ model: `models/${MODEL}`, content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS })),
+        }));
+        if (!response.ok) continue;
+        response.rows.forEach((e, j) => {
           const text = chunk[j];
           if (text !== undefined && Array.isArray(e?.values) && e.values.length > 0) { vectors.push({ text, values: e.values }); pending.delete(text); }
         });
-      } catch (err) {
-        console.error(`[maya.embeddings] batch failed: ${String(err).slice(0, 160)}`);
+      } catch {
+        console.error("[maya.embeddings] batch failed");
       }
     }
     if (pending.size === 0) return { vectors, failed: 0 };
@@ -140,28 +187,15 @@ export const embedTexts = internalAction({
         // Live 2026-09-06: one text in a batch of nine failed on every run and embedded fine
         // alone, so the failure was the batch (a 429 or a blip), not the text, and the
         // status was being swallowed. One retry after a pause, and the status is logged.
-        let response: Response | null = null;
+        let values: number[] | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:embedContent?key=${key}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS }),
-            }
-          );
-          if (response.ok || (response.status !== 429 && response.status < 500)) break;
+          const response = await request(false, [text], JSON.stringify({
+            content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS,
+          }));
+          if (response.ok) { values = response.rows[0]?.values; break; }
+          if (response.status !== 429 && response.status < 500) break;
           await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
         }
-        if (!response || !response.ok) {
-          console.error(`[maya.embeddings] ${response?.status ?? "no response"} for "${text.slice(0, 40)}": ${(await response?.text().catch(() => ""))?.slice(0, 160) ?? ""}`);
-          failed += 1;
-          continue;
-        }
-        const body = (await response.json()) as {
-          embedding?: { values?: number[] };
-        };
-        const values = body.embedding?.values;
         if (!Array.isArray(values) || values.length === 0) {
           failed += 1;
           continue;

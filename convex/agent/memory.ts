@@ -119,7 +119,7 @@ export const embedStored = internalAction({
   handler: async (ctx, a): Promise<boolean> => {
     const row = await ctx.runQuery(internal.agent.memory.embeddingInput, { id: a.id });
     if (!row || row.embeddingState === "ready") return Boolean(row);
-    const result = await ctx.runAction(internal.core.embeddings.embedTexts, { texts: [row.text] }).catch(() => null);
+    const result = await ctx.runAction(internal.core.embeddings.embedTexts, { creatorId: row.creatorId, texts: [row.text] }).catch(() => null);
     const embedding = result?.vectors[0]?.values;
     const current = await ctx.runMutation(internal.agent.memory.finishEmbedding, { id: a.id, text: row.text, embedding });
     const attempt = a.attempt ?? 0;
@@ -145,7 +145,7 @@ export const recall = internalAction({
     const words: MemoryHit[] = await ctx.runQuery(internal.agent.memory.lexical, { creatorId: a.creatorId, query: a.query, kind: a.kind });
     let meaning: MemoryHit[] = [];
     try {
-      const r = await ctx.runAction(internal.core.embeddings.embedTexts, { texts: [a.query.slice(0, 500)] });
+      const r = await ctx.runAction(internal.core.embeddings.embedTexts, { creatorId: a.creatorId, texts: [a.query.slice(0, 500)] });
       const vector = r.vectors[0]?.values;
       if (vector) {
         const hits = await ctx.vectorSearch("memories", "by_embedding", { vector, limit: 24, filter: (q) => q.eq("creatorId", a.creatorId) });

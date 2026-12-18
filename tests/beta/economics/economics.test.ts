@@ -131,11 +131,12 @@ describe("unit, cash and revenue math", () => {
     const ordinary = forecast(CANDIDATE);
     const downloaded = forecast({ ...CANDIDATE, detailCredits: 10 });
     expect(ordinary.inputs.detailCredits).toBe(1);
-    const count = ordinary.work.links + ordinary.work.posts + ordinary.work.newVideos;
+    const count = ordinary.work.links + ordinary.work.posts + ordinary.work.newVideos + ordinary.work.scoutMetadataReads;
     expect(downloaded.scrape.expectedCredits - ordinary.scrape.expectedCredits).toBeCloseTo(
       9 * count * (1 + ordinary.inputs.retry),
     );
-    expect(ordinary.scrape.expectedCredits).toBeCloseTo(799291.5);
+    expect(forecast({ ...CANDIDATE, scoutCandidates: 0 }).scrape.expectedCredits).toBeCloseTo(799291.5);
+    expect(ordinary.scrape.expectedCredits).toBeCloseTo(799291.5 + (500 * 8 + 400 * 18 + 100 * 28) * 1.05);
   });
   it("replaces phone reserves with a complete quote and reconciles the monthly headroom", () => {
     const r = forecast(CANDIDATE);
