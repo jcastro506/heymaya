@@ -3,39 +3,54 @@ import Observation
 
 enum AppTab: Hashable { case today, ideas, deals, you }
 
-/// Where a link should take them (spec §6.7). Universal links, legacy /app/<tab> links from
-/// older messages, and the maya:// scheme (simulator testing) all resolve here.
+/// Links select a screen. They never grant access, confirm billing or start a write.
 enum Route: Equatable {
   case tab(AppTab)
   case idea(String)
   case post(String)
-  /// "want them on your calendar? tap here" (calendar/device): Today, then the iPhone's permission prompt.
   case calendar
+  case settings
 
   static func parse(_ url: URL) -> Route? {
-    let isOurs = url.scheme == "maya" || (["https", "http"].contains(url.scheme ?? "") && (url.host.map { $0 == "hey-maya.ai" || $0.hasSuffix(".hey-maya.ai") } ?? false))
-    guard isOurs else { return nil }
-    // maya://o/idea/x has "o" as its host; https://hey-maya.ai/o/idea/x has it in the path.
-    var parts = url.pathComponents.filter { $0 != "/" }
-    if url.scheme == "maya", let host = url.host { parts.insert(host, at: 0) }
-    guard let first = parts.first else { return .tab(.today) }
-    switch first {
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let scheme = components.scheme?.lowercased(),
+          let host = components.host?.lowercased(), components.user == nil,
+          components.password == nil, components.port == nil else { return nil }
+
+    var parts = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    if parts.first == "" { parts.removeFirst() }
+    if parts.last == "" { parts.removeLast() }
+    if scheme == "maya" {
+      // Keep authentication and billing callbacks in their browser sheets.
+      guard host == "o" || host == "app" else { return nil }
+      parts.insert(host, at: 0)
+    } else {
+      guard scheme == "https", ["hey-maya.ai", "www.hey-maya.ai", "staging.hey-maya.ai"].contains(host) else { return nil }
+    }
+
+    switch parts.first {
     case "o":
-      guard parts.count >= 3, !parts[2].isEmpty else { return .tab(.today) }
+      if parts.dropFirst().first == "billing" { return nil }
+      guard parts.count == 3, parts[2].range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else {
+        return .tab(.today)
+      }
       switch parts[1] {
       case "idea": return .idea(parts[2])
       case "post": return .post(parts[2])
       default: return .tab(.today)
       }
     case "app":
-      switch parts.count > 1 ? parts[1] : "today" {
+      guard parts.count == 2 else { return .tab(.today) }
+      switch parts[1] {
       case "calendar": return .calendar
       case "ideas": return .tab(.ideas)
-      case "lane", "settings", "you", "plan", "billing": return .tab(.you)
-      default: return .tab(.today) // today, results, plan: all live on Today now
+      case "deals": return .tab(.deals)
+      case "lane", "you": return .tab(.you)
+      case "settings", "billing": return .settings
+      case "today", "results", "plan": return .tab(.today)
+      default: return .tab(.today)
       }
-    default:
-      return .tab(.today)
+    default: return nil
     }
   }
 }
@@ -44,19 +59,24 @@ enum Route: Equatable {
 @Observable
 final class Router {
   var tab: AppTab = .today
-  /// An object to push once its tab is showing; the tab clears it after pushing.
   var pendingIdea: String?
   var pendingPost: String?
-  /// Set by the calendar link; Today asks for the calendar once it's showing, then clears it.
   var pendingCalendar = false
+  var pendingSettings = false
 
   func open(_ url: URL) {
     guard let route = Route.parse(url) else { return }
+    // A second link may arrive before the app has finished signing in.
+    pendingIdea = nil
+    pendingPost = nil
+    pendingCalendar = false
+    pendingSettings = false
     switch route {
     case .tab(let t): tab = t
     case .idea(let id): tab = .ideas; pendingIdea = id
     case .post(let id): tab = .today; pendingPost = id
     case .calendar: tab = .today; pendingCalendar = true
+    case .settings: tab = .you; pendingSettings = true
     }
   }
 }

@@ -8,6 +8,90 @@ final class OnboardingTests: XCTestCase {
     OnboardingStep.decide(.init(planStatus: plan, connectedAccounts: accounts, connectSeen: connectSeen, paired: paired, watchSeen: watchSeen, nameConfirmed: nameConfirmed, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watching))
   }
 
+  @MainActor func testInvitationRequiresSeparateAgeAndAIPermissionBeforePairing() async {
+    let model = OnboardingModel(preview: .plan)
+    let underage = await model.redeem(code: "PRACTICE", adult: false, aiConsent: true)
+    XCTAssertNotNil(underage)
+    XCTAssertNotEqual(model.progress?.beta, true)
+    let denied = await model.redeem(code: "PRACTICE", adult: true, aiConsent: false)
+    XCTAssertNotNil(denied)
+    XCTAssertNotEqual(model.progress?.beta, true)
+    XCTAssertEqual(model.step, .plan)
+    let accepted = await model.redeem(code: "PRACTICE", adult: true, aiConsent: true)
+    XCTAssertNil(accepted)
+    XCTAssertEqual(model.progress?.beta, true)
+    XCTAssertEqual(model.progress?.paired, false)
+    XCTAssertEqual(model.step, .meet)
+  }
+
+  @MainActor func testInvitationPolicyLinksUseTheConfiguredEnvironment() {
+    XCTAssertEqual(PilotLegal.site(for: "https://precise-canary-781.convex.cloud").absoluteString, "https://staging.hey-maya.ai")
+    XCTAssertEqual(PilotLegal.site(for: "https://resilient-mandrill-621.convex.cloud").absoluteString, "https://hey-maya.ai")
+    XCTAssertEqual(PilotLegal.site(for: "https://example.org").host, "staging.hey-maya.ai")
+    XCTAssertEqual(PilotLegal.privacy.lastPathComponent, "privacy")
+    XCTAssertEqual(PilotLegal.terms.lastPathComponent, "terms")
+  }
+
+  func testInvitationDefersNameProfileAndDevicePermissions() {
+    for confirmed in [false, true] {
+      for linked in 0...2 {
+        var f = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: linked,
+          connectSeen: false, paired: false, watchSeen: false, nameConfirmed: confirmed,
+          calendarSeen: false, nearbySeen: false, invitations: true)
+        XCTAssertEqual(OnboardingStep.decide(f), .plan)
+        f.beta = true
+        f.planStatus = "comped"
+        XCTAssertEqual(OnboardingStep.decide(f), .meet)
+        f.invitations = false
+        XCTAssertEqual(OnboardingStep.decide(f), .meet, "Closing enrollment cannot strand a creator")
+        f.paired = true
+        XCTAssertEqual(OnboardingStep.decide(f), .done)
+        f.paired = false
+        XCTAssertEqual(OnboardingStep.decide(f), .meet, "Retry when a phone is unlinked")
+      }
+    }
+  }
+
+  func testARealSubscriptionKeepsItsOwnSetupDuringEnrollment() {
+    var f = OnboardingStep.Facts(planStatus: "active", connectedAccounts: 0, connectSeen: false,
+      paired: false, watchSeen: false, invitations: true)
+    XCTAssertEqual(OnboardingStep.decide(f), .connect)
+    f.connectedAccounts = 1
+    f.paired = true
+    XCTAssertEqual(OnboardingStep.decide(f), .done)
+  }
+
+  func testAStaleDraftCannotOpenOrClearItsReplacement() throws {
+    var attempts = DraftAttempt()
+    let first = try XCTUnwrap(attempts.begin())
+    XCTAssertNil(attempts.begin())
+    attempts.cancel()
+    let next = try XCTUnwrap(attempts.begin())
+    XCTAssertNotEqual(first, next)
+    XCTAssertFalse(attempts.end(first))
+    XCTAssertEqual(attempts.active, next)
+    XCTAssertTrue(attempts.end(next))
+    XCTAssertFalse(attempts.end(next))
+  }
+
+  func testBeginnerKeepsTheirFirstShootAcrossInstallAndPairing() {
+    var facts = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: 0, connectSeen: false,
+      paired: false, watchSeen: false, calendarSeen: false, nearbySeen: false, starter: true, beta: true)
+    XCTAssertEqual(OnboardingStep.decide(facts), .plan)
+    facts.planStatus = "comped"
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet)
+    facts.paired = true
+    XCTAssertEqual(OnboardingStep.decide(facts), .done)
+    facts.starter = false
+    XCTAssertEqual(OnboardingStep.decide(facts), .done)
+    facts.paired = false
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet, "An invite never requires a TikTok or watchlist")
+    facts.connectedAccounts = 1
+    facts.connectSeen = true
+    facts.watchSeen = true
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet)
+  }
+
   func testTheOrder() {
     XCTAssertEqual(step(), .plan, "a brand-new account (no row yet) starts at the plan")
     XCTAssertEqual(step(plan: "onboarding"), .plan)
@@ -88,8 +172,9 @@ final class OnboardingTests: XCTestCase {
   /// TikTok only: the Connect step asks for their TikTok and says so.
   func testConnectAsksForTikTok() {
     XCTAssertEqual(ConnectWords.title, "Connect your TikTok.")
-    XCTAssertEqual(ConnectWords.button(connected: false), "Connect TikTok to continue")
-    XCTAssertEqual(ConnectWords.button(connected: true), "Continue")
+    XCTAssertEqual(SocialStatus.Access.disconnected.startLabel, "Connect TikTok")
+    XCTAssertTrue(SocialStatus.Access.disconnected.summary.contains("personal TikTok"))
+    XCTAssertNil(SocialStatus.Access.ready.startLabel)
   }
 
   /// A server that still sends the old Instagram flag decodes fine; the app ignores it.

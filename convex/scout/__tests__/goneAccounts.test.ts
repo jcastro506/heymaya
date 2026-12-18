@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import schema from "../../schema";
 import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
+import { syncSchedule } from "../../lib/scheduleRow";
 import { seedCreator } from "../../../tests/lib/creatorRow";
 
 async function withTracked() {
@@ -72,6 +73,7 @@ describe("ignoreRails is measurement-only", () => {
       await t.run(async (ctx) => {
         const c = await ctx.db.get(creatorId);
         await ctx.db.patch(creatorId, { plan: { ...c!.plan, status } } as never);
+        await syncSchedule(ctx.db,creatorId);
         await ctx.db.insert("trackedAccounts", { creatorId, platform: "tiktok", handle: `h_${key}`, status: "active", addedBy: "creator", baselineN: 0, createdAt: Date.now() } as never);
       });
       return creatorId;

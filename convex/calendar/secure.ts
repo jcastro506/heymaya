@@ -6,6 +6,7 @@
  */
 
 import { v } from "convex/values";
+import { deviceBusyOf } from "./device";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -40,12 +41,12 @@ export const proposeSlot = internalMutation({
     const blocks = ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", now - 3_600_000)).take(200)) as Doc<"calendarBlocks">[]).filter((b) => b.status !== "deleted");
     const mine = blocks.find((b) => b.ideaId === a.ideaId && b.kind === "film");
     if (mine) return { blockId: mine._id, start: mine.start, existing: true, consented: Boolean(mine.consentAt), hook };
-    const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", now).lte("start", now + 8 * 86_400_000)).take(200)) as Doc<"calendarEvents">[];
-    const busy = [...events.filter((e) => e.status === "active" && !e.allDay).map((e) => ({ start: e.start, end: e.end })), ...blocks.map((b) => ({ start: b.start, end: b.end }))];
+    const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", now - 86_400_000).lte("start", now + 8 * 86_400_000)).take(200)) as Doc<"calendarEvents">[];
+    const busy = [...deviceBusyOf(creator, now), ...events.filter((e) => e.status === "active" && !e.allDay).map((e) => ({ start: e.start, end: e.end })), ...blocks.map((b) => ({ start: b.start, end: b.end }))];
     // Their habits where known (two real blocks), the planner's default otherwise; the windows
     // are the same ones her prefix shows, so what she offers is what she can see.
     const habits = await habitsFor(ctx, creator, now);
-    const windows = freeWindows({ now, timeZone: creator.timezone, busy, filmHour: habits.hour, days: 7, quiet: creator.quietHours });
+    const windows = freeWindows({ now, timeZone: creator.timezone, busy, filmHour: creator.filmPrefs?.hour ?? habits.hour, days: 7, quiet: creator.quietHours });
     const urgency = (idea.urgency as "now" | "any" | undefined) ?? "any";
     // Stale-in-days takes the first window, today included. Evergreen waits for a day they
     // keep filming on when they have one, else the first window from tomorrow.

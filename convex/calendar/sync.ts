@@ -1,7 +1,7 @@
 import { clip } from "../lib/clip";
 /**
  * The calendar read (plan §12.5, §13.8 calendar rail). Every 30 minutes, for every
- * connected calendar: the next fourteen days, classified, stored as the five fields
+ * connected calendar: the next twenty-one days, classified, stored as the five fields
  * we keep, and a `calendar` signal for each filmable event at least two days out.
  *
  * Classification is code first (private keywords → `private`, recurring → `routine`)
@@ -18,7 +18,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { THRESHOLDS } from "../config/thresholds";
-import { ensureAccessToken } from "./oauth";
+import { ensureAccessToken, reportGoogleFailure, type CalendarAccess } from "./oauth";
+import { currentGrant, generation, usable } from "./googleAccess";
 import { eventBounds, listEvents, MAYA_EVENT_PROPERTY } from "../integrations/google/calendar";
 import { formatLocal } from "./time";
 
@@ -41,31 +42,33 @@ export function classifyByCode(input: { title: string; recurring: boolean }): Ev
 
 export const connectedCreators = internalQuery({
   args: {},
-  handler: async (ctx): Promise<Id<"creators">[]> => {
-    const rows = (await ctx.db.query("connections").withIndex("by_provider", (q) => q.eq("provider", "google_calendar").eq("status", "connected")).collect()) as Doc<"connections">[];
-    return rows.map((r) => r.creatorId);
+  handler: async (ctx): Promise<Array<{ creatorId: Id<"creators">; grant: string }>> => {
+    const requests = [];
+    for (const status of ["connected", "attention"] as const) {
+      const rows = await ctx.db.query("connections").withIndex("by_provider",
+        (q) => q.eq("provider", "google_calendar").eq("status", status)).collect();
+      for (const conn of rows) if (usable(conn)) requests.push({ creatorId: conn.creatorId, grant: generation(conn) });
+    }
+    return requests;
   },
 });
 
 export const runAll = internalAction({
   args: {},
   handler: async (ctx): Promise<{ scheduled: number }> => {
-    const ids = await ctx.runQuery(internal.calendar.sync.connectedCreators, {});
-    for (const creatorId of ids) await ctx.scheduler.runAfter(0, internal.calendar.sync.syncOne, { creatorId });
-    return { scheduled: ids.length };
+    const requests = await ctx.runQuery(internal.calendar.sync.connectedCreators, {});
+    for (const request of requests) await ctx.scheduler.runAfter(0, internal.calendar.sync.syncOne, request);
+    return { scheduled: requests.length };
   },
 });
 
-/**
- * After events are read, wherever from (Google, or their iPhone through calendar/device): store them,
- * follow any of her blocks that moved or vanished with them, sort the titles code can't place in one
- * cheap call (private when in doubt, and private titles are never stored), and write a signal for each
- * filmable event with runway. One pipeline, so both calendars behave the same.
- */
-export async function ingestRows(ctx: ActionCtx, creatorId: Id<"creators">, rows: Array<{ calendarId: string; externalId: string; title: string; htmlLink?: string; start: number; end: number; allDay: boolean; recurring: boolean; cancelled: boolean }>, timezone: string, now: number): Promise<number> {
-  const { unknown, moved, dropped } = await ctx.runMutation(internal.calendar.sync.upsertEvents, { creatorId, rows });
-  if (moved.length || dropped.length) await ctx.runAction(internal.calendar.sync.followMoves, { creatorId, moved, dropped });
+/** A Google sync carries the same grant through import, classification and signals.
+ * A stale response after disconnect or reselection cannot repopulate the previous data. */
+export async function ingestRows(ctx: ActionCtx, creatorId: Id<"creators">, rows: Array<{ calendarId: string; externalId: string; title: string; htmlLink?: string; start: number; end: number; allDay: boolean; recurring: boolean; cancelled: boolean }>, timezone: string, now: number, grant: string): Promise<number> {
+  const { unknown, moved, dropped } = await ctx.runMutation(internal.calendar.sync.upsertEvents, { creatorId, rows, grant });
+  if (moved.length || dropped.length) await ctx.runAction(internal.calendar.sync.followMoves, { creatorId, moved, dropped, grant });
   if (unknown.length > 0) {
+    if (!(await ctx.runQuery(internal.calendar.oauth.current, { creatorId, grant }))) return 0;
     const spec = REGISTRY.screener;
     const r = await callModel(ctx, {
       creatorId,
@@ -84,30 +87,30 @@ export async function ingestRows(ctx: ActionCtx, creatorId: Id<"creators">, rows
       try {
         const m = r.content.match(/\[[\s\S]*\]/);
         for (const x of JSON.parse(m ? m[0] : "[]") as Array<{ id: string; class: string }>) {
+          if (!unknown.some((event) => event.id === x.id)) continue;
           if (x.class === "filmable" || x.class === "routine" || x.class === "private") classes.push({ id: x.id as Id<"calendarEvents">, class: x.class });
         }
       } catch {
         /* leave unknown; the next sync tries again */
       }
     }
-    if (classes.length) await ctx.runMutation(internal.calendar.sync.applyClasses, { creatorId, classes });
+    if (classes.length) await ctx.runMutation(internal.calendar.sync.applyClasses, { creatorId, classes, grant });
   }
-  return await ctx.runMutation(internal.calendar.sync.writeSignals, { creatorId, timezone, now });
+  return await ctx.runMutation(internal.calendar.sync.writeSignals, { creatorId, timezone, now, grant });
 }
 
 export const syncOne = internalAction({
-  args: { creatorId: v.id("creators") },
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ok: boolean; reason?: string; events?: number; signals?: number }> => {
     const conn = await ctx.runQuery(internal.calendar.oauth.connection, { creatorId: a.creatorId });
-    if (!conn || conn.status !== "connected") return { ok: false, reason: "not connected" };
+    if (!usable(conn) || (a.grant !== undefined && a.grant !== generation(conn))) return { ok: false, reason: "not connected" };
+    const grant = generation(conn);
     const creator = await ctx.runQuery(internal.calendar.sync.creatorTz, { creatorId: a.creatorId });
     if (!creator) return { ok: false, reason: "creator not found" };
-    let token: string;
-    try {
-      token = await ensureAccessToken(ctx, conn);
-    } catch (e) {
-      return { ok: false, reason: `token: ${e instanceof Error ? e.message : String(e)}` };
-    }
+    let access: CalendarAccess;
+    try { access = await ensureAccessToken(ctx, conn); }
+    catch { return { ok: false, reason: "token unavailable" }; }
+    const { token, used } = access;
     const now = Date.now();
     const timeMin = new Date(now - LOOKBACK_MS).toISOString();
     const timeMax = new Date(now + HORIZON_MS).toISOString();
@@ -115,24 +118,29 @@ export const syncOne = internalAction({
     for (const calendarId of conn.calendarIds ?? ["primary"]) {
       let pageToken: string | undefined;
       try {
+        const seen = new Set<string>();
         do {
+          if (!(await ctx.runQuery(internal.calendar.oauth.current, { creatorId: a.creatorId, grant }))) return { ok: false, reason: "connection changed" };
           const page = await listEvents(token, { calendarId, timeMin, timeMax, pageToken });
           for (const ev of page.items) {
-            if (ev.extendedProperties?.private?.maya === MAYA_EVENT_PROPERTY.maya) continue; // hers
+            if (ev.extendedProperties?.private?.maya === MAYA_EVENT_PROPERTY.maya) continue;
             const b = eventBounds(ev);
-            if (!b) continue;
-            rows.push({ calendarId, externalId: ev.id, title: (ev.summary ?? "").slice(0, 120), htmlLink: ev.htmlLink, ...b, recurring: Boolean(ev.recurringEventId), cancelled: ev.status === "cancelled" });
+            if (!b || !Number.isFinite(b.start) || !Number.isFinite(b.end)) continue;
+            rows.push({ calendarId, externalId: ev.id, title: clip(ev.summary ?? "", 120), htmlLink: ev.htmlLink, ...b, recurring: Boolean(ev.recurringEventId), cancelled: ev.status === "cancelled" });
           }
           pageToken = page.nextPageToken;
+          if (pageToken && seen.has(pageToken)) throw new Error("repeated page");
+          if (pageToken) seen.add(pageToken);
         } while (pageToken);
       } catch (e) {
-        await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, status: "attention", detail: `Couldn't read "${calendarId}": ${e instanceof Error ? clip(e.message, 80) : "error"}` });
+        await reportGoogleFailure(ctx, used, e);
         return { ok: false, reason: "list failed" };
       }
     }
 
-    const signals = await ingestRows(ctx, a.creatorId, rows, creator.timezone, now);
-    await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, lastSyncedAt: now, status: "connected", detail: undefined });
+    const signals = await ingestRows(ctx, a.creatorId, rows, creator.timezone, now, grant);
+    const applied = await ctx.runMutation(internal.calendar.oauth.patchConnection, { id: conn._id, grant, expectedToken: used.tokenRef, lastSyncedAt: now, status: "connected" });
+    if (!applied) return { ok: false, reason: "connection changed" };
     return { ok: true, events: rows.length, signals };
   },
 });
@@ -148,7 +156,7 @@ export const creatorTz = internalQuery({
 /** Upsert by (creator, externalId). Private rows keep no title. Returns the rows still `unknown`. */
 export const upsertEvents = internalMutation({
   args: {
-    creatorId: v.id("creators"),
+    creatorId: v.id("creators"), grant: v.optional(v.string()),
     rows: v.array(v.object({ calendarId: v.string(), externalId: v.string(), title: v.string(), htmlLink: v.optional(v.string()), start: v.number(), end: v.number(), allDay: v.boolean(), recurring: v.boolean(), cancelled: v.boolean() })),
   },
   handler: async (ctx, a): Promise<{ unknown: Array<{ id: Id<"calendarEvents">; title: string }>; moved: Array<{ blockId: Id<"calendarBlocks">; from: number; to: number; title: string }>; dropped: Array<{ blockId: Id<"calendarBlocks">; title: string; start: number }> }> => {
@@ -159,10 +167,11 @@ export const upsertEvents = internalMutation({
     // says so once. Reminders re-validate at fire time, so the old ones die on their own.
     const moved: Array<{ blockId: Id<"calendarBlocks">; from: number; to: number; title: string }> = [];
     const dropped: Array<{ blockId: Id<"calendarBlocks">; title: string; start: number }> = [];
+    if (a.grant !== undefined && !(await currentGrant(ctx, a.creatorId, a.grant))) return { unknown, moved, dropped };
     for (const r of a.rows) {
-      const existing = (await ctx.db.query("calendarEvents").withIndex("by_creator_external", (q) => q.eq("creatorId", a.creatorId).eq("externalId", r.externalId)).first()) as Doc<"calendarEvents"> | null;
+      const existing = (await ctx.db.query("calendarEvents").withIndex("by_creator_external", (q) => q.eq("creatorId", a.creatorId).eq("externalId", r.externalId)).filter((q) => q.eq(q.field("calendarId"), r.calendarId)).first()) as Doc<"calendarEvents"> | null;
       const linked = (await ctx.db.query("calendarBlocks").withIndex("by_creator_event", (q) => q.eq("creatorId", a.creatorId).eq("externalEventId", r.externalId)).first()) as Doc<"calendarBlocks"> | null;
-      if (linked && linked.status !== "deleted") {
+      if (linked && linked.status !== "deleted" && (!linked.calendarId || linked.calendarId === r.calendarId)) {
         if (r.cancelled) {
           await ctx.db.patch(linked._id, { status: "deleted", rev: (linked.rev ?? 0) + 1 });
           dropped.push({ blockId: linked._id, title: linked.title, start: linked.start });
@@ -201,22 +210,35 @@ export function changesLine(moved: Array<{ title: string; to: number }>, dropped
 
 /** After a sync: reminders follow a moved block, and she says what she saw, once per change, in one text. */
 export const followMoves = internalAction({
-  args: { creatorId: v.id("creators"), moved: v.array(v.object({ blockId: v.id("calendarBlocks"), from: v.number(), to: v.number(), title: v.string() })), dropped: v.array(v.object({ blockId: v.id("calendarBlocks"), title: v.string(), start: v.number() })) },
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()), moved: v.array(v.object({ blockId: v.id("calendarBlocks"), from: v.number(), to: v.number(), title: v.string() })), dropped: v.array(v.object({ blockId: v.id("calendarBlocks"), title: v.string(), start: v.number() })) },
   handler: async (ctx, a): Promise<{ said: number }> => {
+    if (a.grant !== undefined && !(await ctx.runQuery(internal.calendar.oauth.current, { creatorId: a.creatorId, grant: a.grant }))) return { said: 0 };
     const tz = (await ctx.runQuery(internal.calendar.sync.creatorTz, { creatorId: a.creatorId }))?.timezone ?? "UTC";
     const when = (t: number) => new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", hour: "numeric", minute: "2-digit" }).format(t).toLowerCase().replace(":00", "");
     for (const m of a.moved) await ctx.runAction(internal.calendar.reminders.scheduleFor, { blockId: m.blockId });
     const body = changesLine(a.moved, a.dropped, when);
     if (!body) return { said: 0 };
     const key = [...a.moved.map((m) => `m${m.blockId}:${m.to}`), ...a.dropped.map((d) => `d${d.blockId}`)].sort().join(",");
-    const { sent } = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body, dedupeKey: a.moved.length + a.dropped.length === 1 ? (a.moved[0] ? `evmove:${a.moved[0].blockId}:${a.moved[0].to}` : `evdrop:${a.dropped[0].blockId}`) : `evchg:${key}`, proactive: true, kind: "calendar" });
+    const { sent } = await ctx.runMutation(internal.calendar.sync.notifyChanges, { creatorId: a.creatorId, grant: a.grant, body, dedupeKey: a.moved.length + a.dropped.length === 1 ? (a.moved[0] ? `evmove:${a.moved[0].blockId}:${a.moved[0].to}` : `evdrop:${a.dropped[0].blockId}`) : `evchg:${key}` });
     return { said: sent ? 1 : 0 };
   },
 });
 
+export const notifyChanges = internalMutation({
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()), body: v.string(), dedupeKey: v.string() },
+  handler: async (ctx, a): Promise<{ sent: boolean }> => {
+    if (a.grant !== undefined && !(await currentGrant(ctx, a.creatorId, a.grant))) return { sent: false };
+    const { sent } = await ctx.runMutation(internal.core.messages.send, {
+      creatorId: a.creatorId, surface: "telegram", body: a.body, dedupeKey: a.dedupeKey, proactive: true, kind: "calendar",
+    });
+    return { sent };
+  },
+});
+
 export const applyClasses = internalMutation({
-  args: { creatorId: v.id("creators"), classes: v.array(v.object({ id: v.id("calendarEvents"), class: v.union(v.literal("filmable"), v.literal("private"), v.literal("routine"), v.literal("unknown")) })) },
+  args: { creatorId: v.id("creators"), grant: v.optional(v.string()), classes: v.array(v.object({ id: v.id("calendarEvents"), class: v.union(v.literal("filmable"), v.literal("private"), v.literal("routine"), v.literal("unknown")) })) },
   handler: async (ctx, a): Promise<null> => {
+    if (a.grant !== undefined && !(await currentGrant(ctx, a.creatorId, a.grant))) return null;
     for (const x of a.classes) {
       const row = (await ctx.db.get(x.id)) as Doc<"calendarEvents"> | null;
       if (!row || row.creatorId !== a.creatorId) continue; // never cross a tenant on a model's say-so
@@ -233,8 +255,9 @@ export function eventKey(e: Pick<Doc<"calendarEvents">, "title" | "start">): str
 
 /** One `calendar` signal per filmable event with two days of runway; never twice for the same event. */
 export const writeSignals = internalMutation({
-  args: { creatorId: v.id("creators"), timezone: v.string(), now: v.number() },
+  args: { creatorId: v.id("creators"), timezone: v.string(), now: v.number(), grant: v.optional(v.string()) },
   handler: async (ctx, a): Promise<number> => {
+    if (a.grant !== undefined && !(await currentGrant(ctx, a.creatorId, a.grant))) return 0;
     const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now + MIN_LEAD_MS).lte("start", a.now + HORIZON_MS)).collect()) as Doc<"calendarEvents">[];
     const filmable = events.filter((e) => e.class === "filmable" && e.status === "active" && e.title);
     if (filmable.length === 0) return 0;

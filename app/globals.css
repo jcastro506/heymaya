@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 :root {
+  --font-bricolage: "Bricolage Grotesque Variable";
+  --font-instrument: "Instrument Sans Variable";
+  --font-geist-sans: "Geist Variable";
+  --font-geist-mono: "Geist Mono Variable";
   --background: #ffffff;
   --foreground: #171717;
 }

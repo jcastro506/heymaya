@@ -1,6 +1,6 @@
 /**
- * Sprint 4e, the rows: connected numbers land on the right own-post, refresh the public
- * counters only when newer, carry a reach multiple once there is a normal, and never
+ * Sprint 4e, the rows: connected numbers land on the right own-post, preserve public
+ * observations separately, carry a reach multiple once there is a normal, and never
  * double-write a follower day. The join is by native id then by platform URL, because the
  * scraped Instagram id is the numeric pk while Zernio hands us the shortcode.
  */
@@ -10,9 +10,16 @@ import schema from "../../schema";
 import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { matchOwnPost, normalReach, cursorExpired } from "../sync";
+import { writeConnected, matchOwnPost, normalReach, cursorExpired } from "../sync";
 import type { Connected } from "../analytics";
 
+// Pure row-writer tests include retired Instagram shapes. Authorization on the
+// registered mutation is tested separately against a current TikTok grant.
+async function observed(t:ReturnType<typeof convexTest>, row:Omit<Parameters<typeof writeConnected>[1],"accountId">) {
+  const result=await t.run(ctx=>writeConnected(ctx,{...row,accountId:"fixture"}));
+  if (!result) throw new Error("Expected a complete observation");
+  return result;
+}
 const NOW = Date.UTC(2026, 8, 5, 12, 0);
 const conn = (over: Partial<Connected> = {}): Connected => ({ platform: "tiktok", postId: "7670709537535544590", url: "https://www.tiktok.com/@kevin.castro9996/video/7670709537535544590?utm_campaign=x", publishedAt: NOW - 86_400_000, asOf: NOW, syncStatus: "synced", views: 107, likes: 1, comments: 0, shares: 1, saves: 0, impressions: null, reach: null, clicks: 0, follows: null, avgWatchMs: null, totalWatchMs: null, skipRatePct: null, durationSec: null, completionRate: null, profileViews: null, viewSources: null, viewerTypes: null, viewerCountries: null, ...over });
 
@@ -42,22 +49,22 @@ describe("upsert", () => {
     return { t, creatorId, ownPostId };
   }
 
-  it("lands on the scraped row, refreshes the counters when newer, labels the source", async () => {
+  it("lands on the scraped row without replacing a real public reading", async () => {
     const { t, creatorId, ownPostId } = await seeded();
-    const r = await t.mutation(internal.connections.sync.upsert, { creatorId, connected: conn(), caption: "ignored on match" });
+    const r = await observed(t, { creatorId, connected: conn(), caption: "ignored on match" });
     expect(r.created).toBe(false);
     expect(r.ownPostId).toBe(ownPostId);
     const row = await t.run((ctx) => ctx.db.get(ownPostId));
     expect(row!.connected?.views).toBe(107);
     expect(row!.connected?.reach, "null, not zero").toBeNull();
-    expect(row!.metrics.views, "the owner's number is the true one when it is newer").toBe(107);
-    expect(row!.source).toBe("zernio");
+    expect(row!.metrics.views, "a public reading stays independent of the owner value").toBe(90);
+    expect(row!.source).toBe("scrape");
     expect(row!.caption, "scraped caption kept").toBe("scraped caption");
   });
 
   it("does not overwrite public counters with a stale connected read", async () => {
     const { t, creatorId, ownPostId } = await seeded();
-    await t.mutation(internal.connections.sync.upsert, { creatorId, connected: conn({ asOf: NOW - 7_200_000, views: 5 }) });
+    await observed(t, { creatorId, connected: conn({ asOf: NOW - 7_200_000, views: 5 }) });
     const row = await t.run((ctx) => ctx.db.get(ownPostId));
     expect(row!.metrics.views).toBe(90);
     expect(row!.connected?.views, "but the connected block still records what Zernio said").toBe(5);
@@ -65,7 +72,7 @@ describe("upsert", () => {
 
   it("creates the own-post when scraping never saw it, with hashtags from the caption", async () => {
     const { t, creatorId } = await seeded();
-    const r = await t.mutation(internal.connections.sync.upsert, { creatorId, connected: conn({ platform: "instagram", postId: "DbrZ8lIlxma", url: "https://www.instagram.com/p/DbrZ8lIlxma/", views: 3, reach: 3, impressions: 3 }), caption: "third pipeline test #running #brisbane" });
+    const r = await observed(t, { creatorId, connected: conn({ platform: "instagram", postId: "DbrZ8lIlxma", url: "https://www.instagram.com/p/DbrZ8lIlxma/", views: 3, reach: 3, impressions: 3 }), caption: "third pipeline test #running #brisbane" });
     expect(r.created).toBe(true);
     const row = await t.run((ctx) => ctx.db.get(r.ownPostId));
     expect(row!.source).toBe("zernio");
@@ -76,16 +83,16 @@ describe("upsert", () => {
   it("writes a reach multiple once three other posts have reach", async () => {
     const { t, creatorId } = await seeded();
     for (const [i, reach] of [1000, 2000, 3000].entries()) {
-      await t.mutation(internal.connections.sync.upsert, { creatorId, connected: conn({ platform: "instagram", postId: `P${i}`, url: `https://www.instagram.com/p/P${i}/`, views: reach, reach, impressions: reach }) });
+      await observed(t, { creatorId, connected: conn({ platform: "instagram", postId: `P${i}`, url: `https://www.instagram.com/p/P${i}/`, views: reach, reach, impressions: reach }) });
     }
-    const r = await t.mutation(internal.connections.sync.upsert, { creatorId, connected: conn({ platform: "instagram", postId: "PX", url: "https://www.instagram.com/p/PX/", views: 8000, reach: 6000, impressions: 8000 }) });
+    const r = await observed(t, { creatorId, connected: conn({ platform: "instagram", postId: "PX", url: "https://www.instagram.com/p/PX/", views: 8000, reach: 6000, impressions: 8000 }) });
     expect((await t.run((ctx) => ctx.db.get(r.ownPostId)))!.reachMultiple).toBe(3);
   });
 
   it("cross-tenant: a row never lands on another creator's post", async () => {
     const { t } = await seeded();
     const other = await t.run((ctx) => seedCreator(ctx, "b", {}));
-    const r = await t.mutation(internal.connections.sync.upsert, { creatorId: other, connected: conn() });
+    const r = await observed(t, { creatorId: other, connected: conn() });
     expect(r.created, "same native id, different creator: a new row, not theirs").toBe(true);
   });
 });
@@ -98,6 +105,7 @@ describe("cursor and snapshots", () => {
     await t.mutation(internal.connections.sync.setCursor, { key: "k", value: "v1.def" });
     expect(await t.query(internal.connections.sync.cursor, { key: "k" })).toBe("v1.def");
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", {}));
+    await t.run(ctx=>ctx.db.insert("connections",{creatorId,provider:"zernio",status:"connected",updatedAt:NOW,zernioAccounts:[{platform:"tiktok",username:"tt_a",accountId:"acc",canFetchAnalytics:true,needsReconnect:false}]}));
     await t.mutation(internal.connections.sync.writeSnapshot, { creatorId, platform: "tiktok", accountId: "acc", day: "2026-09-05", followers: 2 });
     await t.mutation(internal.connections.sync.writeSnapshot, { creatorId, platform: "tiktok", accountId: "acc", day: "2026-09-05", followers: 3 });
     const rows = await t.run((ctx) => ctx.db.query("followerSnapshots").collect());
@@ -120,7 +128,7 @@ describe("one post, one row, whoever sees it first (live 2026-09-05)", () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { channel: { paired: true } }));
     const ig = conn({ platform: "instagram", postId: "DbrZ8lIlxma", url: "https://www.instagram.com/p/DbrZ8lIlxma/", views: 3, reach: 3, durationSec: null });
-    await t.mutation(internal.connections.sync.upsert, { creatorId, connected: ig });
+    await observed(t, { creatorId, connected: ig });
     const before = await t.run(async (ctx) => await ctx.db.query("ownPosts").collect());
     expect(before.length).toBe(1);
     expect(before[0].contentType, "no duration on Instagram means a photo, not a video to transcribe").toBe("photo");

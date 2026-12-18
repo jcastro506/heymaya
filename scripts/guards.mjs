@@ -8,8 +8,10 @@ const failures = [];
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
-    if (["node_modules", ".next", ".git", ".convex", "coverage"].includes(name)) continue;
+    // Other checkouts and archived build output aren't shipped with this app.
+    if (["node_modules", ".next", ".git", ".convex", "coverage"].includes(name) || name.startsWith(".next-stale-")) continue;
     const p = join(dir, name);
+    if (relative(root, p) === ".claude/worktrees") continue;
     if (statSync(p).isDirectory()) walk(p, out);
     else out.push(p);
   }

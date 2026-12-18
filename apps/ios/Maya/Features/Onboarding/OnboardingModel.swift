@@ -3,12 +3,9 @@ import EventKit
 import Foundation
 import Observation
 
-/// Onboarding in the app (spec §5, M3): name → plan → connect → favorites → calendar → text her → the app.
-/// Texting her is last (2026-10-01): once they're in Messages nobody comes back to finish a step, so
-/// the moment their START lands the server says paired and the app is already Home when they return.
-/// The server owns where they are (plan, connected accounts, paired), so killing the app, reinstalling
-/// or signing in on another phone resumes at the right screen. Only the two skippable steps are
-/// remembered on the phone, because skipping them writes nothing to the server.
+/// Invited creators go straight from admission to Messages. The server receipt
+/// completes setup, including after a canceled draft, reinstall or phone change.
+/// Existing subscribers keep the original set of optional setup steps.
 enum OnboardingStep: Equatable, CaseIterable {
   case name, plan, connect, watch, calendar, nearby, meet, done
 
@@ -27,6 +24,9 @@ enum OnboardingStep: Equatable, CaseIterable {
     var nearbySeen: Bool = true
     /// Accounts they already watch (so a returning user on a new phone isn't asked again).
     var watching: Int = 0
+    var starter = false
+    var beta = false
+    var invitations = false
   }
 
   static let readyPlans: Set<String> = ["trialing", "active", "comped"]
@@ -35,8 +35,11 @@ enum OnboardingStep: Equatable, CaseIterable {
   /// people to watch is finished; the phone-only marks cover the steps a fresh install can't know.
   static func decide(_ f: Facts) -> OnboardingStep {
     let planReady = f.planStatus.map { readyPlans.contains($0) } ?? false
+    if f.beta { return f.paired ? .done : (planReady ? .meet : .plan) }
+    if f.invitations && !f.paired && !planReady { return .plan }
     if !f.nameConfirmed && !f.paired { return .name }
     if !planReady && !f.paired { return .plan }
+    if f.starter { return f.paired ? .done : .meet }
     if f.connectedAccounts == 0 || !(f.connectSeen || f.paired) { return .connect }
     if !(f.watchSeen || f.paired) { return .watch }
     // Before texting her (2026-10-02): her first plan arrives minutes after START, ready to go on their calendar.
@@ -65,12 +68,10 @@ struct OnboardingProgress: Decodable, Equatable {
   var account: String? = nil
   /// A Google or iPhone calendar is already connected for this account: the screen has nothing to ask.
   var calendarConnected: Bool? = nil
-}
-
-struct SocialStatus: Decodable, Equatable {
-  struct Account: Decodable, Equatable { let platform: String; let username: String?; let needsReconnect: Bool }
-  let status: String
-  let accounts: [Account]
+  var enrollment: String? = nil
+  var beta: Bool? = nil
+  var starter: Bool? = nil
+  var firstShot: String? = nil
 }
 
 struct Watched: Decodable, Equatable, Identifiable {
@@ -86,13 +87,28 @@ final class OnboardingModel {
   private(set) var social: SocialStatus?
   private(set) var watched: [Watched] = []
   private(set) var loaded = false
+  private(set) var loadFailed = false
+  var pilot: Bool { progress?.beta == true || progress?.enrollment == "open" || progress?.enrollment == "closed" }
+  /// Never offer a checkout to a new invitee or ask existing subscribers
+  /// to redeem another membership when enrollment opens.
+  var enteringPilot: Bool { pilot && (step == .plan || (progress?.beta == true && step == .meet)) }
+  var totalSteps: Int { progress?.starter == true ? 4 : OnboardingStep.count }
+  var stepNumber: Int { step == .meet ? totalSteps : min(step.index, totalSteps) }
   /// Set when they finish in this session, so they see "You're in" once before the tabs.
   var celebrate = false
   /// They were shown a step in this session (a returning, finished user never is).
   var sawSteps = false
 
-  var connectSeen: Bool { didSet { if !preview { UserDefaults.standard.set(connectSeen, forKey: Self.key("connectSeen")) } } }
-  var watchSeen: Bool { didSet { if !preview { UserDefaults.standard.set(watchSeen, forKey: Self.key("watchSeen")) } } }
+  private func answered(_ name: String) -> Bool {
+    guard !preview, let account = progress?.account else { return false }
+    return UserDefaults.standard.bool(forKey: Self.key(name + "." + account))
+  }
+  private func remember(_ name: String, _ value: Bool) {
+    guard !preview, let account = progress?.account else { return }
+    UserDefaults.standard.set(value, forKey: Self.key(name + "." + account))
+  }
+  var connectSeen: Bool { didSet { remember("connectSeen", connectSeen) } }
+  var watchSeen: Bool { didSet { remember("watchSeen", watchSeen) } }
   /// Answered for THIS account (2026-11-23: keyed by phone, a second account never got the calendar choice).
   private var calendarAnswered = false
   var calendarSeen: Bool {
@@ -105,7 +121,7 @@ final class OnboardingModel {
       if !preview, let account = progress?.account { UserDefaults.standard.set(newValue, forKey: Self.key("calendarSeen.\(account)")) }
     }
   }
-  var nearbySeen: Bool { didSet { if !preview { UserDefaults.standard.set(nearbySeen, forKey: Self.key("nearbySeen")) } } }
+  var nearbySeen: Bool { didSet { remember("nearbySeen", nearbySeen) } }
 
   /// Debug only (`-MayaOnboarding plan|connect|watch|meet`): every screen with made-up data, no network,
   /// and nothing saved to the phone (a preview must never skip a real run's steps).
@@ -113,16 +129,27 @@ final class OnboardingModel {
 
   init(preview: OnboardingStep? = nil) {
     self.preview = preview != nil
-    connectSeen = UserDefaults.standard.bool(forKey: Self.key("connectSeen"))
-    watchSeen = UserDefaults.standard.bool(forKey: Self.key("watchSeen"))
-    nearbySeen = UserDefaults.standard.bool(forKey: Self.key("nearbySeen")) || Nearby.answered
+    connectSeen = false
+    watchSeen = false
+    nearbySeen = false
     if let start = preview {
       connectSeen = ![.name, .plan, .connect].contains(start)
       watchSeen = [.calendar, .nearby, .meet, .done].contains(start)
       calendarSeen = [.nearby, .meet, .done].contains(start)
       nearbySeen = [.meet, .done].contains(start)
       progress = OnboardingProgress(paired: start == .done, planStatus: [.name, .plan].contains(start) ? "onboarding" : "trialing", phone: nil, posts: 24, firstName: "Riley", nameConfirmed: start != .name)
-      social = SocialStatus(status: "connected", accounts: [.name, .plan, .connect].contains(start) ? [] : [.init(platform: "tiktok", username: "riverloopruns", needsReconnect: false)])
+      progress?.enrollment = "off"
+      if ProcessInfo.processInfo.arguments.contains("-MayaPilot") {
+        progress?.enrollment = ProcessInfo.processInfo.arguments.contains("-MayaPaused") ? "closed" : "open"
+        progress?.beta = ![.name, .plan].contains(start)
+        if ProcessInfo.processInfo.arguments.contains("-MayaPriorShot") {
+          progress?.starter = true
+          progress?.firstShot = "Film the ice hitting the glass."
+        }
+      }
+      #if DEBUG
+      social = .rehearsal(connected: ![.name, .plan, .connect].contains(start))
+      #endif
       loaded = true
     }
   }
@@ -130,7 +157,7 @@ final class OnboardingModel {
   private static func key(_ name: String) -> String { "onboarding.\(name)" }
 
   var facts: OnboardingStep.Facts {
-    .init(planStatus: progress?.planStatus, connectedAccounts: social?.accounts.filter { !$0.needsReconnect && $0.platform == "tiktok" }.count ?? 0, connectSeen: connectSeen, paired: progress?.paired ?? false, watchSeen: watchSeen, nameConfirmed: progress?.nameConfirmed ?? true, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watched.count)
+    .init(planStatus: progress?.planStatus, connectedAccounts: social?.readable == nil ? 0 : 1, connectSeen: connectSeen, paired: progress?.paired ?? false, watchSeen: watchSeen, nameConfirmed: progress?.nameConfirmed ?? true, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watched.count, starter: progress?.starter == true, beta: progress?.beta == true, invitations: pilot)
   }
 
   var step: OnboardingStep { OnboardingStep.decide(facts) }
@@ -140,7 +167,7 @@ final class OnboardingModel {
   var canGoBack: Bool {
     switch step {
     case .watch, .calendar, .nearby: return true
-    case .meet: return !(progress?.paired ?? false)
+    case .meet: return progress?.beta != true && progress?.starter != true && !(progress?.paired ?? false)
     default: return false
     }
   }
@@ -150,7 +177,7 @@ final class OnboardingModel {
     case .watch: connectSeen = false
     case .calendar: watchSeen = false
     case .nearby: calendarSeen = false
-    case .meet: nearbySeen = false
+    case .meet: if progress?.beta != true { nearbySeen = false }
     default: break
     }
   }
@@ -159,10 +186,26 @@ final class OnboardingModel {
   func run() async {
     guard !preview else { return }
     struct Ensured: Decodable { let ok: Bool }
-    _ = try? await convex.mutation("onboarding/start:ensureCreator", with: ["timezone": TimeZone.current.identifier]) as Ensured
+    loadFailed = false
+    guard let result: Ensured = try? await convex.mutation("onboarding/start:ensureCreator", with: ["timezone": TimeZone.current.identifier]), result.ok else {
+      if !Task.isCancelled { loadFailed = true }
+      return
+    }
+    guard !Task.isCancelled else { return }
     await withTaskGroup(of: Void.self) { group in
-      group.addTask { await self.follow("onboarding/start:progress", OnboardingProgress?.self) { self.progress = $0; self.loaded = true } }
-      group.addTask { await self.follow("connections/zernio:status", SocialStatus?.self) { self.social = $0 } }
+      group.addTask { await self.follow("onboarding/start:progress", OnboardingProgress?.self) { value in
+        let changed = value?.account != self.progress?.account
+        self.progress = value
+        if changed {
+          self.connectSeen = self.answered("connectSeen")
+          self.watchSeen = self.answered("watchSeen")
+          self.calendarAnswered = false
+          self.nearbySeen = self.answered("nearbySeen")
+        }
+        self.loaded = value != nil
+        self.loadFailed = value == nil
+      } }
+      group.addTask { await self.follow("connections/zernio:status", SocialStatus?.self) { self.social = $0 ?? .init(status: "attention", accounts: [], access: "unavailable") } }
       group.addTask { await self.follow("onboarding/admired:list", [Watched]?.self) { self.watched = $0 ?? [] } }
     }
   }
@@ -170,16 +213,47 @@ final class OnboardingModel {
   private func follow<T: Decodable & Equatable>(_ name: String, _ type: T.Type, _ apply: @escaping @MainActor (T) -> Void) async {
     let stream = convex.subscribe(to: name, yielding: T.self).removeDuplicates().values
     do {
-      for try await next in stream { apply(next) }
+      for try await next in stream {
+        guard !Task.isCancelled else { return }
+        apply(next)
+      }
     } catch {
-      print("[Onboarding] \(name): \(error)")
-      loaded = true
+      if !Task.isCancelled && name == "onboarding/start:progress" { loadFailed = true }
+      if !Task.isCancelled && name == "connections/zernio:status" {
+        social = .init(status: "attention", accounts: [], access: "unavailable")
+      }
     }
   }
 
   // MARK: - Actions (each one the same server function the old web onboarding called)
 
   struct UrlResult: Decodable { let ok: Bool; let url: String?; let reason: String? }
+
+  private struct Saved: Decodable { let ok: Bool; let error: String? }
+
+  func redeem(code: String, adult: Bool, aiConsent: Bool) async -> String? {
+    guard adult else { return "The beta is for people 18 and older." }
+    guard aiConsent else { return "Maya needs your permission to process what you share. Your code is still available." }
+    if preview {
+      guard code == "PRACTICE" else { return "Check your invitation. This code is invalid, used or expired." }
+      progress = OnboardingProgress(paired: false, planStatus: "comped", phone: nil, posts: 0, firstName: progress?.firstName, nameConfirmed: progress?.nameConfirmed, enrollment: "open", beta: true)
+      return nil
+    }
+    guard let r: Saved = try? await convex.mutation("onboarding/beta:redeem", with: [
+      "code": code, "adult": adult, "aiConsent": aiConsent
+    ]) else { return "Couldn't check your invitation. Please try again." }
+    return r.ok ? nil : r.error ?? "Check the code and try again."
+  }
+
+  func firstShoot(subject: String, format: String, camera: String, minutes: Double) async -> String? {
+    if preview {
+      progress?.starter = true
+      progress?.firstShot = "Hold a steady shot of " + subject.replacingOccurrences(of: #"(?i)^my "#, with: "your ", options: .regularExpression) + " for two seconds."
+      return nil
+    }
+    guard let r: Saved = try? await convex.mutation("onboarding/starter:create", with: ["subject": subject, "format": format, "camera": camera, "minutes": minutes]) else { return "Couldn't save your shoot. Try again." }
+    return r.ok ? nil : r.error ?? "Check the idea and try again."
+  }
 
   func checkout(tier: String, interval: String) async -> String? {
     if preview { progress = OnboardingProgress(paired: false, planStatus: "trialing", phone: nil, posts: 24); return nil }
@@ -189,7 +263,6 @@ final class OnboardingModel {
       await WebSheet.open(url)
       return nil
     } catch {
-      print("[Onboarding] checkout: \(error)")
       return "Checkout didn't open. Try again in a moment."
     }
   }
@@ -198,39 +271,61 @@ final class OnboardingModel {
   func saveName(_ name: String) async -> String? {
     let clean = name.trimmingCharacters(in: .whitespaces)
     guard !clean.isEmpty else { return "What should she call you?" }
-    if preview { progress = OnboardingProgress(paired: false, planStatus: "onboarding", phone: nil, posts: 24, firstName: clean, nameConfirmed: true); return nil }
+    if preview { progress = OnboardingProgress(paired: false, planStatus: "onboarding", phone: nil, posts: 24, firstName: clean, nameConfirmed: true, enrollment: progress?.enrollment); return nil }
     struct R: Decodable { let ok: Bool; let firstName: String?; let error: String? }
     do {
       let r: R = try await convex.mutation("onboarding/start:setName", with: ["firstName": clean])
       return r.ok ? nil : Self.plain(r.error)
     } catch {
-      print("[Onboarding] name: \(error)")
       return "That didn't save. Try again in a moment."
     }
   }
 
   func connect(platform: String) async -> String? {
+    guard platform == "tiktok" else { return "Choose TikTok to connect." }
     if preview {
-      social = SocialStatus(status: "connected", accounts: (social?.accounts ?? []) + [.init(platform: platform, username: platform == "tiktok" ? "riverloopruns" : "riverloop.runs", needsReconnect: false)])
+      #if DEBUG
+      social = .rehearsal(connected: true, arguments: [])
+      #endif
       return nil
     }
+    guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else { return Self.plain("no account") }
     do {
       let r: UrlResult = try await convex.action("connections/zernio:startConnect", with: ["platform": platform, "returnTo": "app"])
-      guard r.ok, let url = r.url.flatMap(URL.init(string:)) else { return Self.plain(r.reason) }
-      await WebSheet.open(url)
+      guard session == MayaAuthProvider.confirmedSession, !Task.isCancelled else { return nil }
+      guard r.ok, let url = SocialStatus.consentURL(r.url) else {
+        return r.ok ? "Couldn’t verify the TikTok sign-in link. Try again." : Self.plain(r.reason)
+      }
+      // Don't carry an earlier creator's TikTok session into a new account.
+      _ = await WebSheet.open(url, ephemeral: true)
+      guard session == MayaAuthProvider.confirmedSession, !Task.isCancelled else { return nil }
       return await recheck()
     } catch {
-      print("[Onboarding] connect: \(error)")
-      return "That didn't open. Try again in a moment."
+      return "TikTok didn’t open. Try again in a moment."
     }
   }
 
-  /// Asks which accounts are attached now. The screen updates from the live status either way.
+  /// The live status decides what they can use. The browser result cannot unlock the app.
   func recheck() async -> String? {
-    guard !preview else { return nil }
-    struct R: Decodable { let accounts: Double }
-    guard let r: R = try? await convex.action("connections/zernio:reconcile") else { return "I couldn't check that yet. Try again in a moment." }
-    return r.accounts == 0 ? "Nothing's attached yet. If you finished connecting, give it a moment and check again." : nil
+    guard !preview, !Fixtures.enabled else { return nil }
+    guard let session = MayaAuthProvider.confirmedSession else { return Self.plain("no account") }
+    struct R: Decodable { let accounts: Double; let status: String }
+    guard let result: R = try? await convex.action("connections/zernio:reconcile") else {
+      return "Couldn’t check TikTok. Try again in a moment."
+    }
+    guard session == MayaAuthProvider.confirmedSession, !Task.isCancelled else { return nil }
+    if result.status == "unreadable" { return SocialStatus.Access.unavailable.summary }
+    if result.accounts == 0 && result.status == "disconnected" { return "No TikTok is connected yet." }
+    return nil
+  }
+
+  func disconnectTikTok() async -> String? {
+    if preview { social = .unlinked; return nil }
+    guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else { return Self.plain("no account") }
+    struct R: Decodable { let ok: Bool }
+    let result: R? = try? await convex.action("connections/zernio:disconnect")
+    guard session == MayaAuthProvider.confirmedSession, !Task.isCancelled else { return nil }
+    return result?.ok == true ? nil : "Couldn’t finish disconnecting. Check your connection and try again."
   }
 
   func addOwn(platform: String, handle: String) async -> String? {
@@ -249,14 +344,33 @@ final class OnboardingModel {
   /// The link that opens Messages with START and a one-time code to her. Texting it is what pairs
   /// them (the server reads their number from that text), so nothing here asks for a phone number.
   func meet() async -> (link: URL?, problem: String?) {
-    if preview { return (nil, nil) }
-    struct Pairing: Decodable { let ok: Bool; let deepLink: String?; let error: String? }
+    if preview {
+      if ProcessInfo.processInfo.arguments.contains("-MayaDelayedPair") {
+        try? await Task.sleep(for: .seconds(3))
+      }
+      if ProcessInfo.processInfo.arguments.contains("-MayaOfflinePair") {
+        return (nil, "Couldn’t prepare your text. Try again in a moment.")
+      }
+      return (nil, nil)
+    }
+    guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else {
+      return (nil, "Sign in again to connect Messages.")
+    }
+    struct Pairing: Decodable {
+      let ok: Bool
+      let deepLink: String?
+      let kind: String?
+      let lineNumber: String?
+      let token: String?
+    }
     do {
       let pairing: Pairing = try await convex.mutation("core/pairing:createPairingLink")
-      guard pairing.ok, let link = pairing.deepLink.flatMap(URL.init(string:)) else { return (nil, "Texting her isn't ready yet. Give it a moment and try again.") }
+      guard session == MayaAuthProvider.confirmedSession, !Task.isCancelled else { return (nil, nil) }
+      guard pairing.ok, let link = MessagesDraft.pairing(
+        pairing.deepLink, kind: pairing.kind, number: pairing.lineNumber, token: pairing.token
+      ) else { return (nil, "Couldn’t prepare your text. Try again in a moment.") }
       return (link, nil)
     } catch {
-      print("[Onboarding] meet: \(error)")
       return (nil, "That didn't go through. Try again in a moment.")
     }
   }

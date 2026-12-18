@@ -1,0 +1,46 @@
+.maya-site .app-guide {
+  width:min(88%,40rem);
+  padding-block:clamp(1.7rem,6vh,4.8rem) clamp(3rem,8vh,6rem);
+  overflow-wrap:anywhere;
+}
+.maya-site .app-guide h1 {
+  font-size:clamp(2.32rem,5.1vw,4.05rem);
+  line-height:1.03;
+  letter-spacing:-.045em;
+  margin-block:.85rem 1.2rem;
+  text-wrap:pretty;
+}
+.maya-site .guide-intro {font-size:clamp(1.12rem,2vw,1.36rem);color:var(--muted);line-height:1.44;text-wrap:pretty}
+.maya-site .app-guide .primary-action {display:none;margin-top:1.45rem}
+/* Custom scheme links only help on the phone with Maya installed. The
+   instructions and authentication callbacks do not depend on this shortcut. */
+@media (pointer:coarse) {
+  .maya-site .app-guide .primary-action {display:inline-flex}
+}
+.maya-site .guide-path {
+  margin-block:1.8rem 1.35rem;
+  padding:clamp(1.15rem,3vw,1.8rem);
+  border-radius:1.4rem;
+  background:var(--wash);
+}
+.maya-site .guide-path ol,.maya-site .guide-path li {display:flex;align-items:center;gap:.7rem}
+.maya-site .guide-path ol {list-style:none;padding:0;flex-wrap:wrap;margin-bottom:.95rem}
+.maya-site .guide-path li {font-weight:700;font-size:1.15rem;line-height:1.25}
+.maya-site .guide-path .site-arrow {color:var(--grape);width:1em;height:1em}
+.maya-site .guide-path .maya-mark {width:1.75rem;height:1.75rem}
+.maya-site .guide-path p {text-wrap:pretty}
+.maya-site .guide-help {font-size:1rem;color:var(--muted)}
+.maya-site .guide-help a {text-decoration:underline;text-underline-offset:.2em;color:var(--grape);font-weight:600}
+@media(max-width:480px) {
+  .maya-site .guide-path ol,.maya-site .guide-path li {gap:.35rem}
+  .maya-site .guide-path li {font-size:1rem}
+  .maya-site .guide-path .site-arrow {width:.88rem;height:.88rem}
+  .maya-site .guide-path .maya-mark {width:1.45rem;height:1.45rem}
+  .maya-site .guide-path {margin-block:1.35rem 1.1rem}
+  .maya-site .guide-path p {font-size:1rem}
+}
+@media(max-width:356px) {
+  .maya-site .guide-path ol:has(li:nth-child(3)) .maya-mark {display:none}
+  .maya-site .guide-path ol,.maya-site .guide-path li {gap:.25rem}
+  .maya-site .guide-path li {font-size:.97rem}
+}

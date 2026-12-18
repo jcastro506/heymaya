@@ -14,7 +14,8 @@ const MAX_ATTEMPTS = 3;
 
 export class ZernioError extends Error {
   constructor(public readonly status: number, public readonly url: string, public readonly body: string) {
-    super(`Zernio ${status} on ${url}: ${body.slice(0, 200)}`);
+    // Logs and health rows get a reason code, never the URL, cursor, OAuth state or provider response.
+    super(`Zernio ${status}`);
     this.name = "ZernioError";
   }
 }
@@ -29,17 +30,17 @@ export function zernioClient(apiKey: string, fetchImpl: typeof fetch = fetch, ba
     async request<T>(path: string, opts: { method?: "GET" | "POST" | "DELETE"; query?: Record<string, string | number | boolean | undefined>; body?: unknown } = {}): Promise<T> {
       const url = new URL(path, baseUrl);
       for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
-      let last: unknown = null;
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      // A lost response to POST can still have created a profile or webhook.
+      const attempts = opts.method === "POST" ? 1 : MAX_ATTEMPTS;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
         try {
-          const res = await fetchImpl(url.toString(), { method: opts.method ?? "GET", headers: { authorization: `Bearer ${apiKey}`, accept: "application/json", ...(opts.body !== undefined ? { "content-type": "application/json" } : {}) }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, signal: controller.signal });
-          clearTimeout(timer);
+          const res = await fetchImpl(url.toString(), { method: opts.method ?? "GET", redirect: "error", headers: { authorization: `Bearer ${apiKey}`, accept: "application/json", ...(opts.body !== undefined ? { "content-type": "application/json" } : {}) }, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, signal: controller.signal });
           if (res.status === 429 || res.status >= 500) {
             const text = await res.text().catch(() => "");
-            if (attempt === MAX_ATTEMPTS) throw new ZernioError(res.status, url.toString(), text);
             const retryAfter = Number(res.headers.get("retry-after"));
+            if (attempt === attempts || retryAfter > 15) throw new ZernioError(res.status, url.toString(), text);
             await new Promise((r) => setTimeout(r, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 500 * 2 ** (attempt - 1)));
             continue;
           }
@@ -47,14 +48,14 @@ export function zernioClient(apiKey: string, fetchImpl: typeof fetch = fetch, ba
           const text = await res.text();
           return (text ? JSON.parse(text) : undefined) as T;
         } catch (e) {
-          clearTimeout(timer);
           if (e instanceof ZernioError) throw e;
-          last = e;
-          if (attempt === MAX_ATTEMPTS) throw e;
+          if (attempt === attempts || e instanceof SyntaxError) throw new ZernioError(0, "request", "network or invalid response");
           await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+        } finally {
+          clearTimeout(timer);
         }
       }
-      throw last ?? new ZernioError(0, url.toString(), "exhausted");
+      throw new ZernioError(0, "request", "exhausted");
     },
   };
 }
@@ -65,53 +66,85 @@ export interface ZernioAccount { accountId: string; platform: string; username: 
 
 /** Rows come back with `accountId` (health) or `_id`/`id` (list); usernames under a few names. Normalise once. */
 export function normalizeAccount(row: Record<string, unknown>, hasAnalyticsAccess?: boolean): ZernioAccount | null {
-  const accountId = String(row.accountId ?? row._id ?? row.id ?? "");
-  if (!accountId) return null;
+  if (!row || typeof row !== "object") return null;
+  const accountId = row.accountId ?? row._id ?? row.id;
+  if (typeof accountId !== "string" || !/^[a-zA-Z0-9_-]{1,160}$/.test(accountId)) return null;
   const platform = String(row.platform ?? "").toLowerCase();
   const status = String(row.status ?? row.health ?? "").toLowerCase();
+  const explicitDeny = row.canFetchAnalytics === false || row.hasAnalyticsAccess === false ||
+    row.analyticsSupported === false || hasAnalyticsAccess === false;
   return {
-    accountId,
-    platform,
-    username: (row.username ?? row.displayName ?? row.name ?? null) as string | null,
-    needsReconnect: Boolean(row.needsReconnect) || status === "needs_reconnect" || status === "error" || status === "expired",
-    canFetchAnalytics: hasAnalyticsAccess ?? Boolean(row.hasAnalyticsAccess ?? row.canFetchAnalytics ?? true),
+    accountId, platform,
+    // A display name can belong to somebody else. Only a username is a handle.
+    username: typeof row.username === "string" ? row.username : null,
+    needsReconnect: row.needsReconnect === true || row.needsReconnection === true ||
+      row.tokenValid === false || row.isActive === false || Boolean(row.disconnectReason) ||
+      ["needs_reconnect", "expired", "disconnected", "revoked"].includes(status) ||
+      (status === "error" && row.needsReconnect !== false),
+    canFetchAnalytics: !explicitDeny && (row.canFetchAnalytics === true || row.hasAnalyticsAccess === true || hasAnalyticsAccess === true),
     raw: row,
   };
+}
+
+function profileRows(rows: unknown, profileId: string, access?: boolean): ZernioAccount[] {
+  if (!Array.isArray(rows)) throw new ZernioError(200, "accounts", "missing accounts");
+  const seen = new Set<string>();
+  return rows.map(row => {
+    const account = normalizeAccount(row, access);
+    const profile = row?.profileId;
+    const owner = typeof profile === "object" && profile ? profile._id ?? profile.id : profile;
+    if (!account?.platform || (profile != null && owner !== profileId) || seen.has(account.accountId)) {
+      throw new ZernioError(200, "accounts", "unverified account or profile");
+    }
+    seen.add(account.accountId);
+    return account;
+  });
 }
 
 export async function createProfile(c: ZernioClient, name: string): Promise<{ id: string }> {
   const raw = await c.request<{ profile?: { _id?: string; id?: string } }>("/api/v1/profiles", { method: "POST", body: { name, description: "Maya creator" } });
   const id = raw?.profile?._id ?? raw?.profile?.id;
-  if (!id) throw new ZernioError(200, "/api/v1/profiles", "no profile id in response");
+  if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) throw new ZernioError(200, "/api/v1/profiles", "no profile id in response");
   return { id };
 }
 
-/**
- * What Maya asks TikTok for (operator, 2026-11-03: no posting for them, no DMs). Zernio's scope areas, verified
- * against the live connect link: none of them asks for DMs or the business permissions (Spark Ads, brand
- * insights, search words) we never used. Zernio adds TikTok's posting permission to every area and has no way
- * to leave it out; TikTok lets them switch it off, and a missing posting permission is not a broken connection
- * (see `onlyOptionalMissing`).
- */
+/** Request analytics and comments only. TikTok may still show mandatory video permissions. */
 export const CONNECT_SCOPES = "analytics,comments";
 
 /** OAuth kickoff for their TikTok. */
-export async function connectUrl(c: ZernioClient, platform: ZernioPlatform, profileId: string, redirectUrl: string): Promise<{ authUrl: string; state: string }> {
-  const raw = await c.request<{ authUrl?: string; state?: string }>(`/api/v1/connect/${platform}`, { query: { profileId, redirect_url: redirectUrl, scopes: CONNECT_SCOPES } });
+export async function connectUrl(c: ZernioClient, platform: ZernioPlatform, profileId: string, redirectUrl: string, reconnectAccountId?: string): Promise<{ authUrl: string; state: string }> {
+  const raw = await c.request<{ authUrl?: string; state?: string }>(`/api/v1/connect/${platform}`, { query: { profileId, redirect_url: redirectUrl, scopes: CONNECT_SCOPES, reconnectAccountId } });
   if (!raw?.authUrl) throw new ZernioError(200, `/api/v1/connect/${platform}`, "no authUrl in response");
+  const url = new URL(raw.authUrl);
+  if (url.protocol !== "https:" || url.username || url.password || url.port ||
+      !/(^|\.)(tiktok\.com|zernio\.com|getlate\.dev)$/.test(url.hostname)) {
+    throw new ZernioError(200, "connect", "unexpected authorization domain");
+  }
   return { authUrl: raw.authUrl, state: raw.state ?? "" };
 }
 
 export async function listAccounts(c: ZernioClient, profileId: string): Promise<ZernioAccount[]> {
-  const raw = await c.request<{ accounts?: Array<Record<string, unknown>>; hasAnalyticsAccess?: boolean } | Array<Record<string, unknown>>>("/api/v1/accounts", {
-    // ⚠️ `limit` without `page` is a 400 ("page and limit must be provided together"), so
-    // every reconcile came back "unreadable" until this was tested against the live API
-    // (2026-09-05). The spec does not say so; the recording did.
-    query: { profileId, page: 1, limit: 50 },
-  });
-  const rows = Array.isArray(raw) ? raw : (raw?.accounts ?? []);
-  const access = Array.isArray(raw) ? undefined : raw?.hasAnalyticsAccess;
-  return rows.map((r) => normalizeAccount(r, access)).filter((x): x is ZernioAccount => x !== null);
+  type Row = Record<string, unknown>;
+  type Page = { accounts?: Row[]; hasAnalyticsAccess?: boolean; pagination?: { pages?: number; page?: number } };
+  const accounts: ZernioAccount[] = [], seen = new Set<string>();
+  // Never authorize or delete from a partial inventory. page and limit travel together.
+  for (let page = 1; page <= 20; page++) {
+    const raw = await c.request<Page | Row[]>("/api/v1/accounts", { query: { profileId, page, limit: 50 } });
+    const rows = Array.isArray(raw) ? raw : raw?.accounts;
+    const meta = Array.isArray(raw) ? undefined : raw?.pagination;
+    const pages = meta?.pages ?? 1;
+    if (!Number.isSafeInteger(pages) || pages < 0 || pages > 20 || (meta && meta.pages == null) ||
+        (meta?.page != null && meta.page !== page) || (page > 1 && pages < page)) {
+      throw new ZernioError(200, "accounts", "invalid paging");
+    }
+    for (const account of profileRows(rows, profileId, Array.isArray(raw) ? undefined : raw?.hasAnalyticsAccess)) {
+      if (seen.has(account.accountId)) throw new ZernioError(200, "accounts", "inconsistent paging");
+      seen.add(account.accountId);
+      accounts.push(account);
+    }
+    if (page >= pages) return accounts;
+  }
+  throw new ZernioError(200, "accounts", "incomplete inventory");
 }
 
 /**
@@ -123,13 +156,14 @@ export async function listAccounts(c: ZernioClient, profileId: string): Promise<
 export function onlyOptionalMissing(raw: Record<string, unknown>): boolean {
   const issues = Array.isArray(raw.issues) ? raw.issues.map(String) : [];
   if (issues.length === 0) return false;
-  if (raw.tokenValid === false || raw.canFetchAnalytics === false || raw.disconnectReason) return false;
-  return issues.every((i) => /\b(posting|publish|upload|messag\w*|direct message|dm)\b/i.test(i) && /permission/i.test(i));
+  if (raw.tokenValid !== true || raw.canFetchAnalytics !== true || raw.disconnectReason ||
+      raw.isActive === false || raw.analyticsSupported === false) return false;
+  return issues.every(i => /^missing (?:posting|publishing|messaging|direct message|dm) permissions?:?\s*(?:(?:video\.(?:publish|upload)|message[\w.]*)(?:,\s*)?)*$/i.test(i.trim()));
 }
 
 export async function accountsHealth(c: ZernioClient, profileId: string): Promise<{ summary: Record<string, number>; accounts: ZernioAccount[] }> {
   const raw = await c.request<{ summary?: Record<string, number>; accounts?: Array<Record<string, unknown>> }>("/api/v1/accounts/health", { query: { profileId } });
-  return { summary: raw?.summary ?? {}, accounts: (raw?.accounts ?? []).map((r) => normalizeAccount(r)).filter((x): x is ZernioAccount => x !== null) };
+  return { summary: raw?.summary ?? {}, accounts: profileRows(raw?.accounts, profileId) };
 }
 
 export async function deleteAccount(c: ZernioClient, accountId: string): Promise<void> {
@@ -142,7 +176,7 @@ export async function deleteProfile(c: ZernioClient, profileId: string): Promise
 }
 
 export async function postAnalytics(c: ZernioClient, args: { profileId?: string; accountId?: string; platform?: string; fromDate?: string; toDate?: string; limit?: number }): Promise<unknown> {
-  return await c.request("/api/v1/analytics", { query: { ...args } });
+  return await c.request("/api/v1/analytics", { query: { ...args, page: args.limit ? 1 : undefined } });
 }
 
 export async function followerStats(c: ZernioClient, accountIds: string[], profileId?: string): Promise<unknown> {

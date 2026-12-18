@@ -1,15 +1,17 @@
-/**
- * Universal links for the Maya iOS app (app spec §2, §6.7): /o/<kind>/<id> and the legacy
- * /app/<tab> links in older messages open the app when it's installed. APPLE_TEAM_ID is the
- * operator's Apple team; without it this answers 404 rather than a file that can't match.
- */
+import { appTabs, itemKinds } from "@/lib/appHandoff";
+
+// Query-free paths for Messages only. Provider returns must reach the browser.
 export function GET() {
-  const team = process.env.APPLE_TEAM_ID;
-  if (!team) return new Response("not configured", { status: 404 });
-  const body = {
-    applinks: {
-      details: [{ appIDs: [`${team}.ai.heymaya.maya`], components: [{ "/": "/o/*" }, { "/": "/app/*" }] }],
-    },
-  };
-  return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  const team = process.env.APPLE_TEAM_ID?.trim();
+  if (!team || !/^[A-Z0-9]{10}$/.test(team)) {
+    return new Response("not configured", { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
+  const components = [
+    ...appTabs.map((tab) => ({ "/": "/app/" + tab })),
+    ...itemKinds.map((kind) => ({ "/": "/o/" + kind + "/*" })),
+  ];
+  return Response.json(
+    { applinks: { details: [{ appIDs: [team + ".ai.heymaya.maya"], components }] } },
+    { headers: { "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=3600" } },
+  );
 }

@@ -123,7 +123,7 @@ export const inputs = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ week: string; keywords: string[]; known: string[]; excluded: string[]; dealTypes: string[]; paidOnly: boolean; already: boolean; pipeline: boolean; lastStage?: { stage: string; followers?: number; at?: number } } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!c) return null;
+    if (!c || c.beta) return null;
     const week = weekKey(Date.now(), c.timezone);
     const rows = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"partnershipOpportunities">[];
     const p = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).unique()) as Doc<"partnershipProfiles"> | null;

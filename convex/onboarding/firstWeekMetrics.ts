@@ -1,4 +1,6 @@
 /**
+ * Legacy accounts only. Pilot seats, including volunteers, are excluded
+ * before reading any messages. Use the opt-in aggregates in ops:pilot.
  * Is the opening working? (2026-11-04) Four numbers, from rows, for real people who paired in a window:
  *
  *   replied      answered her opening within 24 hours
@@ -56,7 +58,7 @@ export const report = internalQuery({
     const creators: Doc<"creators">[] = [];
     for (const r of await pairedRows(ctx, { activeOnly: false })) {
       const c = (await ctx.db.get(r.creatorId)) as Doc<"creators"> | null;
-      if (c && (c.channel.pairedAt ?? 0) >= since && !/^eval/.test(c.clerkUserId ?? "")) creators.push(c);
+      if (c && !c.beta && !c.usageConsent && (c.channel.pairedAt ?? 0) >= since && !/^eval/.test(c.clerkUserId ?? "")) creators.push(c);
     }
     const weeks: CreatorWeek[] = [];
     for (const c of creators) {

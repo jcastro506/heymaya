@@ -11,7 +11,7 @@ import schema from "../../schema";
 import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { backedSounds, finishText, oneOwnAudio } from "../finish";
+import { backedSounds, finishText, oneOwnAudio, captionMatch } from "../finish";
 import { soundFacts } from "../../integrations/scrapeCreators/platforms/tiktok";
 import { slimForCache } from "../../reads/read";
 
@@ -25,12 +25,19 @@ describe("a named sound needs a lookup this turn", () => {
     expect(r.kept[0].licensedForBusiness).toBe(false);
     expect(r.dropped).toEqual(["Made Up Song by Nobody"]);
   });
+  it("won’t let a real id vouch for a different song or let a claimed source bypass a check", () => {
+    const tr = [info("321", '"Known" by First · 20 videos use it · a released track · in the business-safe library · https://www.tiktok.com/music/x-321')];
+    expect(backedSounds([s("Other","321"), s("Known by Wrong", "321"), s("Fake song", "", "their-own-audio")], tr).kept).toEqual([]);
+    expect(backedSounds([s("Known","321")], tr).kept[0]).toMatchObject({name:"Known by First",licensedForBusiness:true});
+    expect(backedSounds([s("Known","321")], [info("321",tr[0].result.replace("x-321","x-999"))]).kept).toEqual([]);
+    expect(backedSounds([s("Known","321")], [info("321",'"Known" by First · 1 · a released track · business clearance unknown')]).kept[0].licensedForBusiness).toBeUndefined();
+  });
   it("a failed lookup, or an id only in their own message, backs nothing", () => {
     const r = backedSounds([s("Espresso by Sabrina Carpenter", "111")], [{ tool: "sound_info", ok: false, params: { clipId: "111" }, result: "failed" }]);
     expect(r.kept).toEqual([]);
   });
   it("at most three sounds, and the text carries the business warning", () => {
-    const r = backedSounds([s("a", "1"), s("b", "2"), s("c", "3"), s("d", "4")], ["1", "2", "3", "4"].map((id) => info(id, `"x" · business-safe library`)));
+    const r = backedSounds([s("a", "1"), s("b", "2"), s("c", "3"), s("d", "4")], ["1", "2", "3", "4"].map((id, i) => info(id, '"' + "abcd"[i] + '" · 100 videos use it · a released track · in the business-safe library')));
     expect(r.kept).toHaveLength(3);
     const text = finishText({ reaction: "the sizzle at the start got me", captions: [{ text: "one", shape: "their-usual", why: "" }, { text: "two", shape: "question", why: "" }, { text: "three", shape: "search", why: "" }], sounds: [{ ...s("Espresso by Sabrina Carpenter"), licensedForBusiness: false }] });
     expect(text.split("\n---\n")).toHaveLength(3);
@@ -76,6 +83,15 @@ describe("a drafted clip is finished, and what they post teaches her", () => {
     const converse = readFileSync(new URL("../converse.ts", import.meta.url), "utf8");
     expect(converse).toMatch(/route\.media === "video"\) \{[\s\S]{0,200}internal\.agent\.finish\.run/);
   });
+  it("doesn’t turn the next unrelated, promoted, earlier or ambiguous post into a habit", () => {
+    const f={createdAt:100,captions:[{text:"watch the whole chair slide",shape:"usual",why:""}]};
+    const p={createTime:200,caption:"watch the whole chair slide (again)",contentType:"video" as const};
+    expect(captionMatch(f,p)).toBe(1);
+    expect(captionMatch(f,{...p,caption:"I sold that chair"})).toBe(0);
+    expect(captionMatch(f,{...p,promotedAt:201})).toBe(0);
+    expect(captionMatch(f,{...p,createTime:99})).toBe(0);
+    expect(captionMatch({...f,captions:[...f.captions,...f.captions]},p)).toBe(0);
+  });
   it("one lesson per finish, kept as their preference, never another creator's", async () => {
     const t = convexTest(schema, modules);
     const { a, b, f, post } = await t.run(async (ctx) => {
@@ -90,7 +106,7 @@ describe("a drafted clip is finished, and what they post teaches her", () => {
     await t.mutation(internal.agent.finish.saveOutcome, { finishId: f, ownPostId: post, closestCaption: 1, soundUsed: null, lesson: "adds a wry aside in brackets at the end" });
     await t.mutation(internal.agent.finish.saveOutcome, { finishId: f, ownPostId: post, closestCaption: 2, soundUsed: null, lesson: "a second lesson" });
     const records = await t.run((ctx) => ctx.db.query("personalRecords").collect());
-    expect(records.filter((r) => r.creatorId === a).map((r) => r.text)).toEqual(["how they write captions: adds a wry aside in brackets at the end"]);
+    expect(records.filter((r) => r.creatorId === a).map((r) => r.text)).toEqual(["one example of how they edited a caption: adds a wry aside in brackets at the end"]);
     expect(records.filter((r) => r.creatorId === b)).toHaveLength(0);
     expect((await t.query(internal.agent.finish.recent, { creatorId: b })).length).toBe(0);
     expect((await t.query(internal.agent.finish.recent, { creatorId: a }))[0].outcome?.closestCaption).toBe(1);
@@ -122,15 +138,28 @@ describe("caption habits stay few and fresh (living sim)", () => {
   it("only the newest five stay active", async () => {
     const { CAPTION_HABITS_KEPT } = await import("../finish");
     const t = convexTest(schema, modules);
-    const { a, finishes, post } = await t.run(async (ctx) => {
+    const { a, pairs } = await t.run(async (ctx) => {
       const a = await seedCreator(ctx, "a");
-      const m = await ctx.db.insert("messages", { creatorId: a, direction: "in", surface: "telegram", body: "", ts: Date.now() } as never);
-      const post = await ctx.db.insert("ownPosts", { creatorId: a, platform: "tiktok", postId: "p", url: "https://www.tiktok.com/@a/video/1", createTime: Date.now(), contentType: "video", caption: "x", hashtags: [], metrics: { views: 1, likes: 1, comments: 1, shares: 1 }, metricsAsOf: Date.now(), source: "scrape" } as never);
-      const finishes = [];
-      for (let i = 0; i < 8; i++) finishes.push(await ctx.db.insert("finishes", { creatorId: a, messageId: m, card: {}, captions: [], sounds: [], lookups: [], createdAt: Date.now() - (10 - i) * 86_400_000 }));
-      return { a, finishes, post };
+      const pairs = [];
+      const now=Date.now();
+      for(let i=0;i<8;i++) {
+        const caption="pesto for the week "+i;
+        const ts=now-60_000*(10-i);
+        const messageId=await ctx.db.insert("messages",{creatorId:a,direction:"in",surface:"telegram",body:"",ts});
+        const ownPostId=await ctx.db.insert("ownPosts",{
+          creatorId:a,platform:"tiktok",postId:"p"+i,url:"https://www.tiktok.com/@a/video/"+i,createTime:ts+5000,contentType:"video",
+          caption,hashtags:[],metrics:{views:1,likes:1,comments:1,shares:1},metricsAsOf:now,source:"scrape",
+        });
+        const finishId=await ctx.db.insert("finishes",{creatorId:a,messageId,card:{},captions:[{text:caption,shape:"usual",why:""}],sounds:[],lookups:[],createdAt:ts});
+        pairs.push({finishId,ownPostId});
+      }
+      return {a,pairs};
     });
-    for (const [i, f] of finishes.entries()) await t.mutation(internal.agent.finish.saveOutcome, { finishId: f, ownPostId: post, closestCaption: 0, soundUsed: null, lesson: `habit ${i}` });
+    for(const [i,pair] of pairs.entries()) {
+      const args={...pair,closestCaption:1,soundUsed:null,lesson:"habit "+i};
+      expect(await t.mutation(internal.agent.finish.saveOutcome,args)).toBe(true);
+      expect(await t.mutation(internal.agent.finish.saveOutcome,args)).toBe(false);
+    }
     const active = await t.run((ctx) => ctx.db.query("personalRecords").collect()).then((rs) => rs.filter((r) => r.creatorId === a && r.active).map((r) => r.text));
     expect(active).toHaveLength(CAPTION_HABITS_KEPT);
     expect(active.join(" ")).toContain("habit 7");

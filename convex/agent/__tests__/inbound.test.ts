@@ -69,11 +69,12 @@ describe("commands are rows", () => {
     expect(back?.plan.status).toBe("active");
   });
 
-  it("forget tombstones the most recent live note and says which", async () => {
+  it("forget tombstones the most recent live note without repeating private words", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { notes: [{ id: "n1", text: "training for chicago", kind: "life", at: 1 }, { id: "n2", text: "hates filming mornings", kind: "fact", at: 2 }] }));
     const r = await t.mutation(internal.agent.commands.apply, { creatorId, command: "forget" });
-    expect(r.body).toContain("hates filming mornings");
+    expect(r.body).toContain("removed");
+    expect(r.body).not.toContain("hates filming mornings");
     const c = await t.run((ctx) => ctx.db.get(creatorId));
     expect(c?.notes.find((n) => n.id === "n2")?.tombstonedAt).toBeTypeOf("number");
     expect(c?.notes.find((n) => n.id === "n1")?.tombstonedAt).toBeUndefined();

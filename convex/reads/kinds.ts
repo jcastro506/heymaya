@@ -9,7 +9,7 @@ import { profilesResult, tiktokFollowingProfiles, tiktokPopularProfiles } from "
 import { cross } from "../integrations/scrapeCreators/platforms/cross";
 import { commerce } from "../integrations/scrapeCreators/platforms/commerce";
 import type { EndpointDeps } from "../integrations/scrapeCreators/deps";
-import { normalizeHandle } from "./key";
+import { normalizeHandle, permalink, phrase } from "./key";
 
 const H = 60 * 60 * 1000;
 const D = 24 * H;
@@ -48,7 +48,7 @@ export const KINDS = {
     ttlMs: 6 * H,
     shared: true,
     path: "/v1/tiktok/get-trending-feed",
-    normalize: (p) => ({ region: p.region.toUpperCase() }),
+    normalize: (p) => ({ region: p.region.trim().toUpperCase() }),
     call: (p, deps) => tiktok.trendingFeed(p.region, { ...deps, trim: true }),
   }),
 
@@ -57,7 +57,7 @@ export const KINDS = {
     ttlMs: 24 * H,
     shared: true,
     path: "/v1/tiktok/search/keyword",
-    normalize: (p) => ({ keyword: p.keyword.trim().toLowerCase(), window: p.window, sort: p.sort, region: (p.region ?? "US").toUpperCase() }),
+    normalize: (p) => ({ keyword: phrase(p.keyword), window: p.window, sort: p.sort, region: (p.region ?? "US").trim().toUpperCase() }),
     // Untrimmed: a trimmed post has no sound, and the sound is the trend (2026-10-13). Same credit; the cache slims it.
     call: async (p, deps) => withSounds(await tiktok.searchKeyword(p.keyword, { ...deps, datePosted: p.window, sortBy: p.sort, region: p.region })),
   }),
@@ -65,28 +65,28 @@ export const KINDS = {
     ttlMs: 24 * H,
     shared: true,
     path: "/v1/tiktok/search/hashtag",
-    normalize: (p) => ({ hashtag: p.hashtag.replace(/^#/, "").toLowerCase(), region: (p.region ?? "US").toUpperCase() }),
+    normalize: (p) => ({ hashtag: phrase(p.hashtag).replace(/^#/, ""), region: (p.region ?? "US").trim().toUpperCase() }),
     call: async (p, deps) => withSounds(await tiktok.searchHashtag(p.hashtag, { ...deps, region: p.region })),
   }),
   "search.top": spec<{ keyword: string; window: "yesterday" | "this-week" | "this-month"; sort: "most-liked" | "date-posted"; region?: string }>({
     ttlMs: 24 * H,
     shared: true,
     path: "/v1/tiktok/search/top",
-    normalize: (p) => ({ keyword: p.keyword.trim().toLowerCase(), window: p.window, sort: p.sort, region: (p.region ?? "US").toUpperCase() }),
+    normalize: (p) => ({ keyword: phrase(p.keyword), window: p.window, sort: p.sort, region: (p.region ?? "US").trim().toUpperCase() }),
     call: (p, deps) => tiktok.searchTop(p.keyword, { ...deps, datePosted: p.window, sortBy: p.sort, region: p.region }),
   }),
   "suggestions.tiktok": spec<{ keyword: string; region?: string }>({
     ttlMs: 24 * H,
     shared: true,
     path: "/v1/tiktok/search/suggestions",
-    normalize: (p) => ({ keyword: p.keyword.trim().toLowerCase(), region: (p.region ?? "US").toUpperCase() }),
+    normalize: (p) => ({ keyword: phrase(p.keyword), region: (p.region ?? "US").trim().toUpperCase() }),
     call: (p, deps) => tiktok.searchSuggestions(p.keyword, { ...deps, region: p.region }),
   }),
   "reddit.search": spec<{ keyword: string }>({
     ttlMs: 7 * D,
     shared: true,
     path: "/v1/reddit/search",
-    normalize: (p) => ({ keyword: p.keyword.trim().toLowerCase() }),
+    normalize: (p) => ({ keyword: phrase(p.keyword) }),
     call: (p, deps) => cross.redditSearch(p.keyword, { ...deps, filter: "posts", sort: "top", timeframe: "week" }),
   }),
 
@@ -95,27 +95,27 @@ export const KINDS = {
     ttlMs: 3 * D,
     shared: true,
     path: "/v1/tiktok/shop/search",
-    normalize: (p) => ({ query: p.query.trim().toLowerCase() }),
+    normalize: (p) => ({ query: phrase(p.query) }),
     call: (p, deps) => commerce.shopSearch(p.query, deps),
   }),
   "ads.tiktok": spec<{ query: string }>({
     ttlMs: 3 * D,
     shared: true,
     path: "/v1/tiktok/ad-library/search",
-    normalize: (p) => ({ query: p.query.trim().toLowerCase() }),
+    normalize: (p) => ({ query: phrase(p.query) }),
     call: (p, deps) => commerce.tiktokAdLibrary(p.query, deps),
   }),
   "ads.meta": spec<{ query: string }>({
     ttlMs: 3 * D,
     shared: true,
     path: "/v1/facebook/adLibrary/search/ads",
-    normalize: (p) => ({ query: p.query.trim().toLowerCase() }),
+    normalize: (p) => ({ query: phrase(p.query) }),
     call: (p, deps) => commerce.metaAdLibrary(p.query, deps),
   }),
 
   // ---- accounts, shared by handle
   "profile": spec<{ platform: Platform; handle: string }>({
-    ttlMs: 7 * D,
+    ttlMs: D,
     shared: true,
     path: "/v1/tiktok/profile",
     normalize: (p) => ({ platform: p.platform, handle: normalizeHandle(p.handle) }),
@@ -128,20 +128,21 @@ export const KINDS = {
     normalize: (p) => ({ handle: normalizeHandle(p.handle) }),
     call: (p, deps) => tiktok.profileRegion(p.handle, deps),
   }),
-  /** The tracked-account sampler and the own-catalogue read share this kind; TTL is decided by the caller's `slot`. */
-  "account.posts": spec<{ platform: Platform; handle: string; sort: "latest" | "popular"; cursor?: string; slot: string }>({
-    ttlMs: 6 * H,
+  // The endpoint takes handle and cursor. Local job names and presentation order
+  // affect neither request nor response. Reader intent controls acceptable age.
+  "account.posts": spec<{ platform: Platform; handle: string; sort?: "latest" | "popular"; cursor?: string; slot?: string }>({
+    ttlMs: 24 * H,
     shared: true,
     path: "/v3/tiktok/profile/videos",
-    normalize: (p) => ({ platform: p.platform, handle: normalizeHandle(p.handle), sort: p.sort, cursor: p.cursor, slot: p.slot }),
+    normalize: (p) => ({ platform: p.platform, handle: normalizeHandle(p.handle), cursor: p.cursor?.trim() || undefined }),
     call: async (p, deps) => {
       tiktokOnly(p.platform);
-      const posts = await tiktok.lastPosts(p.handle, 0, deps); // page one; cursor paging arrives with the sampler
+      const posts = p.cursor ? (await tiktok.postsPage(p.handle,p.cursor,deps)).posts : await tiktok.lastPosts(p.handle, 0, deps);
       return posts.map((post) => ({ ...post, clipId: extractClipId(post.raw) }));
     },
   }),
   "account.following": spec<{ handle: string }>({
-    ttlMs: 30 * D,
+    ttlMs: D,
     shared: false,
     path: "/v1/tiktok/user/following",
     normalize: (p) => ({ handle: normalizeHandle(p.handle) }),
@@ -154,7 +155,7 @@ export const KINDS = {
     },
   }),
   "account.collection": spec<{ url: string }>({
-    ttlMs: 30 * D,
+    ttlMs: 6 * H,
     shared: false,
     path: "/v1/tiktok/collection/videos",
     normalize: (p) => ({ url: p.url.trim() }),
@@ -177,10 +178,10 @@ export const KINDS = {
 
   // ---- posts, shared by post id / url
   "post.info": spec<{ platform: Platform; url: string }>({
-    ttlMs: 7 * D,
+    ttlMs: 2 * H,
     shared: true,
     path: "/v2/tiktok/video",
-    normalize: (p) => ({ platform: p.platform, url: p.url.trim() }),
+    normalize: (p) => ({ platform: p.platform, url: permalink(p.url) }),
     call: (p, deps) => {
       tiktokOnly(p.platform);
       const m = p.url.match(/@([^/]+)\/video\/(\d+)/);
@@ -189,10 +190,10 @@ export const KINDS = {
     },
   }),
   "post.transcript": spec<{ platform: Platform; url: string }>({
-    ttlMs: 365 * D, // transcripts do not change
+    ttlMs: 7 * D,
     shared: true,
     path: "/v1/tiktok/video/transcript",
-    normalize: (p) => ({ platform: p.platform, url: p.url.trim() }),
+    normalize: (p) => ({ platform: p.platform, url: permalink(p.url) }),
     call: (p, deps) => {
       tiktokOnly(p.platform);
       const m = p.url.match(/@([^/]+)\/video\/(\d+)/);
@@ -201,10 +202,10 @@ export const KINDS = {
     },
   }),
   "post.comments": spec<{ platform: Platform; url: string }>({
-    ttlMs: 7 * D,
+    ttlMs: 2 * H,
     shared: true,
     path: "/v1/tiktok/video/comments",
-    normalize: (p) => ({ platform: p.platform, url: p.url.trim() }),
+    normalize: (p) => ({ platform: p.platform, url: permalink(p.url) }),
     call: (p, deps) => {
       tiktokOnly(p.platform);
       const m = p.url.match(/@([^/]+)\/video\/(\d+)/);

@@ -1,0 +1,239 @@
+/**
+ * Only copied into the isolated, anonymous test project. Real Convex database,
+ * scheduling and vendor client, with a loopback HTTP provider. No phone data.
+ */
+import {internal} from "./_generated/api";
+import {internalQuery,internalAction} from "./_generated/server";
+import {internalMutation} from "./lib/functions";
+import {v} from "convex/values";
+import {chunks,SAMPLE_BATCH} from "./scout/sampler";
+import {delayFor} from "./lib/discovery";
+import {readKey} from "./reads/key";
+import {KINDS} from "./reads/kinds";
+
+function local(){
+  if(process.env.MAYA_QA_ONLY!=="local-fixtures" || process.env.SCRAPE_CREATORS_API_KEY!=="local-only" ||
+     process.env.SCRAPE_CREATORS_BASE_URL!=="http://127.0.0.1:43171" || process.env.ENVIRONMENT_NAME!=="local" ||
+     process.env.LINQ_API_KEY || process.env.CLAW_API_KEY || process.env.TELEGRAM_BOT_TOKEN)
+     throw Error("Only for isolated local tests");
+}
+const cohort=v.union(v.literal("high"),v.literal("low"),v.literal("distinct"),v.literal("slow"));
+function handles(kind:string,i:number){
+  const pre="qa"+kind+"_";
+  return [
+    kind==="high"?"one":kind==="low"?"shared"+(i%100):"own"+i,
+    kind==="high"?"city"+(i%10):"city"+i,
+    kind==="high"?"topic"+(i%25):"topic"+i,
+    "idle"+(kind==="high"?i%5:i)
+  ].map(s=>pre+s);
+}
+export const seedPart=internalMutation({
+  args:{cohort,offset:v.number(),count:v.number()},
+  handler:async(ctx,a)=>{
+    local();
+    const now=Date.now();
+    let added=0;
+    for(let i=a.offset;i<a.offset+a.count;i++){
+      const key="qa_"+a.cohort+"_"+i;
+      const exists=await ctx.db.query("creators").withIndex("by_clerkUserId",q=>q.eq("clerkUserId",key)).first();
+      if(exists) continue;
+      const keywords=[
+        i%2?"#mealprep":"Meal Prep",i%3?"#skinCare":"skin care",
+        i%2?"Half-marathon training":"half marathon training","run club "+i%5,
+        "sprint drills","running shoes","vlog","fyp",
+      ];
+      const creatorId=await ctx.db.insert("creators",{
+        clerkUserId:key,email:key+"@example.invalid",handles:{tiktok:key},ownership:"unverified",
+        niche:"running",timezone:["UTC","Europe/London","America/Toronto","Australia/Sydney"][i%4],
+        quietHours:{start:"22:00",end:"07:00"},tone:"friend",mode:"full",dossierVersion:1,dossier:{keywords},
+        notes:[],affinities:[],experiments:[],channel:{paired:true,pairedAt:now-7*86400000},
+        plan:{status:"comped",founding:true},createdAt:now-7*86400000,
+      });
+      for(const h of handles(a.cohort,i))
+        await ctx.db.insert("trackedAccounts",{creatorId,platform:"tiktok",handle:i%17?h:"@"+h.toUpperCase(),addedBy:"creator",baselineN:0,status:"active",createdAt:now});
+      added++;
+    }
+    return added;
+  },
+});
+
+export const seed=internalAction({
+  args:{cohort,creators:v.number()},
+  handler:async(ctx,a)=>{
+    local();
+    if(a.creators>10000 || a.creators<1 || !Number.isInteger(a.creators)) throw Error("invalid test size");
+    let added=0;
+    for(let offset=0;offset<a.creators;offset+=50)
+      added+=await ctx.runMutation(internal.qaScale.seedPart,{cohort:a.cohort,offset,count:Math.min(50,a.creators-offset)});
+    return {added,cohort:a.cohort,creators:a.creators,subscriptions:a.creators*4,
+      unique:new Set(Array.from({length:a.creators},(_,i)=>handles(a.cohort,i)).flat()).size};
+  },
+});
+
+// Original cron entry point runs unchanged for the first cohort. Later
+// cohorts share the database but exercise only the new subscription rows.
+export const dispatch=internalAction({
+  args:{cohort,spanSeconds:v.optional(v.number())},
+  handler:async(ctx,a)=>{
+    local();
+    const started=Date.now();
+    if(a.cohort==="high" && !a.spanSeconds){
+      const sampler=await ctx.runAction(internal.scout.sampler.run,{});
+      const sweep=await ctx.runAction(internal.scout.sweep.run,{});
+      return {started,sampler,sweep,windowMinutes:40};
+    }
+    let cursor,groups=0,queued=0,subscriptions=0;
+    do {
+      const page=await ctx.runQuery(internal.scout.sampler.watchPage,{cursor});
+      const own=page.groups.filter(g=>g.handle.startsWith("qa"+a.cohort+"_"));
+      groups+=own.length;
+      subscriptions+=own.reduce((n,g)=>n+g.rows.length,0);
+      for(const batch of chunks(own,SAMPLE_BATCH)){
+        await ctx.scheduler.runAfter(delayFor(batch[0].handle+":"+batch[0].rows[0].id,(a.spanSeconds??1800)*1000),
+          internal.scout.sampler.run,{batch});
+        queued++;
+      }
+      cursor=page.next;
+    }while(cursor);
+    return {started,queued,groups,subscriptions};
+  },
+});
+
+export const check=internalQuery({
+  args:{since:v.number()},
+  handler:async(ctx,a)=>{
+    local();
+    const jobs=await ctx.db.system.query("_scheduled_functions").withIndex("by_creation_time",q=>q.gte("_creationTime",a.since)).take(3000);
+    const statuses={},failures=[];
+    for(const j of jobs){
+      const k=j.name+" "+j.state.kind;
+      statuses[k]=(statuses[k]??0)+1;
+      if(j.state.kind==="failed" && failures.length<3) failures.push([j.name,j.state.error.slice(0,240)]);
+    }
+    const rows=await ctx.db.query("vendorHealth").withIndex("by_vendor_at",q=>q.eq("vendor","scrapecreators").gte("at",a.since)).take(3000);
+    const totals={};
+    for(const r of rows) {
+      const {job,counts}=r.detail??{};
+      if(!counts) continue;
+      const t=totals[job]??{batches:0,errors:0,oldestAgeMs:0};
+      t.batches++;
+      t.errors+=counts.requested-counts.successful;
+      for(const k in counts) t[k]=k==="oldestAgeMs"?Math.max(t[k],counts[k]):(t[k]??0)+counts[k];
+      totals[job]=t;
+      if(r.detail.firstError && failures.length<3) failures.push(r.detail.firstError);
+    }
+    return {since:a.since,now:Date.now(),elapsed:Math.round((Date.now()-a.since)/1000),statuses,totals,failures};
+  },
+});
+
+
+// Independent end-state check. Never trust batch counters alone.
+import {dueTopics,regionFor} from "./lib/discovery";
+import {normalizeHandle} from "./reads/key";
+export const auditPage=internalQuery({
+  args:{cohort,cursor:v.optional(v.string()),now:v.number()},
+  handler:async(ctx,a)=>{
+    local();
+    const prefix="qa_"+a.cohort+"_";
+    const page=await ctx.db.query("creators").withIndex("by_clerkUserId",q=>q.gte("clerkUserId",prefix).lt("clerkUserId",prefix+"~")).paginate({cursor:a.cursor??null,numItems:40});
+    const out={creators:0,subscriptions:0,sampled:0,baselineMissing:0,missingWatch:0,missingTopic:0,
+      signals:0,breakouts:0,shapes:0,duplicates:0,unexpected:0,unsolicited:0,ads:0};
+    for(const c of page.page){
+      out.creators++;
+      const subs=await ctx.db.query("trackedAccounts").withIndex("by_creator",q=>q.eq("creatorId",c._id)).take(8);
+      const posts=await ctx.db.query("signals").withIndex("by_creator",q=>q.eq("creatorId",c._id)).take(64);
+      const msgs=await ctx.db.query("messages").withIndex("by_creator_and_ts",q=>q.eq("creatorId",c._id)).take(10);
+      out.unsolicited+=msgs.length;
+      const topics=dueTopics(c.dossier,a.now);
+      const seen=new Set();
+      const market=regionFor(c.timezone,c.discoveryRegion);
+      const index=Number(c.clerkUserId.slice(prefix.length));
+      const expected=handles(a.cohort,index);
+      for(const t of subs){
+        out.subscriptions++;
+        if(!expected.includes(normalizeHandle(t.handle))) out.unexpected++;
+        if(t.lastSampledAt) out.sampled++;
+        if(!t.medianPace24h || ![9,10].includes(t.baselineN)) out.baselineMissing++;
+        if(!t.handle.toLowerCase().includes("idle") && !posts.some(p=>p.trackedAccountId===t._id)) out.missingWatch++;
+      }
+      if(a.cohort==="high") for(const topic of topics){
+        const got=posts.filter(p=>p.kind==="shape" && p.searchTopic===topic);
+        if(got.length!==3) out.missingTopic++;
+      }
+      for(const p of posts){
+        out.signals++;
+        const id=p.sourcePostIds[0];
+        if(seen.has(id)) out.duplicates++;
+        seen.add(id);
+        if(p.kind==="shape"){
+          out.shapes++;
+          if(!topics.includes(p.searchTopic) || p.searchRegion!==market || !p.url.includes("@qa"+market.toLowerCase())) out.unexpected++;
+        }else if(p.kind==="breakout"){
+          out.breakouts++;
+          const t=subs.find(x=>x._id===p.trackedAccountId);
+          if(!t || !p.url.includes("@"+normalizeHandle(t.handle)+"/")) out.unexpected++;
+        }else out.unexpected++;
+        if(p.detected?.includes("450,000")) out.ads++;
+      }
+    }
+    return {out,next:page.isDone?undefined:page.continueCursor};
+  },
+});
+
+export const audit=internalAction({
+  args:{cohort,now:v.number()},
+  handler:async(ctx,a)=>{
+    local();
+    const totals={};
+    let cursor;
+    do{
+      const page=await ctx.runQuery(internal.qaScale.auditPage,{...a,cursor});
+      for(const k in page.out) totals[k]=(totals[k]??0)+page.out[k];
+      cursor=page.next;
+    }while(cursor);
+    const url=process.env.SCRAPE_CREATORS_BASE_URL+"/counts?filter=qa"+a.cohort;
+    const provider=await (await fetch(url)).json();
+    const searches=await (await fetch(process.env.SCRAPE_CREATORS_BASE_URL+"/counts?filter=search%2Fkeyword")).json();
+    return {totals,provider,searches};
+  },
+});
+
+
+// Replay every topic batch, including completed ones, against a warm or
+// deliberately damaged cache. Recipient writes must be idempotent.
+export const replayTopics=internalAction({
+  args:{scheduledAt:v.number()},
+  handler:async(ctx,{scheduledAt})=>{
+    local();
+    let cursor,queued=0;
+    const started=Date.now();
+    do {
+      const page=await ctx.runQuery(internal.scout.sweep.topicPage,{cursor,now:scheduledAt});
+      for(const batch of chunks(page.groups,15)) {
+        await ctx.scheduler.runAfter(queued*2500,internal.scout.sweep.run,{scheduledAt,batch});
+        queued++;
+      }
+      cursor=page.next;
+    }while(cursor);
+    return {started,queued};
+  },
+});
+
+
+// Reproduce an expired transport result from the large run without
+// waiting for a real network fault. Keep its cooldown and first failure.
+// The repair must run on the real scheduler with the normal delay.
+export const missedRead=internalMutation({
+  args:{},
+  handler:async(ctx)=>{
+    local();
+    const kind="account.posts";
+    const params=KINDS[kind].normalize({platform:"tiktok",handle:handles("slow",0)[0]});
+    const key=readKey(kind,params);
+    const existing=await ctx.db.query("readCache").withIndex("by_key",q=>q.eq("kind",kind).eq("key",key)).first();
+    if(existing) throw Error("Use a fresh slow cohort");
+    const expiresAt=Date.now()+120_000;
+    await ctx.db.insert("readCache",{kind,params,key,error:"ScrapeCreators timed out",expiresAt});
+    return {expiresAt};
+  },
+});

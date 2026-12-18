@@ -11,14 +11,63 @@ import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+import { canLearn, validSource } from "../taste/evidence";
+import { splitEvents } from "../taste/separation";
+import { MESSAGE_DAYS } from "../core/retention";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { clip } from "../lib/clip";
 import { cleanNamePart } from "../lib/personName";
 
+import { filmingRequest } from "../core/preferences";
+import { refreshMemory } from "./refreshMemory";
+
+const fold = (s: string) => s.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+function evidence(c: Doc<"creators">, m: Doc<"messages"> | null): m is Doc<"messages"> {
+  return validSource(c, m) && (m.kind ?? "inbound") === "inbound" &&
+    m.ts >= Date.now() - MESSAGE_DAYS * 86_400_000;
+}
+
+/** Retire only the superseded source, without a substring search that could
+ * hide the creator's correction or a different boundary on the same topic. */
+async function retireSource(ctx: MutationCtx, c: Doc<"creators">, id?: Id<"messages">, noteId?: string) {
+  const now = Date.now();
+  const source = id ? await ctx.db.get(id) : null;
+  if (source?.creatorId === c._id) {
+    await ctx.db.patch(source._id, { memoryExcludedAt: now });
+    const replies = await ctx.db.query("messages").withIndex("by_creator_and_ts", q =>
+      q.eq("creatorId", c._id).gte("ts", source.ts).lte("ts", source.ts + 30 * 60_000)).take(80);
+    for (const m of replies) if (m.direction === "out" &&
+      (m.answering === id || m.dedupeKey === "reply:" + id || m.dedupeKey === "reply:" + id + ":rest"))
+      await ctx.db.patch(m._id, { memoryExcludedAt: now });
+    const events = await ctx.db.query("tasteEvents").withIndex("by_creator_message", q =>
+      q.eq("creatorId", c._id).eq("messageId", source._id)).collect();
+    if (events.length) {
+      for (const evt of events) await ctx.db.delete(evt._id);
+      const retained = await ctx.db.query("tasteEvents").withIndex("by_creator", q => q.eq("creatorId", c._id)).collect();
+      const s = splitEvents(retained);
+      await ctx.db.patch(c._id, { affinities: s.preferences, performanceAffinities: s.performance, signalsSeparatedAt: now });
+    }
+    if (c.filmPrefs?.at === source.ts && fold(source.body).includes(fold(c.filmPrefs.said)))
+      await ctx.db.patch(c._id, { filmPrefs: undefined });
+  }
+  const records = await ctx.db.query("personalRecords").withIndex("by_creator", q => q.eq("creatorId", c._id)).collect();
+  for (const r of records) if (r.active && ((noteId && r.sourceNoteIds.includes(noteId)) || (id && r.sourceMessageIds.includes(id))))
+    await ctx.db.patch(r._id, { active: false, invalidatedAt: now });
+  const notes = c.notes.map(n => (noteId && n.id === noteId) || (id && n.sourceMessageId === id) ? { ...n, tombstonedAt: now } : n);
+  for (const n of notes) if (n.tombstonedAt === now) {
+    const copies = await ctx.db.query("memories").withIndex("by_creator_ref", q => q.eq("creatorId", c._id).eq("refId", n.id)).collect();
+    for (const copy of copies) if (copy.kind === "note") await ctx.db.delete(copy._id);
+  }
+  await ctx.db.patch(c._id, { notes });
+  await refreshMemory(ctx, c, "personal", 60_000);
+  return notes;
+}
+
 export const REMEMBER_PROMPT = `You read one message a content creator sent to their assistant. Decide, strictly:
-- "note": a concrete fact about their life, plans, schedule, people, or situation that would matter to someone planning content with them later (e.g. "training for Chicago in October", "filming with my sister from now on", "off for two weeks in July"). Quote it in their words, ≤ 200 chars. Give expiresDays if it is time-bound (an event, a trip), else null. If it is a change that leaves something true once it has happened (a move, a new job, a new baby, a wedding, a race or launch they finish), give "after": what stays true, short, in plain words ("lives in Denver now", "ran the Chicago marathon"), else null. kind: "life" (plans, events), "fact" (stable facts), "bit" (a running joke or recurring bit they reference).
+- "note": a concrete fact about their life, plans, schedule, people, or situation that would matter to someone planning content with them later (e.g. "training for Chicago in October", "filming with my sister from now on", "off for two weeks in July"). Quote it in their words, ≤ 200 chars. Give expiresDays if it is time-bound (an event, a trip), else null. Keep planned events in future tense until they explicitly confirm what happened. "after" is always null. kind: "life" (plans, events), "fact" (stable facts), "bit" (a running joke or recurring bit they reference).
 - "rule": a standing instruction to the assistant about what to do or never do ("never suggest dance trends", "don't text before 9", "always give me two options"). Verbatim, ≤ 200 chars.
 - A name they give, especially in answer to "what should i call you" (a bare "Josh", "call me kev", "it's Vanessa"), is a "fact" note, written as "call them Josh". No expiry.
 - Otherwise nothing. Questions, opinions on a post, small talk, thanks, one-off logistics: nothing.
@@ -31,9 +80,9 @@ export const afterTurn = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages") },
   handler: async (ctx, a): Promise<{ note: boolean; rule: boolean }> => {
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId, messageId: a.messageId });
-    if (!g?.target || g.target.direction !== "in" || g.target.creatorId !== a.creatorId || g.target.memoryExcludedAt || g.target.memoryProcessedAt) return { note: false, rule: false };
+    if (!g || !canLearn(g.creator) || !evidence(g.creator, g.target) || g.target.memoryProcessedAt) return { note: false, rule: false };
     const text = g.target.body.replace(/^\(voice\)\s*/, "").trim();
-    if (!text || /^https?:\/\//.test(text)) return { note: false, rule: false };
+    if (!text || filmingRequest(text) || (/\b(today|tonight|this once|just for (?:now|this one)|this time)\b/i.test(text) && /\b(hands|voice[ -]?over|face|mins?|minutes?)\b/i.test(text)) || /^https?:\/\//.test(text)) return { note: false, rule: false };
     const r = await callModel(ctx, {
       creatorId: a.creatorId,
       purpose: "remember",
@@ -73,6 +122,7 @@ export const afterTurn = internalAction({
     if (typeof out.rule === "string" && out.rule.trim()) {
       const res = await ctx.runMutation(internal.agent.remember.addRule, { creatorId: a.creatorId, verbatim: out.rule.trim().slice(0, 200), sourceMessageId: a.messageId, epoch, supersedesRule: typeof out.supersedesRule === "string" && out.supersedesRule.trim() ? out.supersedesRule.trim().slice(0, 200) : undefined });
       rule = res.added;
+      if (res.superseded) epoch++;
     }
     await ctx.runMutation(internal.agent.remember.markProcessed, { creatorId: a.creatorId, messageId: a.messageId, epoch });
     return { note, rule };
@@ -84,7 +134,7 @@ export const markProcessed = internalMutation({
   handler: async (ctx, a) => {
     const c = await ctx.db.get(a.creatorId);
     const m = await ctx.db.get(a.messageId);
-    if (c && (c.memoryEpoch ?? 0) === a.epoch && m?.creatorId === c._id && !m.memoryExcludedAt) await ctx.db.patch(m._id, { memoryProcessedAt: Date.now() });
+    if (canLearn(c) && (c.memoryEpoch ?? 0) === a.epoch && evidence(c, m)) await ctx.db.patch(m._id, { memoryProcessedAt: Date.now() });
   },
 });
 
@@ -93,24 +143,20 @@ export const addNote = internalMutation({
   args: { creatorId: v.id("creators"), text: v.string(), kind: v.union(v.literal("fact"), v.literal("bit"), v.literal("life")), sourceMessageId: v.optional(v.id("messages")), expiresDays: v.optional(v.number()), after: v.optional(v.string()), supersedesNoteId: v.optional(v.string()), epoch: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ added: boolean; epoch?: number }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!c || c.plan.status === "deleting" || (a.epoch ?? 0) !== (c.memoryEpoch ?? 0)) return { added: false };
-    if (a.sourceMessageId) {
-      const source = await ctx.db.get(a.sourceMessageId);
-      if (!source || source.creatorId !== c._id || source.direction !== "in" || source.memoryExcludedAt) return { added: false };
-      if (c.notes.some((n) => n.sourceMessageId === a.sourceMessageId && n.tombstonedAt)) return { added: false };
+    if (!canLearn(c) || (a.epoch ?? 0) !== (c.memoryEpoch ?? 0)) return { added: false };
+    const norm = fold(a.text);
+    const source = a.sourceMessageId ? await ctx.db.get(a.sourceMessageId) : null;
+    if (!norm || (a.sourceMessageId && (!evidence(c, source) || source.memoryProcessedAt))) return { added: false };
+    if (source) {
+      const body = fold(source.body);
+      const name = c.firstName && norm === "call them " + fold(c.firstName) && body.includes(fold(c.firstName));
+      if ((!body.includes(norm) && !name) || c.notes.some(n => n.sourceMessageId === source._id)) return { added: false };
     }
     const now = Date.now();
-    const norm = a.text.toLowerCase().replace(/\s+/g, " ").trim();
-    const notes = [...(c.notes ?? [])];
-    const superseded = a.supersedesNoteId && a.sourceMessageId ? notes.find((n) => n.id === a.supersedesNoteId && !n.tombstonedAt) : undefined;
-    if (superseded) {
-      superseded.tombstonedAt = now;
-      const records = await ctx.db.query("personalRecords").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect();
-      for (const record of records) if (record.sourceNoteIds.includes(superseded.id) || (superseded.sourceMessageId && record.sourceMessageIds.includes(superseded.sourceMessageId))) await ctx.db.patch(record._id, { active: false, invalidatedAt: now });
-      // A corrected fact bumps the epoch (stale rewrites are refused) and rebuilds the prose now; it never blanks who they are.
-      await ctx.db.patch(c._id, { memoryEpoch: (c.memoryEpoch ?? 0) + 1 });
-      await ctx.scheduler.runAfter(0, internal.onboarding.ingest.synthesize, { creatorId: c._id, reason: "correction" });
-    }
+    let notes = [...c.notes];
+    const superseded = a.supersedesNoteId && source ? notes.find(n => n.id === a.supersedesNoteId && !n.tombstonedAt) : undefined;
+    if (a.supersedesNoteId && (!superseded || !source || source.ts < superseded.at)) return { added: false };
+    if (superseded) notes = await retireSource(ctx, c, superseded.sourceMessageId, superseded.id);
     const dup = notes.find((n) => !n.tombstonedAt && n.text.toLowerCase().replace(/\s+/g, " ").trim() === norm);
     if (dup) {
       dup.at = now;
@@ -119,11 +165,10 @@ export const addNote = internalMutation({
       return { added: false, ...(superseded ? { epoch: (c.memoryEpoch ?? 0) + 1 } : {}) };
     }
     const id = `n_${now}_${Math.floor(Math.random() * 1e6)}`;
-    // A correction of a time-bound note ("moving to Denver today") keeps what stays true after it, and its end date
-    // unless it gives a new one; otherwise "moving today" outlives the move and "lives in Denver" is lost (horizon sim).
-    const expiresHint = a.expiresDays ? now + a.expiresDays * 86_400_000 : superseded?.expiresHint;
-    const after = a.after ?? superseded?.after;
-    notes.push({ id, text: a.text, kind: a.kind, sourceMessageId: a.sourceMessageId, at: now, expiresHint, ...(expiresHint && after ? { after } : {}) });
+    // Preserve the planning window on a correction, never a guessed outcome.
+    const expiresHint = a.expiresDays && Number.isFinite(a.expiresDays) && a.expiresDays > 0
+      ? now + Math.min(365, a.expiresDays) * 86_400_000 : a.kind === "life" ? superseded?.expiresHint : undefined;
+    notes.push({ id, text: a.text, kind: a.kind, sourceMessageId: a.sourceMessageId, at: source?.ts ?? now, expiresHint });
     await ctx.db.patch(c._id, { notes: notes.slice(-60), updatedAt: now }); // a bounded memory; the oldest fall off, the dossier keeps what mattered
     await ctx.scheduler.runAfter(0, internal.agent.memory.index, { creatorId: c._id, kind: "note", refId: id, text: a.text });
     return { added: true, ...(superseded ? { epoch: (c.memoryEpoch ?? 0) + 1 } : {}) };
@@ -135,19 +180,23 @@ export const addRule = internalMutation({
   args: { creatorId: v.id("creators"), verbatim: v.string(), sourceMessageId: v.optional(v.id("messages")), epoch: v.optional(v.number()), supersedesRule: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ added: boolean; superseded?: boolean }> => {
     const creator = await ctx.db.get(a.creatorId);
-    if (!creator || creator.plan.status === "deleting" || (a.epoch ?? 0) !== (creator.memoryEpoch ?? 0)) return { added: false };
-    if (a.sourceMessageId) { const source = await ctx.db.get(a.sourceMessageId); if (!source || source.creatorId !== a.creatorId || source.direction !== "in" || source.memoryExcludedAt) return { added: false }; }
-    const active = (await ctx.db.query("directives").withIndex("by_creator_and_active", (q) => q.eq("creatorId", a.creatorId).eq("active", true)).collect()) as Doc<"directives">[];
-    const fold = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!canLearn(creator) || (a.epoch ?? 0) !== (creator.memoryEpoch ?? 0)) return { added: false };
+    const source = a.sourceMessageId ? await ctx.db.get(a.sourceMessageId) : null;
     const norm = fold(a.verbatim);
-    if (active.some((d) => fold(d.verbatim) === norm)) return { added: false };
-    // The newest explicit instruction retires the one it replaces; two contradictory rules never sit active together (live 2026-09-09).
+    if (!norm || (a.sourceMessageId && (!evidence(creator, source) || source.memoryProcessedAt ||
+        !fold(source.body).includes(norm)))) return { added: false };
+    const active = await ctx.db.query("directives").withIndex("by_creator_and_active", q =>
+      q.eq("creatorId", a.creatorId).eq("active", true)).collect();
+    if (active.some(d => fold(d.verbatim) === norm)) return { added: false };
     let superseded = false;
     if (a.supersedesRule) {
-      const target = fold(a.supersedesRule);
-      for (const d of active) if (fold(d.verbatim) === target || fold(d.verbatim).includes(target) || target.includes(fold(d.verbatim))) { await ctx.db.patch(d._id, { active: false, supersededAt: Date.now() }); superseded = true; }
+      const previous = active.find(d => fold(d.verbatim) === fold(a.supersedesRule!));
+      if (!previous || (source && source.ts < previous.createdAt)) return { added: false };
+      await ctx.db.patch(previous._id, { active: false, supersededAt: Date.now() });
+      await retireSource(ctx, creator, previous.sourceMessageId);
+      superseded = true;
     }
-    await ctx.db.insert("directives", { creatorId: a.creatorId, kind: "rule", verbatim: a.verbatim, active: true, source: "chat", sourceMessageId: a.sourceMessageId, createdAt: Date.now() });
+    await ctx.db.insert("directives", { creatorId: a.creatorId, kind: "rule", verbatim: a.verbatim, active: true, source: "chat", sourceMessageId: a.sourceMessageId, createdAt: source?.ts ?? Date.now() });
     return { added: true, ...(superseded ? { superseded } : {}) };
   },
 });
@@ -171,7 +220,7 @@ export const setFirstName = internalMutation({
     const c = await ctx.db.get(a.creatorId);
     const source = await ctx.db.get(a.sourceMessageId);
     const name = cleanNamePart(a.name);
-    if (!c || !name || (c.memoryEpoch ?? 0) !== a.epoch || !source || source.creatorId !== c._id || source.direction !== "in" || !new RegExp(`\\b${name}\\b`, "i").test(source.body)) return false;
+    if (!canLearn(c) || !name || (c.memoryEpoch ?? 0) !== a.epoch || !evidence(c, source) || source.memoryProcessedAt || !new RegExp(`\\b${name}\\b`, "i").test(source.body)) return false;
     await ctx.db.patch(a.creatorId, { firstName: name, updatedAt: Date.now() });
     return true;
   },
@@ -183,7 +232,10 @@ export const setFilmPrefs = internalMutation({
     const c = await ctx.db.get(a.creatorId);
     const source = await ctx.db.get(a.sourceMessageId);
     // Their own words from their own message, like every other memory.
-    if (!c || (c.memoryEpoch ?? 0) !== a.epoch || !source || source.creatorId !== c._id || source.direction !== "in" || !source.body.toLowerCase().includes(a.said.toLowerCase())) return false;
+    if (!canLearn(c) || (c.memoryEpoch ?? 0) !== a.epoch || !evidence(c, source) || source.memoryProcessedAt ||
+        !a.said.trim() || !fold(source.body).includes(fold(a.said)) || source.ts < (c.filmPrefs?.at ?? 0) ||
+        a.days.some(d => !Number.isInteger(d) || d < 0 || d > 6) ||
+        (a.hour !== null && (!Number.isInteger(a.hour) || a.hour < 5 || a.hour > 23))) return false;
     await ctx.db.patch(a.creatorId, { filmPrefs: { days: a.days, hour: a.hour, said: a.said, at: source.ts }, updatedAt: Date.now() });
     return true;
   },
@@ -198,7 +250,7 @@ export const recordExperience = internalMutation({
   handler: async (ctx, a): Promise<boolean> => {
     const c = await ctx.db.get(a.creatorId);
     const source = await ctx.db.get(a.sourceMessageId);
-    if (!c || c.plan.status === "deleting" || (c.memoryEpoch ?? 0) !== a.epoch || !source || source.creatorId !== c._id || source.direction !== "in" || source.memoryExcludedAt) return false;
+    if (!canLearn(c) || (c.memoryEpoch ?? 0) !== a.epoch || !evidence(c, source) || source.memoryProcessedAt) return false;
     const quote = a.quote.trim();
     if (a.kind !== "commitment" && a.blockId) return false;
     if (!quote || !source.body.toLowerCase().includes(quote.toLowerCase()) || (a.reason && !source.body.toLowerCase().includes(a.reason.toLowerCase()))) return false;

@@ -1,7 +1,7 @@
 /**
- * What a creator costs beyond the per-call ledger (docs/CREATOR_COGS_MODEL.md §4, §7). One
- * place for every rate so /ops and the model agree. Rates are the vendors' public prices as
- * of 2026-09-23; revisit with each invoice. Pure.
+ * Historical Claw scenarios (docs/CREATOR_COGS_MODEL.md §4, §7). For the
+ * new membership and Linq assumptions see docs/beta/ECONOMICS.md. Do not
+ * mix this old fixed stack with the operator's live vendor totals.
  */
 import { TIERS, isTier } from "../billing/tiers";
 
@@ -15,9 +15,9 @@ export const FIXED_MONTHLY_USD: Record<string, number> = {
 /** Claw agency plan: $199 per line, 1,000 messages included, $0.005 after (COGS §5.1). */
 export const MESSAGING = { lineUsd: 199, includedPerLine: 1000, perMessageUsd: 0.005 };
 
-/** Zernio, graduated per connected account (verified 2026-07-02). */
+/** Zernio, graduated per connected account (docs.zernio.com/pricing/social, checked 2026-12-17). */
 export function zernioMonthlyUsd(totalAccounts: number): number {
-  const bands: Array<[number, number]> = [[2, 0], [10, 6], [100, 3], [2000, 1]];
+  const bands: Array<[number, number]> = [[2, 0], [10, 6], [100, 3], [Infinity, 1]];
   let cost = 0, prev = 0;
   for (const [top, price] of bands) {
     const n = Math.max(0, Math.min(totalAccounts, top) - prev);

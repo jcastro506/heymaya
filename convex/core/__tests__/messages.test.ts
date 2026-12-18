@@ -9,7 +9,8 @@ import type { Doc, Id } from "../../_generated/dataModel";
 const NOW = Date.UTC(2026, 6, 31, 12, 0, 0);
 
 async function seed(t: ReturnType<typeof convexTest>, suffix: string) {
-  return await t.run(async (ctx) => seedCreator(ctx, suffix, { timezone: "UTC" }));
+  // Simulate the day-one allowance at noon so these tests isolate the question slot from cadence.
+  return await t.run(async (ctx) => seedCreator(ctx, suffix, { timezone: "UTC", channel: { paired: true, pairedAt: NOW } }));
 }
 
 async function getMsg(
@@ -106,12 +107,14 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     const creatorId = await seed(t, "one_q");
 
     const first = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "Which of these two angles do you prefer?",
       dedupeKey: "q:angle",
     });
     const second = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "Also, can I get footage of the dashboard?",
@@ -130,6 +133,7 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     const t = convexTest(schema, modules);
     const creatorId = await seed(t, "answered");
     await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "first?",
@@ -154,6 +158,7 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     });
 
     const next = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "second?",
@@ -166,12 +171,14 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     const t = convexTest(schema, modules);
     const creatorId = await seed(t, "supersede");
     const first = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "minor question",
       dedupeKey: "q:minor",
     });
     const urgent = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "your X token expired — reconnect?",
@@ -192,6 +199,7 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     const t = convexTest(schema, modules);
     const creatorId = await seed(t, "retrigger");
     const first = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "footage?",
@@ -200,6 +208,7 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     // Same question, superseding itself — a cron firing again. Dedupe still
     // has to hold, or she nags.
     const again = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "footage?",
@@ -215,12 +224,14 @@ describe("INVARIANT 5 — at most one open question at a time", () => {
     const a = await seed(t, "q_a");
     const b = await seed(t, "q_b");
     const first = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId: a,
       surface: "telegram",
       body: "a?",
       dedupeKey: "q:a",
     });
     const other = await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId: b,
       surface: "telegram",
       body: "b?",
@@ -479,6 +490,7 @@ describe("ONE WRITER — a question is a message, not a row", () => {
     const creatorId = await seed(t, "askdeliver");
 
     await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       body: "want this to go out?",
@@ -495,6 +507,7 @@ describe("ONE WRITER — a question is a message, not a row", () => {
     const creatorId = await seed(t, "askplain");
 
     await t.mutation(internal.core.messages.askFounder, {
+      ts: NOW,
       creatorId,
       surface: "telegram",
       // The exact shape §2.5 exists to catch: a machine string interpolated
@@ -525,6 +538,7 @@ describe("ONE WRITER — a question is a message, not a row", () => {
     const creatorId = await seed(t, "askdedupe");
     for (let i = 0; i < 3; i += 1) {
       await t.mutation(internal.core.messages.askFounder, {
+        ts: NOW,
         creatorId,
         surface: "telegram",
         body: "same question",

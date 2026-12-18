@@ -1,3 +1,4 @@
+import { PAUSE, RESUME } from "../core/paused";
 /**
  * Inbound classification (plan §15.3), code first. Commands are matched by code and
  * never reach a model. Links are parsed by code to platform, post id and handle, and
@@ -8,7 +9,7 @@
 
 import { missionControlTabFromText } from "./missionControl";
 
-export type CommandName = "stop" | "resume" | "forget" | "person" | "delete" | "mission_control";
+export type CommandName = "stop" | "resume" | "forget" | "person" | "identity" | "dismiss" | "delete" | "mission_control";
 
 export type Route =
   | { route: "command"; command: CommandName; topic?: string }
@@ -19,15 +20,21 @@ export type Route =
 export interface ParsedLink { platform: "tiktok" | "instagram"; url: string; handle: string | null; postId: string | null }
 
 const COMMANDS: Array<{ command: CommandName; re: RegExp }> = [
-  { command: "stop", re: /^\s*(stop|pause|too much|enough|shut up|be quiet|mute)\s*[.!]*\s*$/i },
-  { command: "resume", re: /^\s*(resume|unpause|i'?m back|start again|come back|unmute)\s*[.!]*\s*$/i },
-  { command: "forget", re: /^\s*(forget (that|it|this)|never mind that|scratch that)\s*[.!]*\s*$/i },
-  { command: "person", re: /\b(talk to a (real )?(person|human)|real person|human please|is this a bot)\b/i },
+  { command: "stop", re: PAUSE },
+  { command: "resume", re: RESUME },
+  { command: "forget", re: /^\s*forget that\s*[.!]*\s*$/i },
+  // A conversational reset does not authorize changing saved notes, rules or ideas.
+  { command: "dismiss", re: /^\s*(?:forget (?:it|this)|never ?mind(?: that)?|scratch that)\s*[.!]*\s*$/i },
+  // Only a whole, direct request. Questions about whether a caption sounds like
+  // a real person (or a pasted comment from a bot) should get creative help.
+  { command: "identity", re: /^\s*(?:maya[,\s]+)?(?:is this|are you|are u|am i (?:talking to|texting(?: to)?))\s+(?:really |actually )?(?:an? )?(?:(?:real|actual) )?(?:bot|robot|ai|person|human|human being|ai assistant|automated|real)(?: or (?:an? )?(?:(?:real|actual) )?(?:bot|ai|human|person))?\s*[?!.]*\s*$/i },
+  { command: "person", re: /^\s*(?:(?:can i|could i|i want to|i need to|how (?:can|do) i|please)\s+)?(?:talk to|speak to|reach|contact|email|chat with|get in touch with)\s+(?:a (?:real )?(?:person|human)|(?:maya )?support|someone (?:at maya|in support))(?:[,\s]+please)?\s*[?!.]*\s*$/i },
+  { command: "person", re: /^\s*(?:human|real person|(?:maya )?support)[,\s]+please\s*[?!.]*\s*$/i },
   // Live 2026-10-21: "i want to delete my account" missed the exact phrase and the classifier read it as distress (a 988 reply).
   { command: "delete", re: /^\s*(i\s+(want to|wanna|would like to|'?d like to|need to)\s+|i'?d like to\s+|can you\s+|how do i\s+|please\s+)?(delete|close|cancel)\s+(my\s+)?(maya\s+)?(account|everything)\s*(please)?\s*[.!?]*\s*$/i },
 ];
 
-const TIKTOK_RE = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\/(?:@([\w.-]+)\/video\/(\d+)|t\/[\w-]+|[\w-]+)\/?/i;
+const TIKTOK_RE = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\/(?:@([\w.-]+)\/video\/(\d+)|t\/[\w-]+|[\w-]+)\/?(?=$|[?#\s!,'")\]]|\.(?=\s|$))/i;
 const IG_RE = /https?:\/\/(?:www\.)?instagram\.com\/(?:([\w.]+)\/)?(?:p|reel|reels|tv)\/([\w-]+)/i;
 
 export function parseLink(text: string): ParsedLink | null {
@@ -70,4 +77,16 @@ export function classifyInbound(input: { text: string; kind: string; mime?: stri
     return { route: "link", own: Boolean(link.handle && mine && link.handle === mine), link };
   }
   return { route: "text" };
+}
+
+/** Answer only a stand-alone capability or direct file request here.
+ * "Where would you trim this?" and requests about text need the full turn.
+ * A new upload or a direct follow-up uses the grounded clip path instead. */
+export function asksToChangeVideo(raw:string):boolean {
+  if(raw.length>180)return false;
+  const text=raw.toLowerCase().replace(/’/g,"'").replace(/\s+/g," ").trim()
+    .replace(/^(?:(?:hey |hi )?maya|hey|hi|ok|okay)[,!. ]+/,"").replace(/[?.!]+$/,"");
+  if(/^(?:are (?:you|u)|is maya) (?:also )?(?:a |an? ai )?video editor$/.test(text) ||
+     /^(?:do you (?:offer|do)|can you do) video editing(?: too)?$/.test(text))return true;
+  return /^(?:(?:(?:can|could|will|do|would) (?:you|u|maya)|i (?:want|need) you to|please|pls|just|actually|also|directly) )*(?:(?:edit|trim|cut|stitch|combine|merge|render|export|upload|post|publish|crop|splice|shorten) (?:(?:a|my|the|this|that|these|those|some|our|two|three|four|all|of) ){0,4}(?:clips?|videos?|tiktoks?|footage|movies?|mp4|rough cut|final cut|video files?)|(?:make|do) (?:a |the |my )?(?:video edit|final cut)|(?:send|give) me (?:back )?(?:the |an? |my )?(?:edited|finished|final) (?:clip|video|mp4|cut|file))(?:(?: back| together| for me| yourself| too| directly| in the app| here| on tiktok| to tiktok| and send (?:it |them )?back| please| pls)){0,4}$/.test(text);
 }

@@ -243,10 +243,10 @@ export const setPaired = internalMutation({
 export const setConnection = internalMutation({
   args: { creatorId: v.id("creators"), on: v.boolean() },
   handler: async (ctx, a): Promise<null> => {
-    await drillCreator(ctx, a.creatorId);
+    const creator = await drillCreator(ctx, a.creatorId);
     const rows = await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).eq("provider", "zernio")).collect();
     for (const r of rows) await ctx.db.delete(r._id);
-    if (a.on) await ctx.db.insert("connections", { creatorId: a.creatorId, provider: "zernio", status: "connected", zernioProfileId: "drill-profile", zernioAccounts: [{ accountId: "drill-tt", platform: "tiktok", username: "drill", canFetchAnalytics: true, needsReconnect: false }], updatedAt: Date.now() });
+    if (a.on) await ctx.db.insert("connections", { creatorId: a.creatorId, provider: "zernio", status: "connected", zernioProfileId: "drill-profile", zernioAccounts: [{ accountId: "drill-tt", platform: "tiktok", username: creator.handles.tiktok, canFetchAnalytics: true, needsReconnect: false }], updatedAt: Date.now() });
     return null;
   },
 });

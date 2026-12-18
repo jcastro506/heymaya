@@ -118,7 +118,7 @@ describe("topping up", () => {
     expect(brief.indexOf("Their life right now")).toBeLessThan(brief.indexOf("Holidays coming up"));
   });
 
-  it("after the move, what stays true reaches the brief for six weeks, then doesn't (horizon sim 2026-11-13)", async () => {
+  it("an unconfirmed move reaches the brief as a past plan for six weeks", async () => {
     const t = convexTest(schema, modules);
     vi.stubEnv("OPENROUTER_API_KEY", "test-key");
     const now = Date.now();
@@ -137,8 +137,8 @@ describe("topping up", () => {
     await t.action(internal.scout.stock.topUp, { creatorId: a, now });
     const brief = (JSON.parse(String((fetcher.mock.calls[0][1] as { body: string }).body)) as { messages: Array<{ role: string; content: string }> }).messages.find((m) => m.role === "user")!.content;
     const life = brief.slice(brief.indexOf("Their life right now"), brief.indexOf("Holidays coming up"));
-    expect(life).toContain("lives in Denver now");
-    expect(life).not.toContain("moving to Denver in a week");
+    expect(life).toMatch(/outcome unconfirmed.*moving to Denver in a week/);
+    expect(life).not.toContain("lives in Denver now");
     expect(life).not.toContain("Austin");
   });
 });

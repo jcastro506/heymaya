@@ -124,6 +124,23 @@ describe("the favorites offer", () => {
 });
 
 describe("Today's reading card", () => {
+  it("distinguishes no posts from errors, retries and an old failed job", async () => {
+    const t = convexTest(schema, modules);
+    const creatorId = await world(t, "new");
+    const me = t.withIdentity({ subject: "u_new" });
+    const status = async () => (await me.query(api.onboarding.start.reading, {}))?.stage;
+    const { jobId } = await t.mutation(internal.core.jobs.enqueue, { creatorId, kind: "ingest_catalogue", idempotencyKey: "first" });
+    await t.run(ctx => ctx.db.patch(jobId, { status: "dead", createdAt: Date.now() - 1000 }));
+    expect(await status()).toBe("failed");
+    expect((await me.mutation(api.onboarding.start.retryReading, {})).ok).toBe(true);
+    expect(await status()).toBe("waiting");
+    await t.run(async ctx => { for (const j of await ctx.db.query("jobs").collect()) if (j._id !== jobId) await ctx.db.patch(j._id, { status: "succeeded" }); });
+    expect(await status()).toBe("empty");
+    expect((await me.query(api.ui.today, {}))?.statusLine).not.toMatch(/watching/i);
+    expect((await me.mutation(api.onboarding.starter.create, { subject: "my writing desk", camera: "hands", minutes: 10, format: "change" })).ok).toBe(true);
+    expect((await me.query(api.ui.ideas, {}))?.[0]?.project?.stage).toBe("planned");
+  });
+
   it("waiting → reading (live counts) → read (what she saw); signed out gets nothing; nobody sees another's", async () => {
     const t = convexTest(schema, modules);
     const c = await world(t, "r1");

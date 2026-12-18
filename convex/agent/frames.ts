@@ -18,6 +18,7 @@ import type { QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
+import { aiAllowed } from "../core/aiConsent";
 import { deliverNow } from "../core/scheduler";
 import { REGISTRY } from "./registry";
 import { buildPrefix, producedStamp } from "./context";
@@ -226,12 +227,13 @@ export const render = internalAction({
     const results = await Promise.all(plan.plan.frames.map(async (_, i) => {
       const prompt = framePrompt(plan.plan, i, references.length > 0);
       // The ladder: primary with their stills; primary without (a still the provider cannot read must not cost the frame); then the fallback model.
+      if (!await aiAllowed(ctx, creator._id)) return null;
       let r = await generateImage({ model: IMAGE_MODEL, prompt, references, apiKey });
-      if (!r.ok && references.length) {
+      if (!r.ok && references.length && await aiAllowed(ctx, creator._id)) {
         console.error(`[frames] frame ${i + 1} on ${IMAGE_MODEL} with ${references.length} stills: ${r.reason}; retrying without them`);
         r = await generateImage({ model: IMAGE_MODEL, prompt: framePrompt(plan.plan, i, false), apiKey });
       }
-      if (!r.ok) {
+      if (!r.ok && await aiAllowed(ctx, creator._id)) {
         console.error(`[frames] frame ${i + 1} on ${IMAGE_MODEL}: ${r.reason}; trying ${IMAGE_MODEL_FALLBACK}`);
         r = await generateImage({ model: IMAGE_MODEL_FALLBACK, prompt: framePrompt(plan.plan, i, false), apiKey });
       }
@@ -242,6 +244,7 @@ export const render = internalAction({
     const frames: Array<{ storageId: Id<"_storage">; caption: string }> = [];
     for (let i = 0; i < results.length; i++) {
       const r = results[i];
+      if (!r) continue;
       // A cost row per frame, on failure too: a refused image still cost the attempt.
       await ctx.runMutation(internal.core.costs.record, { creatorId: creator._id, vendor: "openrouter", resource: r.ok ? r.model : IMAGE_MODEL, purpose: "frames", costUsd: r.ok ? r.costUsd : undefined, now });
       if (!r.ok) { console.error(`[frames] frame ${i + 1} failed: ${r.reason}`); continue; }

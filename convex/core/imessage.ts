@@ -1,3 +1,6 @@
+import { betaPermission } from "./aiConsent";
+import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
+import { asksForSilence, phoneMenu, PHONE_MENU_TTL_MS } from "./burst";
 /**
  * The phone-number channel (plan §23, Sprint 6): iMessage, RCS and SMS through Claw
  * Messenger. Everything on this side of the vendor client: who a phone belongs to, the
@@ -14,6 +17,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { splitParts } from "./envelope";
 import { normalizePhone, type ClawReactionType, type ClawService } from "../integrations/claw/client";
+import { PAUSE, RESUME, pauseCreator } from "./paused";
 import { isOptOutKeyword } from "../integrations/linq/client";
 
 /**
@@ -27,12 +31,12 @@ export function phoneVendor(): "linq" | "claw" | null {
 }
 
 /** What she says once after an opt-out keyword: the one send Linq lets through (`override_optout`). */
-export const OPT_OUT_REPLY = "got it, you won't hear from me. text me any time and i'll pick right back up.";
+export const OPT_OUT_REPLY = "I’ll stop texting you first, including reminders. Text RESUME to turn them back on.";
 /** The contact card is offered at most this often per chat (Linq: once a day after the first outbound). */
 export const CARD_SHARE_EVERY_MS = 24 * 60 * 60_000;
 
 /** A menu (the buttons of an outbound) is answerable for this long; after that a "1" is just text. */
-export const MENU_TTL_MS = 24 * 60 * 60_000;
+export const MENU_TTL_MS = PHONE_MENU_TTL_MS;
 /** A photo, a voice note or a draft bigger than this is not fetched; she says so instead. */
 export const ATTACHMENT_MAX_BYTES = 150 * 1024 * 1024; // iMessage sends phone videos at full quality; downloaded in Node (core/bigMedia)
 
@@ -59,7 +63,8 @@ export function menuPick(text: string, buttons: Array<{ id: string; label: strin
   if (Number.isInteger(n) && n >= 1 && n <= buttons.length) return buttons[n - 1].id;
   const yesNo = buttons.length === 2 && /:yes$/.test(buttons[0].id) && /:no$/.test(buttons[1].id);
   if (yesNo) {
-    if (/^(yes|yeah|yep|yup|sure|ok|okay|do it|book it|block it)$/.test(t)) return buttons[0].id;
+    if (/^(yes|yeah|yep|yup)$/.test(t)) return buttons[0].id;
+    if (/^(book it|block it)$/.test(t) && /^block:/.test(buttons[0].id)) return buttons[0].id;
     if (/^(no|nope|nah|not now|skip)$/.test(t)) return buttons[1].id;
   }
   const byLabel = buttons.find((b) => b.label.trim().toLowerCase() === t);
@@ -119,10 +124,18 @@ export function pairingSmsLink(lineNumber: string, token: string, platform: "ios
 export function parseStartText(text: string): string | null {
   const m = text.trim().match(/^start\s+([0-9a-f]{16,64})\s*$/i);
   if (m) return m[1].toLowerCase();
-  const short = text.trim().match(/^start\s+([a-z0-9]{6})\s*$/i);
-  if (short && isPairingCode(short[1].toUpperCase())) return short[1].toUpperCase();
-  const c = text.match(new RegExp(`\\bcode\\s*:?\\s*([${PAIRING_CODE_ALPHABET}]{6})\\b`, "i"));
-  return c && isPairingCode(c[1].toUpperCase()) ? c[1].toUpperCase() : null;
+  // The generated SMS opens with "hey Maya! 👋 (code K7P29X)". Only a full
+  // pairing message can move a number. Do not search captions for promo codes.
+  const command = text.trim().match(/^(?:start\s+|code(?:\s*:\s*|\s+))([a-z0-9]{6})$/i);
+  if (command) {
+    const code = command[1].toUpperCase();
+    // "start makeup" is a plausible creator request, not a pairing command.
+    return isPairingCode(code) && (/\d/.test(code) || command[1] === code) ? code : null;
+  }
+  const prefill = text.trim().match(/^hey[ ,]+maya[!.,\s]*(?:👋\s*)?(?:\(code\s+([a-z0-9]{6})\)|code(?:\s*:\s*|\s+)([a-z0-9]{6}))$/iu);
+  if (!prefill) return null;
+  const code = (prefill[1] ?? prefill[2]).toUpperCase();
+  return isPairingCode(code) ? code : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -131,9 +144,12 @@ export function parseStartText(text: string): string | null {
 
 export const creatorByPhone = internalQuery({
   args: { phone: v.string() },
-  handler: async (ctx, a): Promise<{ creatorId: Id<"creators">; paired: boolean } | null> => {
+  handler: async (ctx, a): Promise<{ creatorId: Id<"creators">; paired: boolean; blocked:boolean } | null> => {
     const row = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", a.phone)).first()) as Doc<"creators"> | null;
-    return row ? { creatorId: row._id, paired: row.channel.paired && row.channel.kind === "imessage" } : null;
+    return row ? {
+      creatorId: row._id, paired: row.channel.paired && row.channel.kind==="imessage",
+      blocked: !betaPermission(row) || row.channel.optedOutAt!==undefined || row.plan.status==="deleting",
+    } : null;
   },
 });
 
@@ -142,15 +158,31 @@ export const seenVendorMessage = internalQuery({
   handler: async (ctx, a): Promise<boolean> => (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first()) !== null,
 });
 
-/** The most recent outbound with buttons, if it is still a live menu. */
+/** Only a displayed, unanswered menu from this pairing may interpret a number or yes. */
 export const liveMenu = internalQuery({
   args: { creatorId: v.id("creators"), now: v.number() },
-  handler: async (ctx, a): Promise<Array<{ id: string; label: string }> | null> => {
-    const recent = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", a.creatorId).gte("ts", a.now - MENU_TTL_MS)).order("desc").take(30)) as Doc<"messages">[];
-    const last = recent.find((m) => m.direction === "out" && m.buttons?.length);
-    return last?.buttons ?? null;
-  },
+  handler: async (ctx, a): Promise<Array<{ id: string; label: string }> | null> =>
+    (await phoneMenu(ctx, a.creatorId, a.now, a.now))?.buttons ?? null,
 });
+
+const confirmationText = (text: string) =>
+  /^(?:yes|yeah|yep|yup|ok(?:ay)?|k|sure|do it|maybe|book it|block it|no|nah|nope|\d{1,2})[.?!？]*$/i.test(text.trim());
+
+function needsConfirmation(text: string, buttons: NonNullable<Doc<"messages">["buttons"]>, pick: string | null) {
+  if (pick) return /[?？]\s*$/.test(text);
+  const consequential = buttons.some(b => !b.id.startsWith("idea:"));
+  return consequential && confirmationText(text);
+}
+
+function clarify(buttons: NonNullable<Doc<"messages">["buttons"]>) {
+  if (buttons.length !== 2 || !/:yes$/.test(buttons[0].id) || !/:no$/.test(buttons[1].id))
+    return "Which option did you mean?";
+  if (/^block:/.test(buttons[0].id)) return "Do you want me to book that filming time?";
+  if (/^shot:/.test(buttons[0].id)) return "Did you film it?";
+  if (/^favpicks:/.test(buttons[0].id)) return "Do you want me to watch those creators for you?";
+  if (/^lanedrift:/.test(buttons[0].id)) return "Should I widen what I look for?";
+  return "Did you mean yes or no?";
+}
 
 /**
  * Record an inbound from a phone. Same rules as the Telegram door: an unknown number creates
@@ -160,6 +192,7 @@ export const receiveInbound = internalMutation({
   args: {
     creatorId: v.id("creators"),
     body: v.string(),
+    phone: v.optional(v.string()),
     kind: v.string(), // inbound | button | reaction | file
     channelMessageId: v.string(),
     /** For a reaction: the vendor id of the message it is about. */
@@ -168,12 +201,29 @@ export const receiveInbound = internalMutation({
     fileMime: v.optional(v.string()),
     ts: v.optional(v.number()),
   },
-  handler: async (ctx, a): Promise<{ recorded: boolean; reason?: string; messageId?: Id<"messages"> }> => {
+  handler: async (ctx, a): Promise<{ recorded: boolean; reason?: string; messageId?: Id<"messages">; firstOptOut?: boolean }> => {
     if (a.body.trim().length === 0 && a.kind !== "file") return { recorded: false, reason: "empty message" };
     const dup = await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first();
     if (dup) return { recorded: false, reason: "duplicate event" };
+    const owner = await ctx.db.get(a.creatorId);
+    if (!owner || owner.plan.status === "deleting") return { recorded: false, reason: "account unavailable" };
+    if (a.phone && (owner.phone!==a.phone || !owner.channel.paired || owner.channel.kind!=="imessage"))
+      return {recorded:false,reason:"phone reassigned"};
+    if (!betaPermission(owner) && a.kind!=="optout") return {recorded:false,reason:"assistant permission paused"};
+    if (owner.channel.optedOutAt!==undefined && a.kind!=="optout" && a.kind!=="pairing" &&
+        !(a.kind==="inbound" && RESUME.test(a.body))) return {recorded:false,reason:"phone stopped"};
+    // An old RESUME can arrive on a fresh webhook after STOP. Check the
+    // trusted event time as well as the permission epoch used by workers.
+    const lastStop=Math.max(owner.channel.optedOutAt??0,owner.messagingPausedAt??0);
+    if (a.kind==="inbound" && RESUME.test(a.body) && a.ts!==undefined &&
+        (!Number.isFinite(a.ts) || a.ts<lastStop || a.ts<(owner.channel.pairedAt??0))) {
+      return {recorded:false,reason:"outdated resume"};
+    }
+    const firstOptOut = a.kind === "optout" ? await pauseCreator(ctx, owner, true, true) : false;
+    if (a.kind === "inbound" && PAUSE.test(a.body)) await pauseCreator(ctx, owner, false, true);
     const messageId = await ctx.db.insert("messages", {
       creatorId: a.creatorId,
+      contactEpoch: owner.contactEpoch,
       direction: "in",
       surface: "imessage",
       kind: a.kind,
@@ -183,25 +233,25 @@ export const receiveInbound = internalMutation({
       telegramMessageId: a.aboutChannelMessageId,
       fileId: a.fileId,
       fileMime: a.fileMime,
+      draftExpiresAt: a.fileMime?.toLowerCase().startsWith("video/") ? Date.now() + DRAFT_DAYS * DAY_MS : undefined,
       fileUniqueId: a.fileId ? a.channelMessageId : undefined,
       ts: a.ts ?? Date.now(),
     });
     const open = (await ctx.db.query("messages").withIndex("by_creator_and_awaiting", (q) => q.eq("creatorId", a.creatorId).eq("awaitingAnswer", true)).collect()) as Doc<"messages">[];
     for (const row of open) await ctx.db.patch(row._id, { awaitingAnswer: false });
-    return { recorded: true, messageId };
+    return { recorded: true, messageId, ...(firstOptOut ? { firstOptOut } : {}) };
   },
 });
 
 /**
  * X1: what the vendor told us about their chat, from any event or send: the chat id (typing, the
- * card), Linq's health (the rail's gate), the line they text. Their own message clears an opt-out:
- * Linq lifts it the moment they reply, and so do we.
+ * card), Linq's health (the rail's gate), the line they text. Vendor chat activity cannot grant consent.
  */
 export const recordChat = internalMutation({
   args: { phone: v.string(), chatId: v.optional(v.string()), health: v.optional(v.string()), line: v.optional(v.string()), theyWrote: v.optional(v.boolean()) },
   handler: async (ctx, a): Promise<null> => {
     const c = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", a.phone)).first()) as Doc<"creators"> | null;
-    if (!c || c.channel.kind !== "imessage") return null;
+    if (!c || c.plan.status==="deleting" || c.channel.kind !== "imessage") return null;
     const now = Date.now();
     await ctx.db.patch(c._id, {
       channel: {
@@ -209,7 +259,6 @@ export const recordChat = internalMutation({
         ...(a.chatId ? { chatId: a.chatId } : {}),
         ...(a.health ? { health: a.health, healthAt: now } : {}),
         ...(a.line ? { line: a.line } : {}),
-        ...(a.theyWrote ? { optedOutAt: undefined } : {}),
       },
       updatedAt: now,
     });
@@ -222,9 +271,7 @@ export const markOptedOut = internalMutation({
   handler: async (ctx, a): Promise<{ first: boolean }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return { first: false };
-    if (c.channel.optedOutAt) return { first: false };
-    await ctx.db.patch(a.creatorId, { channel: { ...c.channel, optedOutAt: Date.now() }, updatedAt: Date.now() });
-    return { first: true };
+    return { first: await pauseCreator(ctx, c, true) };
   },
 });
 
@@ -253,14 +300,56 @@ export const recordLine = internalMutation({
   },
 });
 
-/** A send the vendor accepted and then failed (message.failed): named on the row, never silent. */
-export const markFailedByVendorId = internalMutation({
-  args: { channelMessageId: v.string(), reason: v.string() },
-  handler: async (ctx, a): Promise<{ found: boolean }> => {
-    const row = (await ctx.db.query("messages").withIndex("by_channel_message", (q) => q.eq("channelMessageId", a.channelMessageId)).first()) as Doc<"messages"> | null;
-    if (!row) return { found: false };
-    await ctx.db.patch(row._id, { deliveredAt: undefined, deliveryError: a.reason });
-    return { found: true };
+/** Bind every accepted part to the original owner before starting the next one.
+ * The HTTP response can race a STOP, deletion, or reassignment of this number.
+ * Keep a receipt for a past send but never patch the new owner's chat. */
+export const linqPart = internalMutation({
+  args: {
+    messageId: v.id("messages"), phone: v.string(),
+    vendorId: v.string(), chatId: v.string(),
+    health: v.optional(v.string()), line: v.optional(v.string()),
+  },
+  handler: async (ctx, a): Promise<Id<"creators"> | null> => {
+    const row = await ctx.db.get(a.messageId);
+    if (!row || row.direction !== "out") return null;
+    const c = await ctx.db.get(row.creatorId);
+    if (!c || c.plan.status === "deleting") return null;
+    const prior = await ctx.db.query("phoneReceipts").withIndex("by_vendor", q => q.eq("vendorId", a.vendorId)).unique();
+    if (prior && (prior.messageId !== a.messageId || prior.creatorId !== row.creatorId || prior.chatId !== a.chatId)) {
+      await ctx.db.patch(a.messageId, { failedReceiptAt: Date.now(), deliveryError: "conflicting delivery receipt", deliveredAt: undefined });
+      return null;
+    }
+    if (!prior) {
+      await ctx.db.insert("phoneReceipts", {
+        creatorId: row.creatorId, messageId: a.messageId, vendorId: a.vendorId, chatId: a.chatId,
+      });
+      await ctx.db.patch(a.messageId, { channelMessageId: a.vendorId });
+    }
+    if (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage"
+      || (row.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) || row.failedReceiptAt !== undefined) return null;
+    if (!prior && (c.channel.chatId !== a.chatId || a.health || a.line)) {
+      const now = Date.now();
+      await ctx.db.patch(c._id, {
+        channel: {
+          ...c.channel, chatId: a.chatId,
+          ...(a.health ? { health: a.health, healthAt: now } : {}),
+          ...(a.line ? { line: a.line } : {}),
+        },
+        updatedAt: now,
+      });
+    }
+    return row.creatorId;
+  },
+});
+
+export const refusal = internalMutation({
+  args: { messageId: v.id("messages"), phone: v.string() },
+  handler: async (ctx, a) => {
+    const row = await ctx.db.get(a.messageId);
+    if (!row || row.direction !== "out") return;
+    const c = await ctx.db.get(row.creatorId);
+    if (c && c.plan.status !== "deleting" && c.phone === a.phone && c.channel.paired && c.channel.kind === "imessage"
+      && (row.contactEpoch ?? 0) === (c.contactEpoch ?? 0)) await pauseCreator(ctx, c, true);
   },
 });
 
@@ -287,55 +376,121 @@ async function queueTurn(ctx: { runMutation: (ref: never, a: never) => Promise<u
  * live menu, otherwise text. Every path either records a row and queues her turn or names
  * why not; nothing goes quietly nowhere.
  */
-export const handleText = internalAction({
-  args: { from: v.string(), text: v.string(), channelMessageId: v.string(), service: v.optional(v.string()), ts: v.optional(v.number()), chatId: v.optional(v.string()), health: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
-    const phone = normalizePhone(a.from);
-    if (!phone) return { ok: false, reason: "not a phone number" };
-    if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
-    // X1: an exact opt-out keyword (Linq's list) stops everything to them at once, and she says so once.
-    // Anything they send later lifts it (recordChat below, and Linq's side). "stop texting me" in a
-    // sentence is the classifier's pause, not this.
-    if (isOptOutKeyword(a.text)) {
-      const who = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-      if (!who?.paired) return { ok: true, reason: "opt-out from a number we don't talk to" };
-      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
-      const first = await ctx.runMutation(internal.core.imessage.markOptedOut, { creatorId: who.creatorId });
-      if (first.first) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
-      return { ok: true, reason: r.recorded ? "opted out" : "opted out (duplicate)" };
-    }
-    await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
+const incomingText = { from: v.string(), text: v.string(), channelMessageId: v.string(), service: v.optional(v.string()), ts: v.optional(v.number()), chatId: v.optional(v.string()), health: v.optional(v.string()) };
+type Notice = { to: string; text: string; owner?: Id<"creators">; idempotencyKey: string; overrideOptout?: boolean };
+type TextResult = { ok: boolean; reason?: string; notice?: Notice };
 
-    // Pairing: their first text. By token when the START came through, by the number they gave us otherwise.
-    const token = parseStartText(a.text);
-    const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (token || (known && !known.paired)) {
-      const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, { token: token ?? undefined, phone, service: a.service });
-      if (!claimed.paired) {
-        // A failed claim talks back; silence after texting START is the worst outcome.
-        await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.` });
-        return { ok: false, reason: claimed.reason };
+/** Persist the inbound and enqueue work in one transaction before acknowledging
+ * the signed webhook. A writer finishing concurrently now sees the user's
+ * correction even if the queue hasn't run yet. No provider call in this path. */
+export const acceptText = internalMutation({
+  args: { ...incomingText, inlineNotice: v.optional(v.boolean()) },
+  handler: async (ctx, a): Promise<TextResult> => {
+    let notice: Notice | undefined;
+    const notify = async (message: Notice) => {
+      if (a.inlineNotice) notice = message;
+      else await ctx.scheduler.runAfter(0, internal.core.imessage.sendRaw, message);
+    };
+    const recordAndQueue = async (): Promise<TextResult> => {
+      const phone = normalizePhone(a.from);
+      if (!phone) return { ok: false, reason: "not a phone number" };
+      if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
+      // X1: an exact opt-out keyword (Linq's list) stops everything to them at once, and she says so once.
+      // Store STOP and invalidate the queue in the same transaction as webhook deduplication.
+      if (isOptOutKeyword(a.text)) {
+        const who = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
+        if (!who?.paired) return { ok: true, reason: "opt-out from a number we don't talk to" };
+        const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: who.creatorId, phone, body: a.text, kind: "optout", channelMessageId: a.channelMessageId, ts: a.ts });
+        if (r.firstOptOut) await notify({ to: phone, owner:who.creatorId, text: OPT_OUT_REPLY, overrideOptout: true, idempotencyKey: `optout:${a.channelMessageId}` });
+        return { ok: true, reason: r.recorded ? "opted out" : "opted out (duplicate)" };
       }
-      await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: claimed.creatorId!, body: a.text, kind: "pairing", channelMessageId: a.channelMessageId, ts: a.ts });
-      return { ok: true, reason: "paired" };
-    }
-    if (!known) {
-      // No link: a link in the first text on a line raises its flagging risk (Linq best practices).
-      await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: "I don't think we've met. sign up in the Maya app and I'll meet you back here.", idempotencyKey: `stranger:${a.channelMessageId}` });
-      return { ok: false, reason: "unknown number" };
-    }
+      await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
 
-    const menu = await ctx.runQuery(internal.core.imessage.liveMenu, { creatorId: known.creatorId, now: Date.now() });
-    const pick = menuPick(a.text, menu ?? undefined);
-    const kind = pick ? "button" : "inbound";
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
-    if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
-    if (pick) await ctx.runAction(internal.core.imessage.sendRaw, { to: phone, text: pick.endsWith(":no") ? "ok, noted" : "on it", idempotencyKey: `ack:${a.channelMessageId}` });
-    // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
-    await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
-    if (!pick) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });
-    await queueTurn(ctx as never, known.creatorId, r.messageId, kind);
-    return { ok: true };
+      // Pairing: their first text. By token when the START came through, by the number they gave us otherwise.
+      const token = parseStartText(a.text);
+      const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
+      const silent = !token && asksForSilence(a.text);
+      if (silent && !known?.paired) return { ok: true, reason: "no reply requested" };
+      if (token || (known && !known.paired)) {
+        const claimed = await ctx.runMutation(internal.core.pairing.claimPairingByPhone, {
+          token:token??undefined, phone, service:a.service, channelMessageId:a.channelMessageId, ts:a.ts,
+        });
+        if (claimed.duplicate) return {ok:true,reason:"duplicate"};
+        if (!claimed.paired) {
+          // A failed claim talks back; silence after texting START is the worst outcome.
+          await notify({ to: phone, text: `${claimed.reason ?? "that didn't work"}. head back to the app and tap Text Maya again.`, idempotencyKey: `pair-error:${a.channelMessageId}` });
+          return { ok: false, reason: claimed.reason };
+        }
+        return { ok: true, reason: "paired" };
+      }
+      if (!known) {
+        // No link: a link in the first text on a line raises its flagging risk (Linq best practices).
+        await notify({ to: phone, text: "I don't think we've met. sign up in the Maya app and I'll meet you back here.", idempotencyKey: `stranger:${a.channelMessageId}` });
+        return { ok: false, reason: "unknown number" };
+      }
+
+      if (known.blocked && !RESUME.test(a.text)) return {ok:true,reason:"phone stopped"};
+      const now = Date.now();
+      const prompt = silent || PAUSE.test(a.text) || RESUME.test(a.text) ? null
+        : await phoneMenu(ctx, known.creatorId, now, a.ts ?? now);
+      const menu = prompt?.buttons;
+      const candidate = menuPick(a.text, menu);
+      let unclear = menu && needsConfirmation(a.text, menu, candidate);
+      // A bare reply to a missing, stale or undelivered menu must not become
+      // an instruction for the model to guess at a calendar action either.
+      if (!menu && !silent && confirmationText(a.text)) {
+        const latest = await ctx.db.query("messages")
+          .withIndex("by_creator", q => q.eq("creatorId", known.creatorId)).order("desc").first();
+        unclear = latest?.surface === "imessage" && latest.direction === "out" && !!latest.buttons?.length;
+      }
+      const pick = unclear ? null : candidate;
+      const kind = pick ? "button" : silent ? "no_reply" : "inbound";
+      const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: pick ?? a.text, kind, channelMessageId: a.channelMessageId, ts: a.ts });
+      if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
+      if (silent) {
+        // This closes one exchange. Do not start typing, invoke a model or answer
+        // with a confirmation. Late replays cannot reopen or silence a newer turn.
+        const now = Date.now();
+        const latest = await ctx.db.query("messages")
+          .withIndex("by_creator_and_ts", q => q.eq("creatorId", known.creatorId))
+          .order("desc").first();
+        if (latest?._id === r.messageId && now - latest.ts < 3 * 60_000)
+          await ctx.db.patch(known.creatorId, { hushedAt: now, hushMessageId: undefined });
+        return { ok: true, reason: "no reply requested" };
+      }
+      if (unclear) {
+        // One clarification at most. A second "ok" is not consent and should
+        // not start a loop. The regular delivery gate can still suppress it.
+        const asked = prompt?.dedupeKey?.startsWith("menu-clarify:") === true;
+        await ctx.runMutation(internal.core.messages.send, {
+          creatorId: known.creatorId, surface: "imessage", kind: "reply", proactive: false,
+          body: !menu ? "What did you want me to do? I don’t have a current choice to confirm."
+            : asked ? "Okay, I’ll leave that alone." : clarify(menu),
+          buttons: asked ? undefined : menu, awaitingAnswer: !asked, answering: r.messageId,
+          dedupeKey: `menu-clarify:${r.messageId}`,
+        });
+        await ctx.runMutation(internal.core.jobs.kick, { kind: "deliver_message" });
+        return { ok: true, reason: "no menu action confirmed" };
+      }
+      // No premature "on it" receipt. The selected task reports its actual outcome.
+      // "…is typing" while her turn runs, like Telegram's; one start lasts ~90 s (Linq). Never blocks.
+      await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
+      if (!pick && !PAUSE.test(a.text)) await ctx.scheduler.runAfter(0, internal.core.burst.checkHush, { creatorId: known.creatorId, messageId: r.messageId, text: a.text });
+      await queueTurn(ctx as never, known.creatorId, r.messageId, kind);
+      return { ok: true };
+    };
+    const result = await recordAndQueue();
+    return notice ? { ...result, notice } : result;
+  },
+});
+
+/** Existing direct callers await the raw receipt. Webhooks schedule it after commit. */
+export const handleText = internalAction({
+  args: incomingText,
+  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+    const { notice, ...result } = await ctx.runMutation(internal.core.imessage.acceptText, { ...a, inlineNotice: true });
+    if (notice) await ctx.runAction(internal.core.imessage.sendRaw, notice);
+    return result;
   },
 });
 
@@ -346,12 +501,12 @@ export const handleReaction = internalAction({
     const phone = normalizePhone(a.from);
     if (!phone) return { ok: false, reason: "not a phone number" };
     const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (!known?.paired) return { ok: false, reason: "unknown or unpaired number" };
+    if (!known?.paired || known.blocked) return { ok: false, reason: "unknown or unpaired number" };
     const emoji = reactionEmoji(a.reactionType as ClawReactionType | "unknown", a.emoji ?? null, a.added);
     if (!emoji) return { ok: true, reason: `noticed a ${a.reactionType}, nothing to do` };
     // Linq delivers at least once: its event id makes a redelivery a duplicate. Claw has none, so the minute stands in.
     const channelMessageId = a.eventId ? `rx:${a.eventId}` : `rx:${a.aboutChannelMessageId}:${a.reactionType}:${a.added ? "on" : "off"}:${Math.floor(Date.now() / 60_000)}`;
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: emoji, kind: "reaction", channelMessageId, aboutChannelMessageId: a.aboutChannelMessageId });
+    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: emoji, kind: "reaction", channelMessageId, aboutChannelMessageId: a.aboutChannelMessageId });
     if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
     await queueTurn(ctx as never, known.creatorId, r.messageId, "reaction");
     return { ok: true };
@@ -365,7 +520,7 @@ export const handleAttachment = internalAction({
     const phone = normalizePhone(a.from);
     if (!phone) return { ok: false, reason: "not a phone number" };
     const known = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone });
-    if (!known?.paired) return { ok: false, reason: "unknown or unpaired number" };
+    if (!known?.paired || known.blocked) return { ok: false, reason: "unknown or unpaired number" };
     await ctx.runMutation(internal.core.imessage.recordChat, { phone, chatId: a.chatId, health: a.health, theyWrote: true });
     if (await ctx.runQuery(internal.core.imessage.seenVendorMessage, { channelMessageId: a.channelMessageId })) return { ok: true, reason: "duplicate" };
     // Downloaded in Node: a phone video is often far more than the default runtime can hold.
@@ -376,8 +531,12 @@ export const handleAttachment = internalAction({
     }
     const mime = got.mime;
     const storageId = got.storageId as Id<"_storage">;
-    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, body: a.caption ?? "", kind: "file", channelMessageId: a.channelMessageId, fileId: storageId, fileMime: mime, ts: a.ts });
-    if (!r.recorded || !r.messageId) return { ok: false, reason: r.reason };
+    const r = await ctx.runMutation(internal.core.imessage.receiveInbound, { creatorId: known.creatorId, phone, body: a.caption ?? "", kind: "file", channelMessageId: a.channelMessageId, fileId: storageId, fileMime: mime, ts: a.ts });
+    if (!r.recorded || !r.messageId) {
+      // Two redeliveries can finish downloading together. Only the transaction winner owns its blob.
+      await ctx.storage.delete(storageId).catch(() => undefined);
+      return { ok:r.reason === "duplicate event", reason:r.reason };
+    }
     await ctx.scheduler.runAfter(0, internal.core.imessage.typing, { creatorId: known.creatorId });
     await ctx.runMutation(internal.core.jobs.enqueue, { kind: "converse", idempotencyKey: `converse:${r.messageId}`, creatorId: known.creatorId, payloadJson: JSON.stringify({ messageId: r.messageId, kind: "file", mime }) });
     return { ok: true };
@@ -390,8 +549,14 @@ export const handleAttachment = internalAction({
 
 /** A raw text to a phone, outside the message log: pairing receipts, "I don't think we've met", the opt-out goodbye. Never for her own words. */
 export const sendRaw = internalAction({
-  args: { to: v.string(), text: v.string(), overrideOptout: v.optional(v.boolean()), idempotencyKey: v.optional(v.string()) },
-  handler: async (_ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+  args: { to: v.string(), owner:v.optional(v.id("creators")), text: v.string(), overrideOptout: v.optional(v.boolean()), idempotencyKey: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
+    // A menu tap, an invalid pairing code or a re-delivery cannot override
+    // a later STOP. Only the one exact opt-out receipt gets an exception.
+    const who=await ctx.runQuery(internal.core.imessage.creatorByPhone,{phone:a.to});
+    if (a.owner && (!who?.paired || who.creatorId!==a.owner)) return {ok:false,reason:"pairing changed"};
+    if (a.overrideOptout ? (!a.owner || !who?.blocked || a.text!==OPT_OUT_REPLY) : who?.blocked)
+      return {ok:false,reason:"contact disabled"};
     if (phoneVendor() === "linq") {
       const { resolveLinqIdentity, sendMessage } = await import("../integrations/linq/client");
       const identity = resolveLinqIdentity()!;
@@ -432,7 +597,7 @@ export const typing = internalAction({
   handler: async (ctx, a): Promise<{ ok: boolean; reason?: string }> => {
     if (phoneVendor() !== "linq") return { ok: false, reason: "typing is a Linq feature" };
     const chat = await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: a.creatorId });
-    if (!chat?.chatId) return { ok: false, reason: "no chat yet" };
+    if (!chat?.chatId || chat.optedOut) return { ok: false, reason: "no active chat" };
     const { resolveLinqIdentity, startTyping } = await import("../integrations/linq/client");
     return await startTyping(resolveLinqIdentity()!, chat.chatId);
   },
@@ -440,9 +605,9 @@ export const typing = internalAction({
 
 export const chatOf = internalQuery({
   args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<{ chatId: string | null; cardSharedAt: number | null; phone: string | null } | null> => {
+  handler: async (ctx, a): Promise<{ chatId: string | null; cardSharedAt: number | null; phone: string | null; optedOut: boolean } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    return c ? { chatId: c.channel.chatId ?? null, cardSharedAt: c.channel.cardSharedAt ?? null, phone: c.phone ?? null } : null;
+    return c && c.plan.status!=="deleting" && c.channel.paired ? { chatId: c.channel.chatId ?? null, optedOut: c.channel.optedOutAt !== undefined || c.messagingPausedAt !== undefined, cardSharedAt: c.channel.cardSharedAt ?? null, phone: c.phone ?? null } : null;
   },
 });
 
@@ -467,6 +632,8 @@ export const deliver = internalAction({
     let lastId: string | null = null;
     let service: ClawService | null = null;
     for (let i = 0; i < parts.length; i++) {
+      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0, sentTextCount: i });
+      if (hold) return { delivered: true, reason: hold };
       const r = await sendClawMessage(identity, { to: a.phone, text: parts[i] });
       if (!r.ok) {
         const reason = `${r.reason}${i > 0 ? ` (after ${i} of ${parts.length} texts)` : ""}`;
@@ -480,6 +647,8 @@ export const deliver = internalAction({
       if (i < parts.length - 1 && (await ctx.runQuery(internal.core.burst.isWithdrawn, { messageId: a.messageId }))) break;
     }
     if (a.frames?.length) {
+      const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: true });
+      if (hold) return { delivered: true, reason: hold };
       const album = await sendClawMessage(identity, { to: a.phone, text: a.frames.map((f) => f.caption).join(" · ").slice(0, 900), mediaUrls: a.frames.map((f) => f.url) });
       if (!album.ok) {
         await ctx.runMutation(internal.core.telegram.markDelivered, { messageId: a.messageId, error: `${album.reason} (album, after ${parts.length} text${parts.length === 1 ? "" : "s"})`, ...(lastId ? { telegramMessageId: lastId } : {}) });
@@ -519,11 +688,13 @@ async function deliverLinq(
   if (a.frames?.length) sends.push({ key: `${a.messageId}:frames`, parts: [{ type: "text", value: a.frames.map((f) => f.caption).join(" · ").slice(0, 900) }, ...a.frames.map((f) => ({ type: "media" as const, url: f.url }))] });
   let lastId: string | null = null;
   let chatId: string | null = null;
+  let owner: Id<"creators"> | null = null;
   for (let i = 0; i < sends.length; i++) {
+    const hold = await ctx.runMutation(internal.core.messages.beforePart, { messageId: a.messageId, phone: a.phone, partial: i > 0, sentTextCount: i });
+    if (hold) return { delivered: true, reason: hold };
     const r = await sendMessage(identity, { to: a.phone, parts: sends[i].parts, idempotencyKey: sends[i].key });
     if (!r.ok) {
-      const creator = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone: a.phone });
-      if (r.kind === "opted_out" && creator) await ctx.runMutation(internal.core.imessage.markOptedOut, { creatorId: creator.creatorId });
+      if (r.kind === "opted_out") await ctx.runMutation(internal.core.imessage.refusal, { messageId: a.messageId, phone: a.phone });
       const reason = `${r.reason}${r.retryAfterS ? ` (retry after ${r.retryAfterS}s)` : ""}${i > 0 ? ` (after ${i} of ${sends.length} texts)` : ""}`;
       await ctx.runMutation(internal.core.telegram.markDelivered, { messageId: a.messageId, error: reason, ...(lastId ? { telegramMessageId: lastId } : {}) });
       // The first part failing is a failed delivery (the job retries, and the key makes a retry safe); a later part is partial.
@@ -531,26 +702,38 @@ async function deliverLinq(
     }
     lastId = r.messageId;
     chatId = r.chatId;
-    if (i === 0) await ctx.runMutation(internal.core.imessage.recordChat, { phone: a.phone, chatId: r.chatId, ...(r.health ? { health: r.health } : {}), ...(r.from ? { line: r.from } : {}) });
+    owner = await ctx.runMutation(internal.core.imessage.linqPart, {
+      messageId: a.messageId, phone: a.phone, vendorId: lastId, chatId,
+      ...(r.health ? { health: r.health } : {}), ...(r.from ? { line: r.from } : {}),
+    });
     if (i < sends.length - 1) {
       // Typed, not dumped (2026-10-02): the dots, then a pause that fits the next bubble's length.
       const next = sends[i + 1].parts.find((p) => p.type === "text");
       const gap = partGapMs(next && next.type === "text" ? next.value : "") * PART_GAP_SCALE();
-      if (chatId && gap > 0) await startTyping(identity, chatId).catch(() => undefined);
+      if (owner && chatId && gap > 0) {
+        // A direct interruption may have landed during the provider request itself.
+        // Do not restart the dots on a reply already interrupted by the creator.
+        if (i < parts.length - 1) {
+          const stopped = await ctx.runMutation(internal.core.messages.beforePart, {
+            messageId: a.messageId, phone: a.phone, partial: true, sentTextCount: i + 1,
+          });
+          if (stopped) return { delivered: true, reason: stopped };
+        }
+        await startTyping(identity, chatId).catch(() => undefined);
+      }
       await new Promise((res) => setTimeout(res, gap));
       // "hold on" between two of her texts: the rest of this row stays unsent (core/burst).
       if (await ctx.runQuery(internal.core.burst.isWithdrawn, { messageId: a.messageId })) break;
     }
   }
   await ctx.runMutation(internal.core.telegram.markDelivered, { messageId: a.messageId, ...(lastId ? { telegramMessageId: lastId } : {}) });
-  if (lastId) await ctx.runMutation(internal.core.imessage.markVendorId, { messageId: a.messageId, channelMessageId: lastId });
-  // Her name and photo: offered after an outbound, at most once a day (no card on the line yet is not an error for them).
-  const creator = await ctx.runQuery(internal.core.imessage.creatorByPhone, { phone: a.phone });
-  const chat = creator ? await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: creator.creatorId }) : null;
-  if (creator && chatId && (!chat?.cardSharedAt || Date.now() - chat.cardSharedAt >= CARD_SHARE_EVERY_MS)) {
+  // Don't offer a card to the phone's new owner or after a provider opt-out.
+  const chat = owner ? await ctx.runQuery(internal.core.imessage.chatOf, { creatorId: owner }) : null;
+  if (owner && chatId && chat?.phone === a.phone && chat.chatId === chatId && !chat.optedOut &&
+    (!chat.cardSharedAt || Date.now() - chat.cardSharedAt >= CARD_SHARE_EVERY_MS)) {
     const shared = await shareContactCard(identity, chatId);
-    if (shared.ok) await ctx.runMutation(internal.core.imessage.markCardShared, { creatorId: creator.creatorId });
-    else console.warn(`[imessage] contact card not shared for ${creator.creatorId}: ${shared.reason}`);
+    if (shared.ok) await ctx.runMutation(internal.core.imessage.markCardShared, { creatorId: owner });
+    else console.warn(`[imessage] contact card not shared for ${owner}: ${shared.reason}`);
   }
   return { delivered: true };
 }

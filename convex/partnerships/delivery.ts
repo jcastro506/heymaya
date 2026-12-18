@@ -48,7 +48,7 @@ export const claim = internalMutation({ args: { creatorId: v.id("creators"), dra
 } });
 export const finish = internalMutation({ args: { creatorId: v.id("creators"), draftId: v.id("partnershipDrafts"), result: v.union(v.literal("sent"), v.literal("unknown"), v.literal("failed")), providerMessageId: v.optional(v.string()), threadId: v.optional(v.string()) }, handler: async (ctx, a) => {
   const c = await ctx.db.get(a.creatorId) as Doc<"creators"> | null;
-  if (!c || c.plan.status === "deleting") return;
+  if (!c || c.beta || c.plan.status === "deleting") return;
   const row = await ctx.db.get(a.draftId) as Doc<"partnershipDrafts"> | null;
   if (!row || row.creatorId !== a.creatorId) return;
   const d = Draft.parse(row.data);
@@ -66,6 +66,7 @@ export const finish = internalMutation({ args: { creatorId: v.id("creators"), dr
   }
 } });
 export const send = internalAction({ args: { creatorId: v.id("creators"), draftId: v.id("partnershipDrafts") }, handler: async (ctx, a) => {
+  if (!await ctx.runQuery(internal.partnerships.store.legacyEligible,{creatorId:a.creatorId})) return;
   const r = await ctx.runQuery(internal.partnerships.drafts.get, a);
   const d = Draft.parse(r.row.data);
   if (d.status !== "approved") return;
@@ -86,10 +87,10 @@ export const send = internalAction({ args: { creatorId: v.id("creators"), draftI
     await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: "i couldn’t finish checking your email, so i haven’t sent this pitch. your draft is saved. i’ll retry the check while your approval is still current.", dedupeKey: `partner-preflight:${a.draftId}`, proactive: false, kind: "reply" });
     return;
   }
+  const fault = await faultFor(ctx, a.creatorId, "gmail"); // check before the final transactional send gate
   if (!await ctx.runMutation(internal.partnerships.delivery.claim, { ...a, generation: mailbox.generation })) return;
   let accepted = false;
   try {
-    const fault = await faultFor(ctx, a.creatorId, "gmail"); // outage drill; null in production
     const response = await gmail(token, "messages/send", { raw, ...(d.threadId ? { threadId: d.threadId } : {}) }, fault ? faultFetch(fault) : undefined);
     if (typeof response.id !== "string" || typeof response.threadId !== "string") throw new Error("Missing provider receipt");
     await ctx.runMutation(internal.partnerships.delivery.finish, { ...a, result: "sent", providerMessageId: response.id, threadId: response.threadId });
@@ -98,7 +99,9 @@ export const send = internalAction({ args: { creatorId: v.id("creators"), draftI
     // A timeout or 5xx can happen AFTER acceptance. Never blindly retry a send.
     await ctx.runMutation(internal.partnerships.delivery.finish, { ...a, result: "unknown" });
   }
-  await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: accepted ? "your email was accepted by your email provider. i’ll keep track of replies." : "i couldn’t confirm whether that email went through. i’m checking before trying anything else.", dedupeKey: `partner-send-result:${a.draftId}`, proactive: false, kind: "reply" });
+  await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: mailbox.canRead === false
+    ? accepted ? "your provider accepted the email. tell me if you hear back." : "i couldn’t confirm whether the email went through. check Sent before sending another copy."
+    : accepted ? "your email was accepted by your email provider. i’ll keep track of replies." : "i couldn’t confirm whether that email went through. i’m checking before trying anything else.", dedupeKey: `partner-send-result:${a.draftId}`, proactive: false, kind: "reply" });
   await deliverNow(ctx as never);
 } });
 
@@ -111,10 +114,10 @@ function textPart(p: Part, depth = 0): string {
   return (p.parts ?? []).slice(0, 20).map(c => textPart(c, depth + 1)).join("\n").slice(0, 12000);
 }
 export const ingest = internalMutation({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities"), generation: v.string(), messages: v.array(v.object({ id: v.string(), at: v.number(), text: v.string(), inbound: v.boolean(), messageId: v.optional(v.string()) })) }, handler: async (ctx, a) => {
-  await active(ctx, a.creatorId);
+  if (!emailSendEnabled(await active(ctx, a.creatorId))) return {added:0};
   const mailbox = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique();
   const { row, data: o } = await ownedOpportunity(ctx, a.creatorId, a.opportunityId);
-  if (mailbox?.generation !== a.generation || o.mailboxGeneration !== a.generation) return { added: 0 };
+  if (mailbox?.generation !== a.generation || mailbox.canRead===false || o.mailboxGeneration !== a.generation) return { added: 0 };
   let added = 0, latest = o.lastInboundAt ?? 0, lastMessageId = o.lastMessageId;
   let suppressed = o.status === "suppressed";
   for (const m of a.messages.slice(0, 100).sort((x, y) => x.at - y.at)) {
@@ -133,6 +136,7 @@ export const ingest = internalMutation({ args: { creatorId: v.id("creators"), op
   return { added };
 } });
 export const sync = internalAction({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities") }, handler: async (ctx, a): Promise<unknown> => {
+  if (!await ctx.runQuery(internal.partnerships.store.legacyEligible,{creatorId:a.creatorId})) return { added:0, reason:"Manual handoff only. Ask the creator what happened." };
   const result = await ctx.runQuery(internal.partnerships.store.read, a);
   if (!("opportunity" in result) || !result.opportunity) return { added: 0 };
   const o = Opportunity.parse(result.opportunity.data);
@@ -158,6 +162,7 @@ export const poll = internalAction({ args: { cursor: v.optional(v.string()) }, h
 } });
 
 export const checkOne = internalAction({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities") }, handler: async (ctx, a) => {
+  if (!await ctx.runQuery(internal.partnerships.store.legacyEligible,{creatorId:a.creatorId})) return;
     try {
       const overview = await ctx.runQuery(internal.partnerships.store.read, { creatorId: a.creatorId });
       if (overview.profile?.paused) return;
@@ -206,6 +211,7 @@ export const checkOne = internalAction({ args: { creatorId: v.id("creators"), op
 
 // Searching the deterministic RFC Message-ID reconciles ambiguous sends without sending again.
 export const reconcile = internalAction({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities") }, handler: async (ctx, a) => {
+  if (!await ctx.runQuery(internal.partnerships.store.legacyEligible,{creatorId:a.creatorId})) return;
   const r = await ctx.runQuery(internal.partnerships.store.read, a);
   const mailbox = await ctx.runQuery(internal.partnerships.mailbox.get, { creatorId: a.creatorId });
   if (!mailbox || !r.drafts) return;
@@ -229,6 +235,7 @@ export const reconcile = internalAction({ args: { creatorId: v.id("creators"), o
 
 /** §8.3: after the last follow-up with no reply, the relationship closes as no response; they hear once. */
 export const closeNoResponse = internalMutation({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities") }, handler: async (ctx, a) => {
+  if ((await ctx.db.get(a.creatorId))?.beta) return;
   const { data: o } = await ownedOpportunity(ctx, a.creatorId, a.opportunityId);
   if (!spentWithoutReply(o, Date.now())) return;
   await ctx.db.patch(a.opportunityId, { data: Opportunity.parse({ ...o, status: "closed", closedReason: "no_response", followUpAt: undefined }), updatedAt: Date.now() });
@@ -238,12 +245,14 @@ export const closeNoResponse = internalMutation({ args: { creatorId: v.id("creat
 
 /** "i've closed that one", once. If today's partnerships text has gone, it waits for tomorrow (up to three days), never lost. */
 export const tellClosed = internalMutation({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities"), brand: v.string(), tries: v.number() }, handler: async (ctx, a) => {
+  if ((await ctx.db.get(a.creatorId))?.beta) return;
   const r = await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body: `no word from ${a.brand} after three tries, so i've closed that one. say the word if you ever want to try them again.`, dedupeKey: `partner-closed:${a.opportunityId}`, proactive: true, kind: "partnership" });
   if (r.held && a.tries < 3) await ctx.scheduler.runAfter(20 * 3_600_000, internal.partnerships.delivery.tellClosed, { ...a, tries: a.tries + 1 });
 } });
 
 /** An application check-in went out: count it (at most one per stage). */
 export const countCheckIn = internalMutation({ args: { creatorId: v.id("creators"), opportunityId: v.id("partnershipOpportunities") }, handler: async (ctx, a) => {
+  if ((await ctx.db.get(a.creatorId))?.beta) return;
   const { data: o } = await ownedOpportunity(ctx, a.creatorId, a.opportunityId);
   await ctx.db.patch(a.opportunityId, { data: Opportunity.parse({ ...o, applicationCheckIns: (o.applicationCheckIns ?? 0) + 1, applicationCheckInAt: undefined }), updatedAt: Date.now() });
 } });

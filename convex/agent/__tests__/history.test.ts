@@ -103,6 +103,11 @@ describe("on rows", () => {
       for (let i = 0; i < 14; i++) {
         await ctx.db.insert("ownPosts", { creatorId, platform: "tiktok", postId: `p${i}`, url: `https://tiktok.com/@a/video/${i}`, createTime: now - i * 86_400_000, contentType: "video", caption: "c", hashtags: [], metrics: { views: i === 0 ? 140_000 : 1000, likes: 1, comments: 1, shares: 1 }, metricsAsOf: now, source: "scrape" } as never);
       }
+      const ideas = await ctx.db.query("ideas").collect();
+      const posts = await ctx.db.query("ownPosts").collect();
+      for (let i = 0; i < ideas.length; i++) {
+        await ctx.db.patch(ideas[i]._id, { matchedPostId: posts[i]._id, matchConfidence: "certain" });
+      }
     });
     const h = (await t.query(internal.agent.history.forCreator, { creatorId }))!;
     expect(h.standing.confidence).toBe("thin");

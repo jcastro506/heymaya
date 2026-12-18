@@ -123,7 +123,7 @@ describe("her number: the pure parts", () => {
     const telegram = readFileSync(new URL("../../core/telegram.ts", import.meta.url), "utf8");
     expect(telegram, "deliverMessage delegates, it never has a second path").toMatch(/target\.surface === "imessage"/);
     const deletion = readFileSync(new URL("../../account/deletion.ts", import.meta.url), "utf8");
-    expect(deletion).toMatch(/creator\.channel\.kind === "imessage" && creator\.phone/);
+    expect(deletion, "deleting an account must not bypass STOP through raw contacts").not.toMatch(/\bsendRaw\b|\bsendTelegramMessage\b/);
     const smoke = readFileSync(new URL("../../core/smoke.ts", import.meta.url), "utf8");
     expect(smoke).toMatch(/vendor: "claw"/);
     for (const f of ["../../core/imessage.ts", "../../integrations/claw/client.ts", "../webhook.ts", "../../../services/claw-relay/index.mjs"]) expect(readFileSync(new URL(f, import.meta.url), "utf8")).not.toMatch(/TODO|FIXME/);
@@ -201,7 +201,8 @@ describe("her number: rows and doors, on the fake vendor", () => {
     expect(one.ok).toBe(true);
     let rows = await t.run((ctx) => ctx.db.query("messages").collect());
     expect(rows.find((m) => m.channelMessageId === "v6")?.kind, "no menu: a bare number is text").toBe("inbound");
-    await t.mutation(internal.core.messages.send, { creatorId, surface: "telegram", body: "an idea", dedupeKey: "idea:1", proactive: true, kind: "scout", buttons: [{ id: "idea:x:shotlist", label: "shot list" }, { id: "idea:x:notme", label: "not me" }] });
+    const offered = await t.mutation(internal.core.messages.send, { creatorId, surface: "telegram", body: "an idea", dedupeKey: "idea:1", proactive: true, kind: "scout", buttons: [{ id: "idea:x:shotlist", label: "shot list" }, { id: "idea:x:notme", label: "not me" }] });
+    await t.mutation(internal.core.telegram.markDelivered, { messageId: offered.messageId! });
     const two = await t.action(internal.core.imessage.handleText, { from: PHONE, text: "2", channelMessageId: "v7" });
     expect(two.ok).toBe(true);
     rows = await t.run((ctx) => ctx.db.query("messages").collect());

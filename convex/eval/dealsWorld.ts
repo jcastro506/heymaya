@@ -148,7 +148,7 @@ export const seedWorld = internalMutation({ args: { creatorId: v.id("creators") 
     const createTime = now - p.daysAgo * DAY;
     await ctx.db.insert("ownPosts", { creatorId: a.creatorId, platform: "tiktok", postId: p.postId, url: ownPostUrl(p.postId), createTime, contentType: "video", caption: p.caption, hashtags: [], metrics: { views: p.views, likes: p.likes, comments: Math.round(p.likes / 12), shares: Math.round(p.likes / 20) }, metricsAsOf: now, source: "scrape", multiple: Number((p.views / normal).toFixed(2)) });
   }
-  await ctx.db.insert("followerSnapshots", { creatorId: a.creatorId, platform: "tiktok", accountId: "evaldeals_sam", day: new Date(now).toISOString().slice(0, 10), followers: FOLLOWERS.tiktok, at: now });
+  await ctx.db.insert("followerSnapshots", { creatorId: a.creatorId, platform: "tiktok", accountId: "public:tiktok:evaldeals_sam", day: new Date(now).toISOString().slice(0, 10), followers: FOLLOWERS.tiktok, at: now });
   for (const w of WATCHED) await ctx.db.insert("trackedAccounts", { creatorId: a.creatorId, platform: w.platform, handle: w.handle, addedBy: "creator", baselineN: 0, status: "removed", createdAt: now });
   for (const p of LANE_POSTS) {
     const existing = await ctx.db.query("observations").withIndex("by_post", (q) => q.eq("platform", p.platform).eq("postId", p.postId)).collect();

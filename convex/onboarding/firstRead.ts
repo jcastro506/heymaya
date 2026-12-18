@@ -136,6 +136,7 @@ export const run = internalAction({
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives } = gathered;
 
+    if ((creator.starterIdea || creator.beta) && !creator.handles.tiktok) return { ok: true, reason: "first shoot without account" };
     if (!creator.dossier) {
       if (args.dryRun) return { ok: false, reason: "no dossier" };
       await ctx.runMutation(internal.core.jobs.enqueue, {
@@ -164,6 +165,28 @@ export const run = internalAction({
     // Once (sim, 2026-11-23): written when the watching finished, the read ran again at START and saved a second
     // idea nobody was told about, which then led their week. Already written means done.
     if (!args.dryRun && (await ctx.runQuery(internal.core.messages.exists, { creatorId: creator._id, dedupeKey: `first_read:${creator._id}` }))) return { ok: true, reason: "already written" };
+    if (creator.beta) {
+      // Read and Ideas are rendered from the same verified shoot. An open project has priority.
+      const brief = await ctx.runAction(internal.calendar.creatorBriefs.generate, {
+        creatorId: creator._id, opening: true, n: 1, dryRun: args.dryRun,
+      });
+      if (args.dryRun) return { ok: Boolean(brief.text), text: brief.text, reason: brief.reason };
+      if (brief.reason === "already has work") return { ok: true, reason: brief.reason };
+      if (brief.reason === "creator changed" || brief.reason === "instructions changed")
+        return { ok: false, reason: brief.reason };
+      const base = process.env.APP_URL?.replace(/\/$/, "");
+      const body = brief.text && brief.ideaId
+        ? base ? withIdeaLink(brief.text, base + "/o/idea/" + brief.ideaId) : brief.text + "\n\nI saved the shots in Ideas."
+        : "I could use a little direction. What’s one thing you already do that you’d be comfortable filming today?";
+      await ctx.runMutation(internal.core.messages.send, {
+        creatorId: creator._id, surface: creator.channel.kind ?? "imessage", body,
+        dedupeKey: "first_read:" + creator._id, proactive: true, kind: "first_read",
+        awaitingAnswer: !brief.text, ...(brief.text ? { produced: producedStamp(REGISTRY.writer.primary) } : {}),
+      });
+      await deliverNow(ctx as never);
+      await ctx.runMutation(internal.scout.firstWeek.markStep, { creatorId: creator._id, step: "first_read" });
+      return { ok: true, reason: brief.reason };
+    }
     // Live 2026-09-06: she introduced herself twice, once at pairing and again in the read.
     // Written before they've texted START, it can only go out at pairing, where the greeting leads it
     // (core/pairing openWithRead): it never introduces her either (2026-11-03: twice in eleven seconds).

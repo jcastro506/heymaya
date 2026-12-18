@@ -13,10 +13,10 @@ import {
 } from "./schemas";
 
 export interface EndpointDeps {
-  client?: ScrapeCreatorsClient;
+  client?: Pick<ScrapeCreatorsClient, "request">;
 }
 
-export function clientOf(deps?: EndpointDeps): ScrapeCreatorsClient {
+export function clientOf(deps?: EndpointDeps): Pick<ScrapeCreatorsClient, "request"> {
   return deps?.client ?? getDefaultClient();
 }
 

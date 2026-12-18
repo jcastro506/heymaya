@@ -78,3 +78,59 @@ export function splitParts(body: string): string[] {
   // Over the count, the tail shares the last text, a line apart: rare, since every skill writes short.
   return [...parts.slice(0, MAX_PARTS - 1), parts.slice(MAX_PARTS - 1).join("\n")];
 }
+
+// Conversational drafts are different from explicit workflows (a caption
+// choice, paired welcome, voice note or review may use separate bubbles).
+// Make the body the critic sees match the one the phone will actually send.
+// Preserve a standalone URL, requested line breaks and the creator's wording.
+export function phoneReply(raw: string): string {
+  const clean = unwrapModelEnvelope(raw).text.replace(/\r\n?/g, "\n").trim();
+  const lines = clean.split(/^[ \t]*---[ \t]*$/m).map((s) => s.trim()).filter(Boolean);
+  return lines.reduce((a, b) => {
+    if (!a) return b;
+    const linkOrList = /(?:^|\n)https?:\/\/\S+$/.test(a) ||
+      /^(?:https?:\/\/|\d+[.)]\s|[•-]\s)/.test(b);
+    return a + (linkOrList || a.includes("\n") || b.includes("\n") ? "\n" : " ") + b;
+  }, "");
+}
+
+/** One plain thank-you after an answer can finish a conversation quietly.
+ * Never swallow a request, a correction, quoted words or a pending decision. */
+export function closesReply(
+  text: string,
+  at: number,
+  previous?: {
+    kind?: string; body: string; deliveredAt?: number; failedReceiptAt?: number;
+    withdrawnAt?: number; awaitingAnswer?: boolean;
+  },
+): boolean {
+  const sent = previous?.deliveredAt;
+  if (!sent || previous?.kind !== "reply" || previous.failedReceiptAt || previous.withdrawnAt ||
+      previous.awaitingAnswer || /[?？]\s*$/u.test(previous.body) || at < sent || at - sent > 30 * 60_000) return false;
+  return /^(?:(?:ok(?:ay)?|perfect|great|got it)[,!\s]+)?(?:thanks+|thank you+|ty(?:sm)?|thx)(?:\s+(?:maya|so much))?[.!\s🙏🫶❤️💜]*$/iu.test(text.trim());
+}
+
+export const VIDEO_ADVICE_ONLY = "I can suggest cuts, but I can’t change the video or post it for you.";
+
+// This is a backstop for outbound language. The assistant has no editing,
+// rendering or publishing tool. Keep ordinary work on captions and plans.
+const subject = String.raw`\b(?:i(?:'ll|'ve|'m)?|we(?:'ll|'ve|'re)?|maya|let me|happy to) (?:(?:can|could|will|have|has|am|are|did|going to|also|just|already|directly|actually|personally|now|go ahead and|help by|start) ){0,4}`;
+const transform = /(?:edit(?:ed|ing)?|cut(?:ting)?|trim(?:med|ming)?|render(?:ed|ing)?|export(?:ed|ing)?|splice[ds]?|splicing|crop(?:ped|ping)?|stitch(?:ed|ing)?|merge[ds]?|merging|post(?:ed|ing)?|publish(?:ed|ing)?|upload(?:ed|ing)?|shorten(?:ed|ing)?|combin(?:e|ed|ing))/;
+const article = /(?:(?:a|an|the|your|this|those|both|all|my|these|that|each|two|three|four|of|new|raw|short|whole|entire|first|second|last) ){0,4}/;
+const media = /(?:videos?|tiktoks?|footage|clips?|film|reel|montage|file|mp4|rough cut|final cut|recording|movie|takes?)\b(?! (?:captions?|descriptions?|titles?|notes?|ideas?|schedule|plan|pitch|script|hooks?|brief|reminder|time|name|links?|bio|text|checklist|summary|tags?)\b)/;
+
+const fileClaims = [
+  new RegExp(subject + transform.source + " " + article.source + media.source),
+  new RegExp(subject + transform.source + / (?:it|them|this|that|these) (?:for you|into (?:a |one )?(?:clip|video|tiktok|reel)|together|to tiktok)\b/.source),
+  new RegExp(subject + /(?:made|make|send|sent|attach|attached|deliver|delivered|return|returned) (?:you |it |back ){0,2}/.source +
+    article.source + /(?:finished|edited|trimmed|rendered|final|shortened|exported) (?:videos?|clips?|file|mp4|cut|montage)\b/.source),
+  new RegExp(subject + /(?:add|added|put|apply|applied|remove|removed|burn|burned|overlay|overlaid) (?:the |your |some )?(?:soundtrack|captions?|subtitles|music|audio|filter|watermark) (?:to|from|on|into) /.source +
+    article.source + media.source),
+  /\b(?:here(?:'s| is)|download|watch|open) (?:your|my|the) (?:edited|finished|rendered|exported) (?:clip|video|file|mp4)\b/,
+  /\b(?:your|the) (?:edited|finished|rendered|exported) (?:clip|video|file|mp4)(?:'s| is) (?:ready to download|attached|uploaded|ready for you)\b/,
+];
+
+export function claimsVideoWork(raw: string): boolean {
+  const line = raw.toLowerCase().replace(/’/g, "'").replace(/[*_`]/g, "").replace(/\s+/g, " ");
+  return fileClaims.some((claim) => claim.test(line));
+}

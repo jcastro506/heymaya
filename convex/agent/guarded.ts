@@ -43,11 +43,11 @@ export async function judgeLadder(input: {
 
   const second = await input.rewrite(last1);
   const v2 = await attempt(second);
-  if (v2?.pass && second) return { text: second.trim(), rung: "rewrite", problems, criticSkipped: skipped };
+  if (v2?.pass && !v2.skipped && second) return { text: second.trim(), rung: "rewrite", problems, criticSkipped: skipped };
 
   const third = await input.cautious(v2 ?? last1);
   const v3 = await attempt(third);
-  if (v3?.pass && third) return { text: third.trim(), rung: "cautious", problems, criticSkipped: skipped };
+  if (v3?.pass && !v3.skipped && third) return { text: third.trim(), rung: "cautious", problems, criticSkipped: skipped };
 
   return { text: input.floor, rung: "floor", problems, criticSkipped: skipped };
 }

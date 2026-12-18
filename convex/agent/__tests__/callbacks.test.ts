@@ -51,7 +51,12 @@ describe("callbacks: what a friend would bring up (2026-09-07)", () => {
   it("their posts are a kind of memory now, and the prefix carries the callbacks", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { channel: { paired: true }, dossier: { persona: { summary: "s", world: "the fluffy dog and the london flat" }, keywords: ["running"] } }));
-    await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "post", refId: "p1", text: "the dog barking at the tv", embedding: Array.from({ length: 768 }, () => 0.01) });
+    const refId = await t.run(ctx => ctx.db.insert("ownPosts", {
+      creatorId, platform: "tiktok", postId: "1", url: "https://tiktok.com/@tt_a/video/1", createTime: NOW,
+      contentType: "video", caption: "the dog barking at the tv", hashtags: [], source: "scrape",
+      metrics: { views: 10, likes: 1, comments: 1, shares: 1 }, metricsAsOf: NOW,
+    }));
+    await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "post", refId, text: "the dog barking at the tv", embedding: Array.from({ length: 768 }, () => 0.01) });
     const rows = await t.run((ctx) => ctx.db.query("memories").collect());
     expect(rows[0].kind).toBe("post");
     const g = await t.query(internal.agent.context.gather, { creatorId });

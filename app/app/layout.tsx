@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { Providers } from "../providers";
 import { OfflineBanner } from "../offline";
-import { Flower } from "../onboarding/Shell";
+import { MayaWordmark } from "../landing/Identity";
 import "./mission-control.css";
 
 const TABS = [
@@ -20,10 +21,10 @@ const TABS = [
 export default function AppLayout({ children }: { children: ReactNode }) {
   const path = usePathname();
   return (
-    <div className="maya-control">
+    <Providers><div className="maya-control">
       <OfflineBanner />
       <header className="control-header">
-        <Link href="/app/today" className="control-brand" aria-label="Maya Mission Control"><Flower />maya</Link>
+        <Link href="/app/today" className="control-brand" aria-label="Maya Mission Control"><MayaWordmark /></Link>
         <div className="control-title"><span className="control-dot" aria-hidden="true" />Mission Control</div>
       </header>
       <main className="control-main">{children}</main>
@@ -36,6 +37,6 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           ))}
         </ul>
       </nav>
-    </div>
+    </div></Providers>
   );
 }

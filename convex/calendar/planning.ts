@@ -41,7 +41,7 @@ export function editMinutesFor(fp: Fingerprint | null | undefined, noEditBlock?:
  * A free window of at least `minutes` on the local day containing `dayEpoch`, preferring
  * `preferHour`, avoiding `busy`. Returns null when the day is full. Pure.
  */
-export function freeSlotOn(dayEpoch: number, minutes: number, busy: Busy[], preferHour: number, timeZone: string): { start: number; end: number } | null {
+export function freeSlotOn(dayEpoch: number, minutes: number, busy: Busy[], preferHour: number, timeZone: string, available?: (start: number, end: number) => boolean): { start: number; end: number } | null {
   const span = minutes * 60_000;
   const dayBusy = busy.filter((b) => b.end > atLocalHour(dayEpoch, 0, timeZone) && b.start < atLocalHour(dayEpoch, 23, timeZone) + 3_600_000);
   const fits = (start: number) => dayBusy.every((b) => start + span <= b.start || start >= b.end);
@@ -53,7 +53,7 @@ export function freeSlotOn(dayEpoch: number, minutes: number, busy: Busy[], pref
     for (const half of [0, 30]) {
       const start = atLocalHour(dayEpoch, h, timeZone) + half * 60_000;
       if (start + span > atLocalHour(dayEpoch, PLAN.dayEndHour, timeZone) + 3_600_000) continue;
-      if (fits(start)) return { start, end: start + span };
+      if (fits(start) && (!available || available(start, start + span))) return { start, end: start + span };
     }
   }
   return null;
@@ -76,7 +76,7 @@ export function pickIdeas(ideas: IdeaLite[], slots: number, experiment: string |
   // One hook once (sim, 2026-11-23: day one's seeding wrote "Okay, I'm freaking out.." beside the opening's
   // "Okay, I'm freaking out." and the week had it twice).
   const seen = new Set<string>();
-  const sameHook = (h: string) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const sameHook = (h: string) => h.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   const pool = ideas.filter((i) => rank(i) < 9 && (i.skippedPlans ?? 0) < PLAN_SKIPS_MAX).sort((a, b) => rank(a) - rank(b) || (a.due && b.due ? a.due.localeCompare(b.due) : 0) || (b.savedAt ?? b.sentAt ?? 0) - (a.savedAt ?? a.sentAt ?? 0));
   const unique = pool.filter((i) => { const k = sameHook(i.hook); if (seen.has(k)) return false; seen.add(k); return true; });
   const n = experiment ? Math.max(0, slots - 1) : slots;

@@ -123,7 +123,7 @@ export const e2eState = internalQuery({ args: { creatorId: v.id("creators") }, h
 
 /**
  * The live loop, on dev only: they text, she replies through Linq with typing and her card; STOP gets
- * one goodbye with the override and silence after; their next text lifts it. Poll the result with
+ * one goodbye with the override and silence after; a later question gets an answer while the opt-out stays set. Poll the result with
  * `e2eReport`. Refuses unless the fake is the only Linq this deployment can reach.
  */
 export const e2e = internalAction({ args: {}, handler: async (ctx): Promise<{ creatorId: Id<"creators">; steps: Array<{ step: string; ok: boolean; detail: string }> }> => {
@@ -153,7 +153,7 @@ export const e2e = internalAction({ args: {}, handler: async (ctx): Promise<{ cr
   await ctx.runAction(internal.eval.fakeLinq.inbound, { from: E2E_PHONE, text: "sorry, i'm back. what's good?" });
   const l3 = await wait((l) => l.sends.length > before + bye.length, 150_000);
   const st = await ctx.runQuery(internal.eval.fakeLinq.e2eState, { creatorId });
-  steps.push({ step: "their next text lifts the opt-out, and she answers", ok: !st.channel?.optedOutAt && l3.sends.length > before + bye.length, detail: `optedOut ${String(st.channel?.optedOutAt ?? "cleared")}; sends ${l3.sends.length}` });
+  steps.push({ step: "her answer preserves the opt-out", ok: Boolean(st.channel?.optedOutAt) && l3.sends.length > before + bye.length, detail: `optedOut ${String(st.channel?.optedOutAt ?? "cleared")}; sends ${l3.sends.length}` });
   steps.push({ step: "chat and line kept on the creator", ok: Boolean(st.channel?.chatId && st.channel?.line), detail: `chat ${st.channel?.chatId ?? "none"} · line ${st.channel?.line ?? "none"}` });
   await ctx.runMutation(internal.eval.fakeLinq.e2eDone, { creatorId });
   return { creatorId, steps };

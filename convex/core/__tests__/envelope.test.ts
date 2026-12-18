@@ -4,7 +4,7 @@ import schema from "../../schema";
 import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { splitParts, unwrapModelEnvelope, MAX_PARTS } from "../envelope";
+import { closesReply, phoneReply, splitParts, unwrapModelEnvelope, MAX_PARTS } from "../envelope";
 import { helloFor } from "../pairing";
 
 describe("a person never receives a JSON envelope (live 2026-09-06)", () => {
@@ -81,5 +81,47 @@ describe("several short texts from one row", () => {
     expect(cut.every((p) => p.length <= 300)).toBe(true);
     expect(cut.join(" ")).toBe(long);
     expect(cut.every((p) => /\.$/.test(p)), "never mid-sentence").toBe(true);
+  });
+});
+
+
+describe("phone conversation", () => {
+  it("combines a writer's extra alerts into one ordinary reply", () => {
+    expect(phoneReply("That pause 😂\r\n---\r\nKeep it.")).toBe("That pause 😂 Keep it.");
+    expect(splitParts(phoneReply('{"message":"Got it.\\n---\\nOne line."}'))).toEqual(["Got it. One line."]);
+    expect(phoneReply("  🫶  ")).toBe("🫶");
+    expect(phoneReply(" \n---\n ")).toBe("");
+  });
+  it("preserves the whole source and distinct lines of copy", () => {
+    const link="https://www.tiktok.com/@creator/video/1234567890123456789";
+    expect(phoneReply("Cut here.\n---\n"+link+"\n---\nThe pan.")).toBe("Cut here.\n"+link+"\nThe pan.");
+    expect(phoneReply("1. One\n---\n2. Two")).toBe("1. One\n2. Two");
+    expect(phoneReply("keep a---b")).toBe("keep a---b");
+  });
+  it("retains requested details without truncating, including long links and captions", () => {
+    const line = "keep this ".repeat(45).trim();
+    const link = "https://www.tiktok.com/@creator/video/123?ref=" + "x".repeat(350);
+    expect(phoneReply(line)).toBe(line);
+    expect(phoneReply(line + "\n---\n" + link)).toBe(line + "\n" + link);
+  });
+});
+
+describe("closing an exchange", () => {
+  const answer = { kind: "reply", body: "Open on the spoon.", deliveredAt: 100 };
+  it("leaves a recent thank-you with the creator", () => {
+    for (const text of ["thanks 🫶", "Thank you so much!", "perfect, thanks", "Tysm", "thanks Maya."]) {
+      expect(closesReply(text, 150, answer), text).toBe(true);
+    }
+  });
+  it("doesn't silence the next thought, command, unresolved choice or pending send", () => {
+    for (const text of ["thanks how about the ending", "No thanks", "thanks?", "thanks but I meant lime",
+                        "say thanks", "thanks\nSTOP", "thanks, can you save it?", '"thanks"', "goodnight"]) {
+      expect(closesReply(text, 150, answer), text).toBe(false);
+    }
+    for (const patch of [{ awaitingAnswer: true }, { deliveredAt: undefined }, { deliveredAt: 200 },
+                         { kind: "idea" }, { failedReceiptAt: 110 }, { withdrawnAt: 110 }, { body: "Do you want that?" }]) {
+      expect(closesReply("thanks", 150, { ...answer, ...patch })).toBe(false);
+    }
+    expect(closesReply("thanks", 1_900_000, answer)).toBe(false);
   });
 });

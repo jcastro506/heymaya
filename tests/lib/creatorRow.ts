@@ -28,6 +28,9 @@ export function creatorRow(suffix: string, overrides: Record<string, unknown> = 
     channel: { paired: false },
     plan: { status: "trialing", founding: true },
     createdAt: now,
+    // Synthetic pilots represent an admitted account by default. Real users
+    // can enter the beta only by granting this separately at redemption.
+    ...(overrides.beta ? {aiSharing:{enabled:true,version:1,revision:1,updatedAt:now}} : {}),
     ...overrides,
   };
 }

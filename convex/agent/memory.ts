@@ -6,6 +6,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { MESSAGE_DAYS } from "../core/retention";
 import { recordVisible } from "./personalHistory";
+import { validSource, visiblePost } from "../taste/evidence";
 import { clip } from "../lib/clip";
 
 export const personal = internalQuery({
@@ -17,9 +18,10 @@ export const personal = internalQuery({
     const out = [];
     for (const r of rows) if (await recordVisible(ctx, r, a.creatorId)) {
       const block = r.blockId ? await ctx.db.get(r.blockId) : null;
-      const outcome = block?.filmedAt
+      const own = block?.creatorId === creator._id ? block : null;
+      const outcome = own?.filmedAt
         ? " Recorded outcome: filmed."
-        : block?.missedAt
+        : own?.missedAt
           ? " Recorded outcome: missed; it was not filmed in that commitment."
           : "";
       out.push({ text: `${r.text}${r.reason ? ` Reason: ${r.reason}` : ""}${outcome}`, at: r.at, kind: r.kind, sourceIds: [...r.sourceMessageIds, ...r.sourcePostIds] });
@@ -32,16 +34,27 @@ const KIND = v.union(v.literal("idea"), v.literal("note"), v.literal("swipe"), v
 type Kind = Doc<"memories">["kind"];
 export interface MemoryHit { id: Id<"memories">; kind: Kind; refId: string; text: string; at: number }
 
-async function visible(ctx: QueryCtx, creator: Doc<"creators">, m: Doc<"memories">): Promise<boolean> {
+async function visible(
+  ctx: QueryCtx, creator: Doc<"creators">, m: Pick<Doc<"memories">, "creatorId" | "kind" | "refId" | "text">,
+): Promise<boolean> {
   if (m.creatorId !== creator._id || creator.plan.status === "deleting") return false;
   if (m.kind === "note") {
     const note = creator.notes.find((n) => n.id === m.refId);
-    return Boolean(note && !note.tombstonedAt && (!note.expiresHint || note.expiresHint > Date.now()));
+    if (!note || note.tombstonedAt || (note.expiresHint && note.expiresHint <= Date.now()) ||
+        note.text.trim().slice(0, 1500) !== m.text.trim()) return false;
+    if (!note.sourceMessageId) return true;
+    const source = await ctx.db.get(note.sourceMessageId);
+    return validSource(creator, source) && source.ts >= Date.now() - MESSAGE_DAYS * 86_400_000;
   }
-  const table = m.kind === "post" ? "ownPosts" : "ideas";
-  const id = ctx.db.normalizeId(table, m.refId);
-  const source = id ? await ctx.db.get(id) : null;
-  return Boolean(source && source.creatorId === creator._id);
+  if (m.kind === "post") {
+    const id = ctx.db.normalizeId("ownPosts", m.refId);
+    if (!id) return false;
+    const post = (await visiblePost(ctx, creator))(await ctx.db.get(id));
+    return !!post && post.promotedAt === undefined;
+  }
+  const id = ctx.db.normalizeId("ideas", m.refId);
+  const idea = id ? await ctx.db.get(id) : null;
+  return !!idea && idea.creatorId === creator._id && (m.kind !== "swipe" || idea.savedAt !== undefined);
 }
 const hit = (m: Doc<"memories">): MemoryHit => ({ id: m._id, kind: m.kind, refId: m.refId, text: m.text, at: m.at });
 
@@ -49,8 +62,9 @@ export const upsert = internalMutation({
   args: { creatorId: v.id("creators"), kind: KIND, refId: v.string(), text: v.string(), embedding: v.optional(v.array(v.float64())) },
   handler: async (ctx, a): Promise<Id<"memories"> | null> => {
     const creator = await ctx.db.get(a.creatorId);
-    if (!creator || creator.plan.status === "deleting") return null;
-    const existing = await ctx.db.query("memories").withIndex("by_creator_ref", (q) => q.eq("creatorId", a.creatorId).eq("refId", a.refId)).first();
+    if (!creator || !(await visible(ctx, creator, a))) return null;
+    const existing = await ctx.db.query("memories").withIndex("by_creator_ref", q =>
+      q.eq("creatorId", a.creatorId).eq("refId", a.refId)).filter(q => q.eq(q.field("kind"), a.kind)).first();
     const embedding = a.embedding ?? (existing?.text === a.text ? existing.embedding : undefined);
     const fields = { ...a, embedding, embeddingState: embedding ? "ready" as const : "pending" as const, at: existing?.at ?? Date.now() };
     if (existing) { await ctx.db.patch(existing._id, fields); return existing._id; }
@@ -94,6 +108,8 @@ export const finishEmbedding = internalMutation({
   handler: async (ctx, a) => {
     const row = await ctx.db.get(a.id);
     if (!row || row.text !== a.text || (!a.embedding && row.embeddingState === "ready")) return false;
+    const creator = await ctx.db.get(row.creatorId);
+    if (!creator || !(await visible(ctx, creator, row))) return false;
     await ctx.db.patch(row._id, { embedding: a.embedding, embeddingState: a.embedding ? "ready" : "failed" });
     return true;
   },
@@ -103,7 +119,7 @@ export const embedStored = internalAction({
   handler: async (ctx, a): Promise<boolean> => {
     const row = await ctx.runQuery(internal.agent.memory.embeddingInput, { id: a.id });
     if (!row || row.embeddingState === "ready") return Boolean(row);
-    const result = await ctx.runAction(internal.core.embeddings.embedTexts, { texts: [row.text] }).catch(() => null);
+    const result = await ctx.runAction(internal.core.embeddings.embedTexts, { creatorId: row.creatorId, texts: [row.text] }).catch(() => null);
     const embedding = result?.vectors[0]?.values;
     const current = await ctx.runMutation(internal.agent.memory.finishEmbedding, { id: a.id, text: row.text, embedding });
     const attempt = a.attempt ?? 0;
@@ -129,7 +145,7 @@ export const recall = internalAction({
     const words: MemoryHit[] = await ctx.runQuery(internal.agent.memory.lexical, { creatorId: a.creatorId, query: a.query, kind: a.kind });
     let meaning: MemoryHit[] = [];
     try {
-      const r = await ctx.runAction(internal.core.embeddings.embedTexts, { texts: [a.query.slice(0, 500)] });
+      const r = await ctx.runAction(internal.core.embeddings.embedTexts, { creatorId: a.creatorId, texts: [a.query.slice(0, 500)] });
       const vector = r.vectors[0]?.values;
       if (vector) {
         const hits = await ctx.vectorSearch("memories", "by_embedding", { vector, limit: 24, filter: (q) => q.eq("creatorId", a.creatorId) });
@@ -154,11 +170,13 @@ export const conversations = internalQuery({
     const rows = await ctx.db.query("messages").withSearchIndex("by_body", (q) => q.search("body", a.query.slice(0, 500)).eq("creatorId", a.creatorId).eq("memoryExcludedAt", undefined)).take(24);
     const result: Array<{ at: number; sourceId: Id<"messages">; text: string }> = [];
     const used = new Set<string>();
+    const retained = (m: Doc<"messages">) => !m.memoryExcludedAt && !m.withdrawnAt && !m.failedReceiptAt &&
+      (m.direction === "in" ? validSource(creator, m) : !!m.deliveredAt);
     for (const row of rows) {
-      if (row.ts < cutoff || used.has(row._id) || (row.direction === "out" && !row.deliveredAt)) continue;
+      if (row.ts < cutoff || used.has(row._id) || !retained(row)) continue;
       const before = await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", a.creatorId).gte("ts", Math.max(cutoff, row.ts - 30 * 60_000)).lte("ts", row.ts)).order("desc").take(3);
       const after = await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", a.creatorId).gt("ts", row.ts).lte("ts", row.ts + 30 * 60_000)).take(2);
-      const passage = [...before.reverse(), ...after].filter((m) => !m.memoryExcludedAt && (m.direction === "in" || m.deliveredAt));
+      const passage = [...before.reverse(), ...after].filter(retained);
       passage.forEach((m) => used.add(m._id));
       result.push({ at: row.ts, sourceId: row._id, text: passage.map((m) => `${m.direction === "in" ? "Creator said" : "Maya said (not proof an action happened)"}: ${clip(m.body, 700)}`).join("\n") });
       if (result.length === 3) break;

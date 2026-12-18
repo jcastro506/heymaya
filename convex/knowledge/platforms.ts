@@ -17,20 +17,34 @@ export interface PlatformFact {
   verifiedOn: string; // YYYY-MM-DD
 }
 
+// The U.S. application window covers total video views. A video's qualified
+// views for rewards are a different measure. Review notes in docs/beta/REWARDS.md.
+export const REWARDS_MINIMUMS =
+  "10,000 real followers and 100,000 real views across your videos in the 30 days before applying";
+const rewards: PlatformFact = {
+  id: "tt-creator-rewards",
+  platform: "tiktok",
+  tags: ["monetization", "money", "paid", "creator rewards", "creativity program", "followers", "get paid", "eligibility"],
+  fact: `U.S. Creator Rewards minimums include ${REWARDS_MINIMUMS} (or before an invitation). Legal residence in an eligible country, age 18+ or local age of majority and an active Personal account in good standing are required. Business and Organization accounts are excluded. Eligible original public videos must be at least one minute long. Qualified views for earnings are separate. TikTok decides admission and payment. Rules vary and can change. Check Creator Rewards in TikTok Studio. Never infer eligibility or advise switching accounts.`,
+  source: "https://www.tiktok.com/legal/page/global/creator-rewards-program-us/en",
+  verifiedOn: "2026-12-18",
+};
+
+/** Keep both the short reply and the platform lookup on the same review
+ * window as the existing stale-fact alert. Future dates fail closed too. */
+export function creatorRewardsReference(at = Date.now()) {
+  const { verifiedOn, source, fact } = rewards;
+  const age = staleDays(verifiedOn, at);
+  return age >= 0 && age <= 60 ? { verifiedOn, source, fact } : null;
+}
+
 export const PLATFORM_FACTS: PlatformFact[] = [
-  {
-    id: "tt-creator-rewards",
-    platform: "tiktok",
-    tags: ["monetization", "money", "paid", "creator rewards", "creativity program", "followers", "get paid", "eligibility"],
-    fact: "TikTok's Creator Rewards Program needs: 18+, at least 10,000 followers, 100,000 video views in the last 30 days, a personal (not business) account in good standing, in an eligible country (incl. US, UK, Germany, Japan, South Korea, France, Mexico, Brazil). Only original videos over 1 minute earn, not duets, stitches or sponsored posts.",
-    source: "https://www.tiktok.com/creator-academy/article/eligibility",
-    verifiedOn: "2026-09-24",
-  },
+  rewards,
   {
     id: "tt-shop-affiliate",
     platform: "tiktok",
     tags: ["tiktok shop", "affiliate", "shop", "sell", "commission", "money", "followers", "eligibility"],
-    fact: "TikTok Shop affiliate creators in the US must be 18+ and based in the US; 1,000 followers to join, 5,000 to promote other sellers' products from the marketplace. Under 5,000 followers you start in a limited pilot for at least 30 days.",
+    fact: "TikTok Shop has separate affiliate requirements. Check the current local eligibility page and the account’s Shop tools. Do not infer eligibility from follower count alone or apply the US page outside the US.",
     source: "https://seller-us.tiktok.com/university/essay?knowledge_id=6939143037667118&lang=en",
     verifiedOn: "2026-09-24",
   },
@@ -38,7 +52,7 @@ export const PLATFORM_FACTS: PlatformFact[] = [
     id: "tt-fyf-ineligible",
     platform: "tiktok",
     tags: ["shadowban", "shadow ban", "views died", "not eligible", "for you", "fyp", "restricted", "violation", "appeal", "reach"],
-    fact: "TikTok can mark a post ineligible for the For You feed (e.g. unoriginal or reused content, misleading information, not suitable for a broad audience). The creator is told in the post's Analytics, with a notification they can open to see why and appeal. No notice means no such restriction on that post.",
+    fact: "TikTok can mark a post ineligible for the For You feed (e.g. unoriginal or reused content, misleading information, not suitable for a broad audience). The creator is told in the post's Analytics, with a notification they can open to see why and appeal. A missing notice alone cannot establish the reason for low views.",
     source: "https://support.tiktok.com/en/safety-hc/account-and-user-safety/content-violations-and-bans",
     verifiedOn: "2026-09-24",
   },
@@ -62,7 +76,7 @@ export const PLATFORM_FACTS: PlatformFact[] = [
     id: "tt-one-marketplace",
     platform: "tiktok",
     tags: ["brand deals", "brand deal", "creator marketplace", "tiktok one", "marketplace", "sponsorship", "get paid", "brands find me", "followers", "eligibility"],
-    fact: "TikTok One (formerly the Creator Marketplace), where brands find and hire creators: sign-up needs 18+, a country where it has launched, and following the Community Guidelines and Branded Content Policy. Sign-up itself has no follower minimum; brand projects need at least 1,000 followers plus requirements that vary by project. (Third-party guides quoting 10,000 are out of date.)",
+    fact: "TikTok One and individual brand projects can have different eligibility criteria. Check creator access in TikTok Studio and the specific project requirements. A follower count alone does not confirm eligibility.",
     source: "https://ads.tiktok.com/help/article/how-creators-can-sign-up-for-tiktok-one",
     verifiedOn: "2026-09-24",
   },
@@ -78,7 +92,9 @@ export function factsFor(topic: string, platform: "tiktok" | "instagram" | "both
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 3)
-    .map((x) => x.f);
+    .map(({ f }) => f === rewards && !creatorRewardsReference()
+      ? { ...f, fact: "Creator Rewards rules need a fresh check. Give no thresholds or eligibility verdict. Check the local program in TikTok Studio." }
+      : f);
 }
 
 /** Pure: whole days since a fact was verified. */

@@ -89,12 +89,21 @@ describe("on the rows", () => {
       const c = await paired(t, "l5", Date.now() - D);
       const idea = (hook: string) => t.run((ctx) => ctx.db.insert("ideas", { creatorId: c, evidenceLinks: [], fit: "yes", fitWhy: "x", version: { hook }, messageText: hook, produced: { skillVersion: "t", model: "m", thresholdsVersion: "t" }, status: "sent", sentAt: Date.now(), createdAt: Date.now() } as never));
       const saveReplies = async () => (await t.run((ctx) => ctx.db.query("messages").collect())).filter((m) => m.direction === "out" && /^saved/i.test(m.body)).map((m) => m.body);
+      const chooseSave = async (id: string) => {
+        const body = `idea:${id}:save`;
+        const ts = Date.now();
+        await t.run((ctx) => ctx.db.insert("messages", {
+          creatorId: c, direction: "out", surface: "imessage", body: "Keep this idea?",
+          kind: "reply", ts, deliveredAt: ts, buttons: [{ id: body, label: "Save" }],
+        }));
+        return inbound(t, c, body, { kind: "button" });
+      };
       const i1 = await idea("the shoe rack list");
-      await t.action(internal.agent.converse.run, { creatorId: c, messageId: await inbound(t, c, `idea:${i1}:save`, { kind: "button" }) });
+      await t.action(internal.agent.converse.run, { creatorId: c, messageId: await chooseSave(i1) });
       expect((await saveReplies())[0]).toMatch(/Maya app under Ideas/);
       expect(lessonsSaid((await t.run((ctx) => ctx.db.get(c)))!.milestonesSaid ?? []).map((l) => l.id)).toEqual(["app"]);
       const i2 = await idea("the bagel ranking");
-      await t.action(internal.agent.converse.run, { creatorId: c, messageId: await inbound(t, c, `idea:${i2}:save`, { kind: "button" }) });
+      await t.action(internal.agent.converse.run, { creatorId: c, messageId: await chooseSave(i2) });
       const replies = await saveReplies();
       expect(replies).toHaveLength(2);
       expect(replies[1]).not.toMatch(/Maya app/);

@@ -47,7 +47,7 @@ function fakeZernio(route: Route) {
 
 const specRoute = (): Route => (url) => {
   const p = url.pathname;
-  if (p.endsWith("/tiktok/account-insights")) return { status: 200, body: history("tiktok", 2000) };
+  if (p.endsWith("/tiktok/account-insights")) return { status: 200, body: {...history("tiktok", 2000), accountId:url.searchParams.get("accountId")} };
   // A2 reads answer as the live recording did (2026-10-01): no comments, one-day timelines.
   if (p === "/api/v1/inbox/comments") return { status: 200, body: { data: [], pagination: { hasMore: false } } };
   if (p === "/api/v1/analytics") return { status: 200, body: { posts: [] } };

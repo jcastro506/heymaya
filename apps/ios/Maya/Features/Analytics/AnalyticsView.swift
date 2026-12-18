@@ -1,11 +1,23 @@
 import Charts
 import SwiftUI
 
-/// Your numbers, honestly: only what TikTok actually gives us
-/// (via your connected accounts, or the public counts), each labelled with where it came from.
+/// A new sign-in receives new subscriptions and fresh view state, including
+/// when the same person signs out and back in.
+enum AnalyticsScope {
+  @MainActor static var current: String? {
+    Fixtures.enabled ? "preview" : MayaAuthProvider.confirmedSession?.binding
+  }
+}
+
 struct AnalyticsView: View {
+  var body: some View {
+    if let scope = AnalyticsScope.current { AnalyticsScreen().id(scope) }
+    else { NoAccountNote() }
+  }
+}
+
+private struct AnalyticsScreen: View {
   @State private var data = Live<Analytics?>("ui:analytics")
-  @State private var platform = "all"
 
   var body: some View {
     ScrollView {
@@ -23,7 +35,14 @@ struct AnalyticsView: View {
     .background(Palette.ground.ignoresSafeArea())
     .navigationTitle("Your numbers")
     .navigationBarTitleDisplayMode(.large)
-    .navigationDestination(for: AnalyticsPost.self) { PostNumbersView(post: $0) }
+    .navigationDestination(for: AnalyticsPost.self) { selected in
+      if case .value(let current?) = data.state,
+         let visible = current.visiblePosts.first(where: { $0.id == selected.id && $0.url == selected.url }) {
+        PostNumbersView(post: visible)
+      } else {
+        EmptyNote(text: "This post is no longer available on this account.")
+      }
+    }
     .task { await data.run() }
   }
 
@@ -31,25 +50,27 @@ struct AnalyticsView: View {
   private func content(_ a: Analytics) -> some View {
     // TikTok only (2026-11-13): an old Instagram connection shows nothing here.
     let accounts = a.accounts.filter { $0.platform == "tiktok" }
-    VStack(spacing: 12) {
-      ForEach(accounts) { AccountCard(account: $0) }
+    TimelineView(.periodic(from: .now, by: 60)) { time in
+      VStack(spacing: 12) {
+        ForEach(accounts) { account in
+          AccountCard(account: account, now: time.date)
+          FollowerGrowthCard(account: account, now: time.date)
+        }
+      }
     }
 
-    // A1: follower growth for their TikTok.
-    VStack(spacing: 12) {
-      ForEach(accounts) { FollowerGrowthCard(account: $0) }
-    }
-
-    let posts = a.posts.filter { $0.platform == "tiktok" }
+    let posts = a.visiblePosts
+    if let experiment = a.experiment,
+       (experiment.shorter.postIds + experiment.longer.postIds).allSatisfy({ id in
+         posts.contains { $0.id == id && !$0.headline.historical && $0.headline.validValue != nil }
+       }) { ExperimentView(experiment: experiment, posts: posts) }
     if posts.isEmpty {
-      EmptyNote(text: "No posts yet. They show up here after she next checks your account.")
+      EmptyNote(text: "No posts yet.")
     } else {
       VStack(alignment: .leading, spacing: 12) {
         SectionHeader(text: "Recent posts")
-        if posts.contains(where: { $0.multiple != nil }) {
+        if posts.contains(where: { $0.comparison != nil }) {
           PostsChart(posts: posts)
-        } else {
-          EmptyNote(text: "She needs a few more posts on this account to know your normal. Until then each post shows its own numbers.")
         }
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
           ForEach(posts) { p in
@@ -59,13 +80,13 @@ struct AnalyticsView: View {
       }
     }
 
-    Text("Numbers come from your connected accounts where you've connected them, and the public counts otherwise. Each one says which.")
-      .font(MayaFont.caption).foregroundStyle(Palette.muted)
   }
 }
 
 struct AccountCard: View {
   let account: AnalyticsAccount
+  var now: Date = .now
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var showSetup = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -81,6 +102,7 @@ struct AccountCard: View {
         }.buttonStyle(.plain)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .padding(16)
     .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
@@ -88,27 +110,23 @@ struct AccountCard: View {
   }
 
   private var header: some View {
-    HStack(alignment: .center, spacing: 14) {
+    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+      : AnyLayout(HStackLayout(spacing: 14))
+    return layout {
       VStack(alignment: .leading, spacing: 6) {
         PlatformBadge(platform: account.platform)
         Text(account.handle.map { "@\($0)" } ?? "Your account").font(MayaFont.headline).foregroundStyle(Palette.ink)
-        Text(account.connected ? "Connected" : account.needsReconnect ? "Needs reconnecting" : "Public numbers only")
-          .font(MayaFont.caption).foregroundStyle(account.connected ? Palette.ok : Palette.warn)
+        Text(account.hasAccess ? "Connected" : account.needsReconnect ? "Needs reconnecting" : "Public numbers only")
+          .font(MayaFont.caption).foregroundStyle(account.hasAccess ? Palette.ok : Palette.muted)
       }
-      Spacer()
-      VStack(alignment: .trailing, spacing: 4) {
-        if let f = account.followers {
+      if !typeSize.isAccessibilitySize { Spacer() }
+      VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
+        if let f = account.latestFollowers(at: now), let stamp = account.followersAsOf {
           Text(Format.count(f)).font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(Palette.ink)
           Text("followers").font(MayaFont.caption).foregroundStyle(Palette.muted)
-          if let past = account.followers30dAgo {
-            let delta = f - past
-            Text("\(delta >= 0 ? "+" : "")\(Format.count(delta)) in 30 days")
-              .font(.caption.weight(.semibold).monospacedDigit())
-              .foregroundStyle(delta >= 0 ? Palette.ok : Palette.err)
-          }
+          Text("Checked \(Format.ago(stamp, now: now))").font(MayaFont.caption).foregroundStyle(Palette.muted)
         } else {
-          Text("—").font(.title2.weight(.bold)).foregroundStyle(Palette.muted)
-          Text(account.connected ? "followers syncing" : "connect for followers").font(MayaFont.caption).foregroundStyle(Palette.muted)
+          Text("No recent follower count").font(MayaFont.caption).foregroundStyle(Palette.muted)
         }
       }
     }
@@ -155,17 +173,19 @@ struct PostsChart: View {
   private let cap = 5.0
 
   var body: some View {
-    let ordered = posts.sorted { $0.createTime < $1.createTime }.suffix(14).filter { $0.multiple != nil }
+    let ordered = posts.sorted { $0.createTime < $1.createTime }
+      .compactMap { post in post.comparison.map { (post: post, multiple: $0.value) } }.suffix(14)
     VStack(alignment: .leading, spacing: 8) {
       Chart {
-        ForEach(Array(ordered.enumerated()), id: \.element.id) { i, p in
-          let m = p.multiple!.value
+        ForEach(Array(ordered.enumerated()), id: \.element.post.id) { i, item in
+          let m = item.multiple
+          let p = item.post
           BarMark(x: .value("Post", String(i)), y: .value("× your normal", min(m, cap)), width: .ratio(0.6))
             .foregroundStyle(m >= 1 ? Palette.purple : Palette.purple.opacity(0.25))
             .clipShape(RoundedRectangle(cornerRadius: 3))
             // VoiceOver reads the date and the REAL multiple, never the bar index or the 5× cap.
             .accessibilityLabel(Format.day(p.createTime))
-            .accessibilityValue("\(Format.count(m)) times your normal")
+            .accessibilityValue("\(Format.count(m)) times your normal \(p.headline.what)")
             .annotation(position: .top, spacing: 2) {
               if m >= cap {
                 Text(Format.count(m) + "×").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.purple)
@@ -187,7 +207,7 @@ struct PostsChart: View {
         }
       } }
       .frame(height: 170)
-      Text("Each bar is a post, oldest to newest. Solid bars beat your normal.")
+      Text("Oldest first. Dark bars meet or beat your usual results.")
         .font(MayaFont.caption).foregroundStyle(Palette.muted)
     }
     .padding(14)
@@ -203,12 +223,21 @@ struct AnalyticsTile: View {
         CoverScrim()
         PlatformMark(platform: post.platform).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(6)
         VStack(alignment: .leading, spacing: 2) {
-          if let m = post.multiple {
+          if post.promoted == true {
+            Text("Promoted").font(.caption2.weight(.semibold))
+          } else if let m = post.comparison {
             Text(Format.multiple(m.value)).font(.caption2.weight(.bold).monospacedDigit())
               .padding(.horizontal, 5).padding(.vertical, 2)
               .background(m.value >= 1.5 ? Palette.ok : .black.opacity(0.35), in: Capsule())
           }
-          Text(Format.count(post.headline.value)).font(.subheadline.weight(.bold).monospacedDigit())
+          if let count = post.headline.validValue {
+            Text(Format.count(count)).font(.subheadline.weight(.bold).monospacedDigit())
+            Text(post.headline.historical ? post.headline.source :
+              post.headline.basis == "public" ? "Public views" : post.headline.what == "reach" ? "Reach" : "Account views")
+              .font(.caption2.weight(.medium))
+          } else {
+            Text("Count unavailable").font(.caption2.weight(.medium))
+          }
         }
         .foregroundStyle(.white)
         .padding(7)
@@ -216,7 +245,10 @@ struct AnalyticsTile: View {
       }
     }
     .aspectRatio(9 / 16, contentMode: .fit)
-    .accessibilityLabel("\(Format.day(post.createTime)), \(Format.count(post.headline.value)) \(post.headline.what == "reach" ? "people reached" : "views")")
+    .accessibilityLabel(Format.day(post.createTime))
+    .accessibilityValue(post.headline.validValue.map {
+      "\(Format.count($0)) \(post.headline.what == "reach" ? "people reached" : "views"), \(post.headline.source)"
+    } ?? "Count unavailable")
   }
 }
 

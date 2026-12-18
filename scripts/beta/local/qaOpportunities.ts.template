@@ -1,0 +1,90 @@
+/** This file is copied only into scripts/beta/local-backend.mjs projects. */
+import { api, internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import { mutation } from "./lib/functions";
+import { action, query } from "./_generated/server";
+import { creatorForIdentity } from "./core/identity";
+import { PROGRAMS, SOURCE_KIND } from "./partnerships/programs";
+import { v } from "convex/values";
+
+const subject = "qa_deals_fixture";
+const email = subject + "@example.invalid";
+
+function local() {
+  const url = new URL(process.env.CONVEX_CLOUD_URL ?? process.env.CONVEX_SITE_URL ?? "https://invalid.invalid");
+  if (process.env.MAYA_QA_ONLY !== "local-fixtures" || process.env.ENVIRONMENT_NAME !== "local" ||
+    !["localhost", "127.0.0.1"].includes(url.hostname) || url.protocol !== "http:" ||
+    process.env.SCRAPE_CREATORS_API_KEY !== "local-only" || process.env.LINQ_API_KEY ||
+    process.env.CLAW_API_KEY || process.env.TELEGRAM_BOT_TOKEN || process.env.GOOGLE_CLIENT_SECRET ||
+    process.env.PARTNERSHIP_EMAIL_SEND_ENABLED === "true") throw Error("Disposable local project required");
+}
+
+function assertFixture(c:Doc<"creators"> | null): asserts c is Doc<"creators"> {
+  if (!c || c.clerkUserId !== subject || c.email !== email || c.phone || c.telegramChatId || c.channel.paired)
+    throw Error("Expected a synthetic unpaired account");
+}
+
+export const seed = mutation({
+  args: {},
+  handler: async (ctx) => {
+    local();
+    if ((await ctx.auth.getUserIdentity())?.subject !== subject) throw Error("Use the local fixture identity");
+    const existing = await creatorForIdentity(ctx);
+    if (existing) { assertFixture(existing); return existing._id; }
+    const now = Date.now();
+    const creatorId = await ctx.db.insert("creators", {
+      clerkUserId:subject, email, handles:{tiktok:subject}, ownership:"verified",
+      niche:"camping", timezone:"UTC", quietHours:{start:"22:00",end:"07:00"},
+      tone:"friend",mode:"full",dossierVersion:1,notes:[],affinities:[],experiments:[],
+      channel:{paired:false},plan:{status:"comped",tier:"partner",founding:false},
+      beta:{slot:1,adultConfirmedAt:now,joinedAt:now},aiSharing:{enabled:true,version:1,revision:1,updatedAt:now},createdAt:now,
+    });
+    // Local synthetic observations only. No external account or token.
+    await ctx.db.insert("connections", {
+      creatorId, provider:"zernio", status:"connected", updatedAt:now,
+      zernioAccounts:[{accountId:subject, platform:"tiktok", username:subject, canFetchAnalytics:true, needsReconnect:false}],
+    });
+    await ctx.db.insert("followerSnapshots", {
+      creatorId, platform:"tiktok", accountId:subject, followers:3250,
+      day:new Date(now).toISOString().slice(0,10), at:now,
+    });
+    return creatorId;
+  },
+});
+
+export const audit = query({
+  args: {},
+  handler: async (ctx) => {
+    local();
+    const c = await creatorForIdentity(ctx);
+    assertFixture(c);
+    const messages = await ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId",c._id)).order("desc").take(100);
+    const sources = await Promise.all(PROGRAMS.map(async p => {
+      const row = await ctx.db.query("readCache").withIndex("by_key", q => q.eq("kind",SOURCE_KIND).eq("key",p.key)).unique();
+      if (row && (row.creatorId || typeof row.value !== "boolean" || row.credits !== 0 || Object.keys(row.params).length))
+        throw Error("Unexpected shared value");
+      return {key:p.key, confirmed:row?.value === true, checkedAt:row?.fetchedAt ?? null};
+    }));
+    return {
+      owner:c._id, sources,
+      mailbox:!!await ctx.db.query("partnershipMailboxes").withIndex("by_creator",q=>q.eq("creatorId",c._id)).first(),
+      mailDraft:!!await ctx.db.query("partnershipDrafts").withIndex("by_creator",q=>q.eq("creatorId",c._id)).first(),
+      grant:!!await ctx.db.query("oauthStates").withIndex("by_creator",q=>q.eq("creatorId",c._id)).first(),
+      contacted:messages.some(m=>m.proactive || m.surface !== "web"),
+    };
+  },
+});
+
+export const say = action({
+  args: { body:v.string() },
+  handler: async (ctx,a) => {
+    local();
+    if (!["Find me outdoor brands","Weekly opportunities on","Weekly opportunities off",
+      "Brand offer: 2 videos for $300, paid ads in perpetuity. Can you review this?"].includes(a.body))
+      throw Error("Only scripted messages are allowed");
+    const {owner:creatorId} = await ctx.runQuery(api.qaOpportunities.audit,{});
+    const {messageId} = await ctx.runMutation(internal.core.messages.recordInbound,{creatorId,surface:"web",body:a.body});
+    const result = await ctx.runAction(internal.agent.converse.run,{creatorId,messageId});
+    return result.ok && result.reason === "pilot deals";
+  },
+});

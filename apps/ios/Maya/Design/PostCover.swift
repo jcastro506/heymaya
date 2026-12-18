@@ -17,7 +17,7 @@ struct PostCover<Overlay: View>: View {
     Color.clear
       .overlay { FallbackCover(platform: preview?.platform ?? PostPreview.platform(of: url)) }
       .overlay {
-        if let thumb = stored.flatMap(URL.init(string:)) ?? preview?.thumbnail {
+        if !Fixtures.enabled, let thumb = PostPreview.storedURL(stored) ?? preview?.thumbnail {
           LazyImage(url: thumb) { state in
             if let image = state.image {
               image.resizable().aspectRatio(contentMode: .fill)
@@ -29,10 +29,11 @@ struct PostCover<Overlay: View>: View {
       .overlay { overlay(preview) }
       .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
       .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-      .task(id: url) {
-        guard stored == nil || preview == nil else { return }
+      .task(id: [url, stored ?? ""]) {
+        preview = PostPreview.fallback(for: url)
+        guard !Fixtures.enabled, PostPreview.storedURL(stored) == nil else { return }
         let p = await PostPreviews.shared.preview(for: url)
-        withAnimation(.easeOut(duration: 0.25)) { preview = p }
+        if !Task.isCancelled { withAnimation(.easeOut(duration: 0.25)) { preview = p } }
       }
   }
 }

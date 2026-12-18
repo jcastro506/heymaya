@@ -1,17 +1,10 @@
-/**
- * §13.5 / §13.10: a match is a judgment; its consequences are rows. Certain/likely
- * mark the idea posted and write the strongest taste event, scaled by the post's
- * multiple; no is a negative example that leaves taste alone; a post is judged once;
- * a post matches at most one idea; nothing crosses a tenant.
- */
+/** A model proposes a candidate. Only its owner can accept it. */
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import schema from "../../schema";
 import { internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { postedWeight } from "../matchPost";
-import { WEIGHTS } from "../../taste/affinities";
 import type { Id } from "../../_generated/dataModel";
 
 const DAY = 86_400_000;
@@ -26,15 +19,6 @@ async function seed(t: ReturnType<typeof convexTest>, creatorId: Id<"creators">,
   return { ideaId, postId };
 }
 
-describe("postedWeight", () => {
-  it("scales the strongest event by how the post did", () => {
-    expect(postedWeight(null)).toBe(WEIGHTS.posted);
-    expect(postedWeight(2)).toBe(WEIGHTS.posted * 1.5);
-    expect(postedWeight(0.5)).toBe(WEIGHTS.posted * 0.5);
-    expect(postedWeight(1)).toBe(WEIGHTS.posted);
-  });
-});
-
 describe("candidates", () => {
   it("offers unmatched, unjudged posts in the window beside ideas sent in the window", async () => {
     const t = convexTest(schema, modules);
@@ -48,29 +32,33 @@ describe("candidates", () => {
 });
 
 describe("apply", () => {
-  it("certain marks the idea posted with the post; the post is never offered again", async () => {
+  it.each(["certain", "likely", "unsure"] as const)("a %s judgment alone cannot mark work done or send a message", async confidence => {
     const t = convexTest(schema, modules);
-    const creatorId = await t.run((ctx) => seedCreator(ctx, "a"));
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a"));
     const { ideaId, postId } = await seed(t, creatorId, { multiple: 2 });
-    expect(await t.mutation(internal.scout.matchPost.apply, { creatorId, ideaId, ownPostId: postId, confidence: "certain", why: "same hook" })).toEqual({ ok: true });
-    const idea = await t.run((ctx) => ctx.db.get(ideaId));
-    expect(idea?.status).toBe("posted");
-    expect(idea?.matchedPostId).toBe(postId);
-    expect(idea?.matchConfidence).toBe("certain");
-    const c = await t.query(internal.scout.matchPost.candidates, { creatorId, now: Date.now() });
-    expect(c.posts).toEqual([]);
+    await t.run(ctx => ctx.db.patch(ideaId, { project: { stage: "editing", startedAt: Date.now(), changedAt: Date.now() } }));
+    const args = { creatorId, ideaId, ownPostId: postId, confidence, why: "same hook" };
+    expect(await t.mutation(internal.scout.matchPost.apply, args)).toEqual({ ok: true, suggested: true });
+    expect((await t.mutation(internal.scout.matchPost.apply, args)).ok).toBe(false);
+    const idea = await t.run(ctx => ctx.db.get(ideaId));
+    expect(idea).toMatchObject({ status: "sent", suggestedPostId: postId, project: { stage: "editing" } });
+    expect(idea?.matchedPostId).toBeUndefined();
+    expect(idea?.postedAt).toBeUndefined();
+    expect(await t.run(ctx => ctx.db.query("tasteEvents").collect())).toHaveLength(0);
+    expect(await t.run(ctx => ctx.db.query("messages").collect())).toHaveLength(0);
+    expect((await t.query(internal.scout.matchPost.candidates, { creatorId, now: Date.now() })).posts).toEqual([]);
   });
 
-  it("no is a negative example and leaves taste alone; unsure only marks the post judged", async () => {
+  it("no leaves the idea, project and preferences alone", async () => {
     const t = convexTest(schema, modules);
-    const creatorId = await t.run((ctx) => seedCreator(ctx, "a"));
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a"));
     const { ideaId, postId } = await seed(t, creatorId);
     await t.mutation(internal.scout.matchPost.apply, { creatorId, ideaId, ownPostId: postId, confidence: "no", why: "different premise" });
-    const idea = await t.run((ctx) => ctx.db.get(ideaId));
-    expect(idea?.matchConfidence).toBe("no");
+    const idea = await t.run(ctx => ctx.db.get(ideaId));
+    expect(idea?.suggestedPostId).toBeUndefined();
     expect(idea?.status).toBe("sent");
-    expect(await t.run((ctx) => ctx.db.query("tasteEvents").collect())).toHaveLength(0);
-    expect((await t.run((ctx) => ctx.db.get(postId)))?.matchCheckedAt).toBeTypeOf("number");
+    expect(await t.run(ctx => ctx.db.query("tasteEvents").collect())).toHaveLength(0);
+    expect((await t.run(ctx => ctx.db.get(postId)))?.matchCheckedAt).toBeTypeOf("number");
   });
 
   it("a post matches at most one idea, and never another creator's", async () => {
@@ -86,13 +74,21 @@ describe("apply", () => {
     expect((await t.mutation(internal.scout.matchPost.apply, { creatorId: a, ideaId, ownPostId: second.postId, confidence: "certain", why: "" })).ok).toBe(false);
   });
 
-  it("the taste event for a match is scaled by the post's multiple", async () => {
+  it("a later idea, passed project, paid post or missing account is ineligible", async () => {
     const t = convexTest(schema, modules);
-    const creatorId = await t.run((ctx) => seedCreator(ctx, "a"));
-    const { ideaId, postId } = await seed(t, creatorId, { multiple: 2 });
-    await t.mutation(internal.scout.matchPost.apply, { creatorId, ideaId, ownPostId: postId, confidence: "likely", why: "" });
-    await t.mutation(internal.taste.events.record, { creatorId, kind: "posted", ideaId, weight: postedWeight(2) });
-    const c = await t.run((ctx) => ctx.db.get(creatorId));
-    expect(c?.affinities.find((x) => x.key === "format:talking-head")?.score).toBe(4.5);
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a"));
+    const { ideaId, postId } = await seed(t, creatorId, { ideaAgeDays: 1, postAgeDays: 2 });
+    const propose = () => t.mutation(internal.scout.matchPost.apply, { creatorId, ideaId, ownPostId: postId, confidence: "certain", why: "" });
+    expect((await propose()).ok).toBe(false);
+    await t.run(ctx => ctx.db.patch(ideaId, { sentAt: Date.now() - 3 * DAY, status: "passed" }));
+    expect((await propose()).ok).toBe(false);
+    await t.run(async ctx => {
+      await ctx.db.patch(ideaId, { status: "sent" });
+      await ctx.db.patch(postId, { promotedAt: Date.now() });
+    });
+    expect((await propose()).ok).toBe(false);
+    await t.run(ctx => ctx.db.patch(postId, { promotedAt: undefined, source: "zernio" }));
+    expect((await propose()).ok).toBe(false);
+    expect((await t.run(ctx => ctx.db.get(postId)))?.matchCheckedAt).toBeUndefined();
   });
 });

@@ -6,7 +6,11 @@ import Foundation
 
 struct Today: Decodable, Equatable {
   let statusLine: String
+  var starter: Bool? = nil
+  var linked: Bool? = nil
   let paired: Bool
+  var canText: Bool? = nil
+  var canOpenMessages: Bool { paired && canText != false }
   let dossier: Bool
   let sentToday: [SentMessage]
   let nextBlock: NextBlock?
@@ -58,6 +62,9 @@ struct Idea: Decodable, Equatable, Identifiable {
   let sentAt: Double?
   let postedAt: Double?
   var evidenceCovers: [String?]? = nil
+  var project: ProjectState? = nil
+  var effort: ShootEffort? = nil
+  var shotList: String? = nil
 
   var hook: String? { version?.hook }
   /// The stored cover for the idea's first proof post, when the server kept one.
@@ -108,6 +115,8 @@ struct IdeaFeatures: Decodable, Equatable {
 }
 
 struct IdeaVersion: Decodable, Equatable {
+  var from: String? = nil
+  var why: String? = nil
   let hook: String?
   let onScreenText: String?
   let lengthSec: Double?
@@ -134,6 +143,17 @@ struct CreatorSettings: Decodable, Equatable {
   /// What to call their plan ("Maya", "Maya + Deals"); older servers don't send it.
   var tierLabel: String? = nil
   var platforms: [String]? = nil
+  struct AISharing: Equatable, Decodable {
+    let owner: String
+    let enabled: Bool
+    let revision: Double
+  }
+  var aiSharing: AISharing? = nil
+  var beta: Bool? = nil
+  var attentionPace: String? = nil
+  var paused: Bool? = nil
+  var optedOut: Bool? = nil
+  var filming: FilmingDefaults? = nil
 
   var planName: String { tierLabel ?? tier.capitalized }
 }
@@ -309,6 +329,7 @@ struct Opportunities: Decodable, Equatable {
   /// B6 signal 1: real brands seen paying creators in their lane (absent in older captures).
   var brandsInLane: [LaneBrand]? = nil
   let opportunities: [Opportunity]
+  var pilot: PilotDeals? = nil
 
   struct LaneBrand: Decodable, Equatable { let handle: String; let platform: String; let posts: Double; let creators: [String] }
 
@@ -336,10 +357,11 @@ struct Opportunity: Decodable, Equatable, Identifiable {
 struct Analytics: Decodable, Equatable {
   let accounts: [AnalyticsAccount]
   let posts: [AnalyticsPost]
+  var experiment: LengthExperiment? = nil
 }
 
 struct AnalyticsAccount: Decodable, Equatable, Identifiable {
-  var id: String { platform }
+  var id: String { "\(platform)/\(handle?.lowercased() ?? "")/\(connected)/\(needsReconnect)" }
   let platform: String
   let handle: String?
   let connected: Bool
@@ -351,7 +373,7 @@ struct AnalyticsAccount: Decodable, Equatable, Identifiable {
   /// A1: personal | creator | business, from their public profile; nil until checked.
   let accountType: String?
   let setup: AccountSetup?
-  /// A1: daily followers with follows/unfollows where the platform gives them; nil until read.
+  /// Dated follower totals from this connection.
   let growth: FollowerGrowth?
   /// Not sent for TikTok (it has no account-level profile numbers); kept so an older server still decodes.
   let profile: ProfileNumbers?
@@ -359,18 +381,14 @@ struct AnalyticsAccount: Decodable, Equatable, Identifiable {
   let audience: AudienceCard?
 }
 
-/// A1: why a card is empty, from the server: ok | not_connected | too_few_followers | not_reported | not_available.
+/// TikTok's snapshots do not count individual follow/unfollow events.
+/// Ignore the legacy gain and loss fields, even when both are populated.
 struct FollowerGrowth: Decodable, Equatable {
   struct Day: Decodable, Equatable, Hashable {
     let day: String
     let followers: Double
-    let gained: Double?
-    let lost: Double?
   }
   let days: [Day]
-  let flowReported: Bool
-  let gained30d: Double?
-  let lost30d: Double?
 }
 
 struct ProfileNumbers: Decodable, Equatable {
@@ -425,9 +443,9 @@ struct AnalyticsPost: Decodable, Equatable, Identifiable, Hashable {
   let headline: Headline
   let multiple: Multiple?
   let diagnosis: String?
+  var promoted: Bool? = nil
 
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
-  static func == (a: AnalyticsPost, b: AnalyticsPost) -> Bool { a.id == b.id && a.headline == b.headline }
 }
 
 struct PostNumbers: Decodable, Equatable {
@@ -439,6 +457,8 @@ struct PostNumbers: Decodable, Equatable {
   var cover: String? = nil
   let caption: String
   let publicCounts: [String: Double?]
+  var promoted: Bool? = nil
+  var promotionRevision: Double? = nil
   let publicAsOf: Double
   let connected: [String: Double?]?
   let connectedAsOf: Double?
@@ -448,7 +468,7 @@ struct PostNumbers: Decodable, Equatable {
   let read: String?
   var shape: String? = nil
   let cannotKnow: [String]
-  /// A1: TikTok's own splits (connected through TikTok's business app), biggest first; nil when not reported.
+  /// TikTok's own splits, biggest first. A missing value means no report.
   var viewSources: [Share]? = nil
   var viewerTypes: [Share]? = nil
 
@@ -481,7 +501,19 @@ struct KitInfo: Decodable, Equatable {
   let services: [String]
   let platforms: [KitPlatform]
   let brandLinks: [BrandLink]
+  // Older replies decode but cannot authorize publishing a page from a partial preview.
+  var owner: String? = nil
+  var handle: String? = nil
+  var verified: Bool? = nil
+  var canRevoke: Bool? = nil
+  var contactEmail: String? = nil
+  var region: String? = nil
+  var lane: String? = nil
+  var styles: [String]? = nil
+  var brandWork: [String]? = nil
+  var samples: [Sample]? = nil
 
+  struct Sample: Decodable, Equatable { let caption, url: String; let views: Double }
   struct OneLine: Decodable, Equatable { let text: String; let approved: Bool }
   struct KitPlatform: Decodable, Equatable, Identifiable {
     let platform: String

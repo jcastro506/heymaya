@@ -25,6 +25,7 @@ import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { fakeAnswer, fakeModelEnabled } from "./fakeModel";
+import { aiAllowed } from "./aiConsent";
 import { faultFor, modelFaultResult } from "../eval/faults";
 import type {
   OpenRouterMessage,
@@ -86,6 +87,8 @@ export interface CallModelInput {
  */
 export const REASONING_MODELS = [
   "openai/gpt-5.6-luna-pro",
+  // A production-size pitch was truncated at 1,580 tokens in the fictional creator benchmark.
+  "anthropic/claude-haiku-5.5",
   // GLM 5.3 flash and DeepSeek v4 flash reason before answering; the critic fell back on every call
   // until they were listed, because a 400-token answer budget was eaten by thinking (2026-09-02).
   "z-ai/glm",
@@ -146,6 +149,8 @@ export async function callModel(
   if (!fault && fakeModelEnabled()) return fakeAnswer(input.purpose, input.messages);
   const { callOpenRouter } = await import("../integrations/openrouter/client");
 
+  // A queued turn or a fallback may run after sharing was withdrawn.
+  if (!fault && !await aiAllowed(ctx, input.creatorId)) return { ok: false, reason: "AI sharing disabled" };
   const callStartedAt = Date.now();
   const result = fault ? modelFaultResult(fault) : await callOpenRouter({
     model: input.model,
@@ -184,7 +189,7 @@ export async function callModel(
   // ⚠️ Recorded on failure too. A call that timed out mid-stream, or returned
   // an empty completion after burning reasoning tokens, still cost money —
   // and those are exactly the runaway shapes worth seeing in the ledger.
-  const usage = result.ok ? result.usage : undefined;
+  const usage = "usage" in result ? result.usage : undefined;
   try {
     await ctx.runMutation(internal.core.costs.record, {
       creatorId: input.creatorId,
@@ -197,7 +202,7 @@ export async function callModel(
       cachedTokens: usage?.cachedTokens,
       latencyMs: Date.now() - callStartedAt,
       succeeded: result.ok,
-      failureKind: result.ok ? undefined : timedOut ? "timeout" : "provider_error",
+      failureKind: result.ok ? undefined : timedOut ? "timeout" : /truncated|empty completion/.test(result.reason) ? "incomplete" : "provider_error",
     });
   } catch (error) {
     console.error(`[llm] cost recording failed for ${input.purpose}: ${String(error)}`);

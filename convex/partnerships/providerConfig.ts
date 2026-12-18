@@ -14,7 +14,8 @@ export function providerBase(provider: "gmail" | "tavily", fixture: boolean): st
  * on a local deployment with the fakes on, whose mailbox holds only the fake token and so can only
  * ever reach the fake Gmail. Lets the deals simulation send without switching sending on for everyone. Pure.
  */
-export function emailSendEnabled(c: { clerkUserId: string; telegramChatId?: string; phone?: string } | null, env: Record<string, string | undefined> = process.env): boolean {
+export function emailSendEnabled(c: { clerkUserId: string; beta?: unknown; telegramChatId?: string; phone?: string } | null, env: Record<string, string | undefined> = process.env): boolean {
+  if (c?.beta) return false; // The pilot is drafts only, even if the paid deployment enables sending.
   if (env.PARTNERSHIP_EMAIL_SEND_ENABLED === "true") return true;
   return Boolean(c && env.EVAL_FAKES === "1" && env.ENVIRONMENT_NAME === "local" && c.clerkUserId.startsWith("eval:partnership:") && !c.telegramChatId && !c.phone);
 }

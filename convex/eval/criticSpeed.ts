@@ -1,28 +1,35 @@
 /**
  * How fast, and how alike, the critic judges with each thinking setting (2026-10-01). On staging the
  * critic took 20–25 s a reply (its models thought as long as they liked) and was most of the wait.
- * Runs the real critic prompt over this deployment's recent replies, per model and setting, and
+ * Runs the real critic prompt over one isolated development fixture's replies, per model and setting, and
  * reports latency, cost, and agreement with the unbounded verdict. Operator-run; spends a few cents.
  */
 import { v } from "convex/values";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
+import { benchmarkCreator, benchmarkEnabled } from "./faults";
 import { CRITIC_PROMPT } from "../agent/critic";
 import { budgetFor } from "../core/llm";
+
+// These latency probes call the vendor directly, bypassing the fake writer.
+const directBenchmarkEnabled = () => benchmarkEnabled() && process.env.MODEL_FAKE !== "1";
 
 type Setting = { name: string; reasoning?: { effort?: "minimal" | "low" | "medium" | "high"; enabled?: boolean } };
 const SETTINGS: Setting[] = [{ name: "unbounded" }, { name: "low", reasoning: { effort: "low" } }, { name: "off", reasoning: { enabled: false } }];
 
 export const samples = internalQuery({
-  args: { n: v.number() },
+  args: { n: v.number(), creatorId: v.optional(v.id("creators")) },
   handler: async (ctx, a): Promise<Array<{ theirs: string; reply: string }>> => {
-    const rows = ((await ctx.db.query("messages").order("desc").take(800)) as Doc<"messages">[]).reverse();
+    const { creatorId } = a;
+    // Legacy invocations without a specific fixture cannot sample a deployment.
+    if (!benchmarkEnabled() || !creatorId || !benchmarkCreator(await ctx.db.get(creatorId))) return [];
+    const rows = (await ctx.db.query("messages").withIndex("by_creator_and_ts",
+      q => q.eq("creatorId", creatorId)).order("desc").take(800)).reverse();
     const out: Array<{ theirs: string; reply: string }> = [];
-    const lastIn = new Map<string, string>();
+    let lastIn: string | undefined;
     for (const r of rows) {
-      if (r.direction === "in") lastIn.set(r.creatorId, r.body);
-      else if (r.kind === "reply" && lastIn.has(r.creatorId)) out.push({ theirs: lastIn.get(r.creatorId)!, reply: r.body });
+      if (r.direction === "in") lastIn = r.body;
+      else if (r.kind === "reply" && lastIn) out.push({ theirs: lastIn, reply: r.body });
     }
     out.splice(0, Math.max(0, out.length - a.n));
     return out;
@@ -30,15 +37,19 @@ export const samples = internalQuery({
 });
 
 export const run = internalAction({
-  args: { n: v.optional(v.number()), models: v.optional(v.array(v.string())) },
+  args: { n: v.optional(v.number()), models: v.optional(v.array(v.string())), creatorId: v.optional(v.id("creators")) },
   handler: async (ctx, a): Promise<Array<{ model: string; setting: string; medianS: number; maxS: number; failures: number; usd: number; agreesWithUnbounded: string }>> => {
     const { callOpenRouter } = await import("../integrations/openrouter/client");
-    const cases = await ctx.runQuery(internal.eval.criticSpeed.samples, { n: a.n ?? 6 });
+    const { creatorId } = a;
+    if (!directBenchmarkEnabled() || !creatorId) return [];
+    const cases = await ctx.runQuery(internal.eval.criticSpeed.samples, { creatorId, n: a.n ?? 6 });
+    if (!cases.length) return [];
     const models = a.models ?? ["deepseek/deepseek-v4-flash", "z-ai/glm-5.3-flash"];
     const report = [];
     for (const model of models) {
       const verdicts: Record<string, Array<boolean | null>> = {};
       for (const s of SETTINGS) {
+        if (!await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId })) return [];
         const times: number[] = [];
         let failures = 0;
         let usd = 0;
@@ -93,6 +104,7 @@ export const classifier = internalAction({
   args: { models: v.optional(v.array(v.string())) },
   handler: async (_ctx, a): Promise<Array<{ model: string; setting: string; medianS: number; maxS: number; correct: string; safetyMisses: string[]; wrong: string[] }>> => {
     const { callOpenRouter } = await import("../integrations/openrouter/client");
+    if (!directBenchmarkEnabled()) return [];
     const { CLASSIFY_PROMPT } = await import("../agent/classify");
     const out = [];
     for (const model of a.models ?? ["z-ai/glm-5.3-flash"]) for (const s of SETTINGS.filter((x) => x.name !== "off")) {
@@ -125,6 +137,7 @@ export const classifier = internalAction({
 export const cacheCheck = internalAction({
   args: { creatorId: v.id("creators"), model: v.optional(v.string()), gapMs: v.optional(v.number()) },
   handler: async (ctx, a): Promise<Array<{ call: number; promptTokens: number; cachedTokens: number; costUsd: number | null; ms: number; stableChars: number; stableSameAsFirst: boolean; firstDiffAt: number | null }>> => {
+    if (!directBenchmarkEnabled()) return [];
     const { callOpenRouter, CACHE_BREAK } = await import("../integrations/openrouter/client");
     let firstStable = "";
     const { buildPrefix } = await import("../agent/context");
@@ -132,6 +145,7 @@ export const cacheCheck = internalAction({
     for (const [i, q] of ["what should i post this week?", "is the london stuff working?", "give me one idea for tomorrow"].entries()) {
       if (i > 0 && a.gapMs) await new Promise((r) => setTimeout(r, a.gapMs));
       // Rebuilt every call, the way a real turn does: the live part (time, free windows) changes; the stable part must not.
+      if (!await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId: a.creatorId })) return [];
       const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId });
       if (!g) return [];
       const prefix = buildPrefix({ creator: g.creator, directives: g.directives, skill: "reply", personal: g.personal, voice: g.voice, history: g.history });
@@ -152,6 +166,7 @@ export const cacheCheck = internalAction({
 export const models = internalAction({
   args: { match: v.string() },
   handler: async (_ctx, a): Promise<Array<{ id: string; inPerM: number; outPerM: number; cachedInPerM: number | null; context: number | null }>> => {
+    if (!directBenchmarkEnabled()) return [];
     const j = (await (await fetch("https://openrouter.ai/api/v1/models")).json()) as { data: Array<{ id: string; context_length?: number; pricing?: { prompt?: string; completion?: string; input_cache_read?: string } }> };
     const m = new RegExp(a.match, "i");
     return j.data.filter((x) => m.test(x.id)).slice(0, 25).map((x) => ({ id: x.id, inPerM: Number(x.pricing?.prompt ?? 0) * 1e6, outPerM: Number(x.pricing?.completion ?? 0) * 1e6, cachedInPerM: x.pricing?.input_cache_read ? Number(x.pricing.input_cache_read) * 1e6 : null, context: x.context_length ?? null }));
@@ -167,11 +182,15 @@ export const replay = internalAction({
   args: { creatorId: v.id("creators"), cases: v.array(v.object({ id: v.string(), theirs: v.string(), reply: v.string() })), withDossier: v.optional(v.boolean()) },
   handler: async (ctx, a): Promise<Array<{ id: string; capped: string; uncapped: string }>> => {
     const { callOpenRouter } = await import("../integrations/openrouter/client");
+    if (!directBenchmarkEnabled()) return [];
+    const allowed = () => ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId: a.creatorId });
+    if (!await allowed()) return [];
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId });
     if (!g) return [];
     const model = "z-ai/glm-5.3-flash";
     const out = [];
     for (const c of a.cases) {
+      if (!await allowed()) return [];
       const evidence = { theirMessage: c.theirs.slice(0, 400), creatorContext: g.personal.slice(0, 12_000), ...(a.withDossier ? { theirProfile: g.creator.dossier ?? null } : {}), toolsUsedThisTurn: [], toolTrace: [], failedActions: [] };
       const user = `Kind: reply\n\nHouse rules:\n- none\n\nCreator voice block:\n{}\n\nEvidence the message may cite:\n${JSON.stringify(evidence)}\n\nMessage:\n"""\n${c.reply}\n"""`;
       const ask = async (reasoning?: { effort: "low" }) => {

@@ -1,140 +1,206 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { UserButton, useAuth } from "@clerk/nextjs";
+import { useAction, useConvex, useConvexAuth, useQuery } from "convex/react";
+import Link from "next/link";
 import { api } from "@/convex/_generated/api";
+import type { PilotReport, Report } from "@/convex/ops";
+import type { Period } from "@/convex/core/opsReport";
+import type { Mark } from "@/convex/lib/usage";
+import { OnboardingProgress } from "./OnboardingProgress";
+import { DiscoverySummary } from "./DiscoverySummary";
+import "./ops.css";
 
-/** The operator console (plan §7). Token in the URL once, then in session storage; fail-closed on the server. */
-export default function OpsPage() {
-  const [token] = useState<string>(() => {
-    if (typeof window === "undefined") return "";
-    const q = new URLSearchParams(window.location.search).get("token");
-    try {
-      if (q) window.sessionStorage.setItem("ops_token", q);
-      return q ?? window.sessionStorage.getItem("ops_token") ?? "";
-    } catch {
-      return q ?? "";
-    }
-  });
-  const o = useQuery(api.ops.overview, token ? { token } : "skip");
-  const ev = useQuery(api.eval.run.report, token ? { token } : "skip");
-  const mx = useQuery(api.ops.metrics, token ? { token } : "skip");
-  const label = useMutation(api.eval.run.label);
-  if (!token) return <p className="p-6 text-sm opacity-60">No token.</p>;
-  if (o === undefined) return <p className="p-6 text-sm opacity-60">loading…</p>;
-  if (o === null) return <p className="p-6 text-sm">Not authorized.</p>;
-  const PULSE: Record<string, string> = { warm: "text-emerald-300", steady: "opacity-80", cooling: "text-amber-300", silent: "text-red-300", new: "opacity-60" };
-  return (
-    <main className="p-6 max-w-5xl mx-auto flex flex-col gap-8 text-sm">
-      <header className="flex items-baseline justify-between">
-        <h1 className="text-lg font-semibold">Maya · operator</h1>
-        <span className="text-xs opacity-50">as of {new Date(o.at).toLocaleTimeString()} · queued {o.queued} · running {o.running}</span>
-      </header>
+const periods = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 complete days"]] as const;
+const money = (n:number) => new Intl.NumberFormat("en-US", {
+  style:"currency", currency:"USD", maximumFractionDigits:n < 1 ? 6 : 2,
+}).format(n);
+const number = (n:number) => n.toLocaleString("en-US");
+const time = (ms:number|"over"|null) => ms === null ? "—" : ms === "over" ? ">120s" : "≤" + (ms / 1000) + "s";
+const budget = {unset:"Daily limit unset", reached:"At or over limit", watch:"At least 80% used",
+  unknown:"Coverage incomplete", within:"Below 80%"} as const;
+const cohorts = {pilot:"Pilot", member:"Other creators", shared:"Shared work", sample:"Test accounts", unassigned:"Unassigned"};
 
+export default function Operations() {
+  const {isAuthenticated, isLoading} = useConvexAuth();
+  const {sessionId} = useAuth();
+  const status = useQuery(api.ops.status,isAuthenticated ? {} : "skip");
+  if (isLoading || (isAuthenticated && status === undefined))
+    return <p className="p-6" role="status">Checking operator access…</p>;
+  if (!sessionId || !isAuthenticated || !status)
+    return <main className="p-6"><h1>Operator access required</h1><p>This account cannot open the console.</p><UserButton/></main>;
+  const trouble = status.jobs.filter(j => j.failed > 0);
+  const warnings = status.breakers.filter(b => b.open || b.verdict !== "ok");
+  return <main className="ops">
+    <div className="ops-inner">
+      <header><span>Maya · {status.source}</span><Link href="/ops/taste">Review test ideas</Link><UserButton/></header>
+      <h1>Service health</h1>
+      <p>Only aggregate results appear here. Cost reporting days begin at midnight UTC.</p>
+      <Ledger key={sessionId}/>
+      <Pilot key={"study-"+sessionId}/>
       <section>
-        <h2 className="text-xs uppercase tracking-wide opacity-50 mb-2">Creators</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full tabular-nums">
-            <thead className="text-[11px] uppercase tracking-wide opacity-50 text-left"><tr><th>creator</th><th>plan</th><th>pulse</th><th>sent/replied/taken (7d)</th><th>spend 24h / 7d</th><th>last out</th></tr></thead>
-            <tbody>
-              {o.creators.map((c) => (
-                <tr key={c.id} className="border-t border-white/5 align-top">
-                  <td className="py-2 pr-3">{c.handle}<div className="text-[11px] opacity-50">{c.paired ? "paired" : "unpaired"} · {c.mode} · dossier v{c.dossierVersion}{c.founding ? " · founding" : ""}</div></td>
-                  <td className="py-2 pr-3">{c.plan}</td>
-                  <td className={`py-2 pr-3 ${PULSE[c.pulse.word] ?? ""}`}>{c.pulse.word}<div className="text-[11px] opacity-50">{c.pulse.why}</div></td>
-                  <td className="py-2 pr-3">{c.sentWeek} / {c.repliesWeek} / {c.takenWeek}</td>
-                  <td className="py-2 pr-3">${c.spendDayUsd} / ${c.spendWeekUsd}</td>
-                  <td className="py-2 pr-3 max-w-xs">{c.lastOut ? <span>{new Date(c.lastOut.ts).toLocaleString()} · {c.lastOut.kind}{c.lastOut.delivered ? "" : " · NOT delivered"}{c.lastOut.error ? ` · ${c.lastOut.error}` : ""}<div className="text-[11px] opacity-60 truncate">{c.lastOut.body}</div></span> : "—"}{c.undelivered > 0 && <div className="text-[11px] text-red-300">{c.undelivered} undelivered in 24h</div>}</td>
-                </tr>
-              ))}
-            </tbody>
+        <h2>Background work</h2>
+        <p>{warnings.length ? warnings.map(b => b.vendor + (b.open ? " paused" : " " + b.verdict)).join(" · ") :
+          status.breakers.length ? "No current vendor warnings." : "No vendor health checks recorded."}</p>
+        <p>{trouble.length ? trouble.length + " tasks have recent failures." :
+          status.jobs.some(j => j.runs) ? "No failures in recorded task history." : "No task history available."}</p>
+        <details><summary>Recent runs by task</summary><div className="ops-table">
+          <table><thead><tr><th>Task</th><th>Runs</th><th>Failures</th><th>Longest</th></tr></thead>
+            <tbody>{status.jobs.map(j => <tr key={j.job}><th scope="row">{j.job}</th>
+              <td>{j.runs}</td><td>{j.runs ? j.failed : "—"}</td><td>{j.longestMs === null ? "—" : number(j.longestMs) + " ms"}</td></tr>)}</tbody>
           </table>
-        </div>
+        </div></details>
       </section>
+    </div>
+  </main>;
+}
 
-      {mx && (
-        <section className="grid md:grid-cols-4 gap-4 text-sm">
-          <div className="border border-white/10 rounded p-3"><div className="text-[11px] uppercase tracking-wide opacity-50">Activation · weekly active</div><div className="text-lg tabular-nums">{mx.activation ?? "—"}% · {mx.weeklyActive ?? "—"}%</div><div className="text-[11px] opacity-50">first reply within 48h of the first read · replied this week, of paying</div></div>
-          <div className="border border-white/10 rounded p-3"><div className="text-[11px] uppercase tracking-wide opacity-50">North star</div><div className="text-lg tabular-nums">{mx.ideasPostedPerCreatorMonth}</div><div className="text-[11px] opacity-50">ideas posted per creator per month (target ≥ 2)</div></div>
-          <div className="border border-white/10 rounded p-3"><div className="text-[11px] uppercase tracking-wide opacity-50">Silence · funnel</div><div className="text-lg tabular-nums">{mx.silence.proactivePerCreatorWeek}/wk · {mx.silence.mutePct}% paused</div><div className="text-[11px] opacity-50">first message p50 {mx.funnel.timeToFirstMessageMinP50 ?? "—"} min · p95 {mx.funnel.p95 ?? "—"} min</div></div>
-          {mx.fleetJobs && (
-            <div className="rounded-lg border p-3">
-              <div className="text-sm font-medium">Fleet jobs (last run · slowest of last 48 · failures)</div>
-              <table className="mt-2 w-full text-[12px] tabular-nums">
-                <tbody>
-                  {mx.fleetJobs.map((j) => (
-                    <tr key={j.job} className={j.failed ? "text-red-500" : ""}>
-                      <td className="pr-3">{j.job}</td>
-                      <td className="pr-3">{j.last ? `${(j.last.ms / 1000).toFixed(1)}s ${j.last.ok ? "" : "FAILED"}` : "—"}</td>
-                      <td className="pr-3">{j.p100ms !== null ? `${(j.p100ms / 1000).toFixed(1)}s` : "—"}</td>
-                      <td className="pr-3">{j.failed}/{j.runs}</td>
-                      <td className="opacity-60">{j.last?.summary ?? ""}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {mx.cogsLive && (
-            <div className="border border-white/10 rounded p-3 col-span-full">
-              <div className="text-[11px] uppercase tracking-wide opacity-50">COGS, live (real creators, last 30 days; COGS model §7)</div>
-              <div className="text-lg tabular-nums">${mx.cogsLive.avgMonthlyUsd.total}/creator/mo · blended margin {mx.cogsLive.blendedMarginPct ?? "—"}% · {mx.cogsLive.realCreators} creators</div>
-              <div className="text-[11px] opacity-60 tabular-nums">ledger ${mx.cogsLive.avgMonthlyUsd.ledger} · messaging ${mx.cogsLive.avgMonthlyUsd.messaging} · Zernio ${mx.cogsLive.avgMonthlyUsd.zernio} · Stripe ${mx.cogsLive.avgMonthlyUsd.stripe} (est.) · fixed ${mx.cogsLive.avgMonthlyUsd.fixedShare} · eval spend (ours, excluded) ${mx.cogsLive.evalSpend30dUsd}</div>
-              {mx.cogsLive.below30.length > 0 && (
-                <div className="text-[11px] mt-2">Under 30% margin: {mx.cogsLive.below30.map((c) => `${c.name} ${c.marginPct}% ($${c.totalUsd})`).join(" · ")}</div>
-              )}
-              <div className="text-[11px] mt-2 opacity-60">Reconcile: {mx.cogsLive.reconcile.map((r) => `${r.vendor} ${r.ok ? "ok" : "OFF"} (${r.detail})`).join(" · ") || "no readings yet"}</div>
-            </div>
-          )}
-          <div className="border border-white/10 rounded p-3"><div className="text-[11px] uppercase tracking-wide opacity-50">COGS (§3.6)</div><div className="text-lg tabular-nums">${mx.cogs.perCreatorMonthlyUsd}/creator/mo</div><div className="text-[11px] opacity-50">margin {mx.cogs.marginAt19 ?? "—"}% at $19 · {mx.cogs.marginAt29 ?? "—"}% at $29 · week: {Object.entries(mx.cogs.byVendorWeek).map(([k, v2]) => `${k} $${v2}`).join(", ") || "—"}</div></div>
-        </section>
-      )}
+function Ledger() {
+  const load = useAction(api.ops.report);
+  const [period,setPeriod] = useState<Period>("yesterday");
+  const [pending,setPending] = useState(false);
+  const [error,setError] = useState("");
+  const [result,setResult] = useState<Report | null>(null);
+  async function run(value:Period) {
+    if(pending) return;
+    setPeriod(value);
+    setError("");
+    setPending(true);
+    setResult(null);
+    try {
+      const response = await load({period:value});
+      if (!response) setError("Operator access is required.");
+      else setResult(response);
+    } catch {
+      setError("Couldn’t load the ledger. Try again.");
+    } finally { setPending(false); }
+  }
+  return <section aria-busy={pending}>
+    <h2>Metered costs</h2>
+    <p>Choose a period to read the ledger. Fixed subscriptions, labor and unrecorded activity are separate.</p>
+    <div className="ops-buttons">{periods.map(([value,title]) =>
+      <button key={value} aria-pressed={!!result && value === period} disabled={pending}
+        onClick={() => void run(value)}>{title}</button>)}</div>
+    {pending && <p role="status">Adding recorded usage…</p>}
+    {error && <p role="alert">{error}</p>}
+    {result && <CostReport report={result}/>}
+    {result && period === "week" && <DiscoverySummary counts={result.discovery}/>}
+  </section>;
+}
 
-      <section>
-        <h2 className="text-xs uppercase tracking-wide opacity-50 mb-2">Evals · is she corny, generic, flattering, leaking, inventing?</h2>
-        {!ev ? <p className="opacity-60">no runs yet</p> : (
-          <div className="flex flex-col gap-4">
-            <div className="overflow-x-auto">
-              <table className="tabular-nums">
-                <thead className="text-[11px] uppercase tracking-wide opacity-50 text-left"><tr><th className="pr-4">skill</th><th className="pr-4">runs</th><th className="pr-4">pass</th><th className="pr-4">corny</th><th className="pr-4">generic</th><th className="pr-4">specific</th><th className="pr-4">would send</th></tr></thead>
-                <tbody>{ev.perSkill.map((s) => <tr key={s.skill} className="border-t border-white/5"><td className="pr-4 py-1">{s.skill}</td><td className="pr-4">{s.n}</td><td className="pr-4">{s.passRate}%</td><td className="pr-4">{s.corny ?? "—"}</td><td className="pr-4">{s.generic ?? "—"}</td><td className="pr-4">{s.specific ?? "—"}</td><td className="pr-4">{s.wouldSend ?? "—"}</td></tr>)}</tbody>
-              </table>
-              <p className="text-[11px] opacity-50 mt-1">judge scores 0–3; corny/generic lower is better, specific/would-send higher. {ev.labels} labels{ev.agreement !== null ? ` · judge agrees with you ${ev.agreement}%` : " · label 5+ to see judge agreement"}</p>
-            </div>
-            <ul className="flex flex-col gap-2">
-              {ev.recent.map((r) => (
-                <li key={r.id} className={`border rounded p-2 ${r.pass ? "border-white/10" : "border-amber-400/40"}`}>
-                  <div className="flex items-center justify-between text-[11px] opacity-60"><span>{r.suite} · {r.skill} · {new Date(r.at).toLocaleString()} · {r.pass ? "pass" : "FAIL"}{r.judge ? ` · corny ${r.judge.corny} generic ${r.judge.generic} specific ${r.judge.specific} send ${r.judge.wouldSend}` : ""}</span><span>{r.label ? `you: ${r.label}` : ""}</span></div>
-                  <p className="whitespace-pre-wrap mt-1">{r.text}</p>
-                  {r.failed.length > 0 && <p className="text-[11px] text-amber-300 mt-1">{r.failed.join(" · ")}</p>}
-                  {r.judge?.note && <p className="text-[11px] opacity-60 mt-1">judge: {r.judge.note}</p>}
-                  {!r.label && (
-                    <div className="mt-1 flex gap-2 text-[11px]">
-                      <button className="underline" onClick={() => label({ token, evalRunId: r.id, skill: r.skill, label: "good", reason: "" })}>👍 good</button>
-                      <button className="underline" onClick={() => { const reason = window.prompt("what's wrong with it?") ?? ""; label({ token, evalRunId: r.id, skill: r.skill, label: "bad", reason }); }}>👎 bad</button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </section>
+function CostReport({report:r}:{report:Report}) {
+  const t = r.totals;
+  const incomplete = !r.complete || t.unpriced > 0;
+  return <>
+    <div className="ops-metrics" role="status">
+      <div><span>{incomplete ? "At least" : "Recorded cost"}</span><strong>{money(t.knownUsd)}</strong></div>
+      <div><span>Reported USD</span><strong>{money(t.reportedUsd)}</strong></div>
+      <div><span>Estimated USD</span><strong>{money(t.estimatedUsd)}</strong></div>
+      <div><span>Missing costs</span><strong>{number(t.unpriced)}</strong></div>
+    </div>
+    <p className="ops-notice">{budget[r.budget]}{r.limitUsd !== null && " · " + money(r.limitUsd) + " for this period"}
+      {r.highFailures && " · At least 5% of measured requests failed."}</p>
+    {!r.complete && <p role="alert">Read limit reached. Totals cover part of this period.</p>}
+    {r.excludedOtherEnvironments && <p>Records labeled for another environment were excluded.</p>}
+    <p>{number(t.events)} ledger entries · {number(t.failed)} failures in {number(t.outcomes)} known outcomes · {number(t.timeSamples)} timing samples</p>
+    {t.events === 0 ? <p>No usage recorded for this period.</p> : !r.breakdowns ?
+      <p>Breakdowns are hidden while a group is too small.</p> : <>
+      <div className="ops-table"><table>
+        <caption>By service</caption>
+        <thead><tr><th>Vendor</th><th>Known USD</th><th>Unpriced</th><th>Tokens</th><th>Credits</th><th>Failures</th><th>p50</th><th>p95</th></tr></thead>
+        <tbody>{r.vendors.map(b => <tr key={b.vendor}><th scope="row">{b.vendor}</th><td>{money(b.knownUsd)}</td>
+          <td>{number(b.unpriced)}</td><td>{number(b.tokens)}</td><td>{number(b.credits)}</td>
+          <td>{b.outcomes ? number(b.failed) + " / " + number(b.outcomes) : "—"}</td>
+          <td>{time(b.p50Ms)}</td><td>{time(b.p95Ms)}</td></tr>)}</tbody>
+      </table></div>
+      <div className="ops-table"><table>
+        <caption>By account group</caption>
+        <thead><tr><th>Group</th><th>Entries</th><th>Known USD</th><th>Unpriced</th></tr></thead>
+        <tbody>{r.groups.map(b => <tr key={b.group}><th scope="row">{cohorts[b.group]}</th>
+          <td>{number(b.events)}</td><td>{money(b.knownUsd)}</td><td>{number(b.unpriced)}</td></tr>)}</tbody>
+      </table></div>
+    </>}
+    <p>Reported credits use an estimated dollar rate. Times show the upper bound of each latency range. Totals can differ from invoices.</p>
+  </>;
+}
 
-      <section className="grid md:grid-cols-3 gap-6">
-        <div>
-          <h2 className="text-xs uppercase tracking-wide opacity-50 mb-2">Spend today by vendor</h2>
-          {Object.keys(o.spendDayByVendor).length === 0 ? <p className="opacity-60">nothing yet</p> : <ul>{Object.entries(o.spendDayByVendor).map(([v, usd]) => <li key={v} className="flex justify-between tabular-nums"><span>{v}</span><span>${usd}</span></li>)}</ul>}
-        </div>
-        <div>
-          <h2 className="text-xs uppercase tracking-wide opacity-50 mb-2">Vendors</h2>
-          {o.breakers.length === 0 ? <p className="opacity-60">no readings yet</p> : <ul>{o.breakers.map((b) => <li key={b.vendor} className={b.verdict === "ok" ? "" : "text-amber-300"}>{b.vendor}: {b.verdict} · {b.balance} · <span className="opacity-60">{b.detail}</span></li>)}</ul>}
-        </div>
-        <div>
-          <h2 className="text-xs uppercase tracking-wide opacity-50 mb-2">Failed jobs</h2>
-          {o.failedJobs.length === 0 ? <p className="opacity-60">none in the last 200</p> : <ul className="flex flex-col gap-1">{o.failedJobs.map((j) => <li key={j.id}><span className="opacity-80">{j.kind}</span> · {j.status} · {j.attempts} tries<div className="text-[11px] opacity-60 break-all">{j.error}</div></li>)}</ul>}
-        </div>
-      </section>
-    </main>
-  );
+const activities:Record<Mark,string> = {
+  paired:"Recorded a pairing, including re-pairing", briefOpened:"Opened a full brief", parked:"Set a video aside",
+  messageIn:"Texted Maya", messageDelivered:"Received a message", suggestion:"Received a proactive suggestion",
+  paused:"Paused contact", stopped:"Opted out of contact", recovered:"Recovered a failed delivery",
+  started:"Started or advanced a project", projectCreated:"Created a project",
+  filmed:"Reached filming complete or later", markedFilmed:"First reported footage at the filmed step",
+  editing:"Marked editing", ready:"Marked ready", sharedDraft:"Sent a video", editGuide:"Got an edit guide",
+  posted:"Reported a post", linkedPost:"Also supplied a matching, verified post",
+  inferredPost:"New post associated by Maya", check:"Asked for a search", weekly:"Requested weekly finds",
+  match:"Had an opportunity match", open:"Opened an opportunity", save:"Saved an opportunity",
+  pass:"Passed on an opportunity", draft:"Made a pitch draft", handoff:"Opened the mail handoff",
+  sent:"Reported sending a pitch", replied:"Reported a response", outcome:"Recorded a decision",
+};
+
+function Pilot() {
+  const client = useConvex();
+  const [result,setResult] = useState<PilotReport | null>(null);
+  const [waiting,setWaiting] = useState(false);
+  const [error,setError] = useState("");
+  const load = async () => {
+    if (waiting) return;
+    setWaiting(true);
+    setError("");
+    setResult(null);
+    try {
+      const next = await client.query(api.ops.pilot,{});
+      if (next) setResult(next);
+      else setError("Operator access is required.");
+    } catch { setError("Couldn’t check feedback. Try again."); }
+    finally { setWaiting(false); }
+  };
+  return <section aria-busy={waiting}>
+    <h2>Creator pilot</h2>
+    <p>Each volunteer appears in one group. Their first 24 hours begin at opt-in.
+      Earlier activity is outside the study. Opening a Messages draft is unmeasured.</p>
+    <div className="ops-buttons"><button onClick={() => void load()} disabled={waiting}>
+      {waiting ? "Checking…" : "Check pilot progress"}</button></div>
+    {error && <p role="alert">{error}</p>}
+    {result && <>
+      <p className="ops-notice">Study v{result.version} · {result.admitted ?? "—"} redeemed invitations · {result.volunteers ?? "—"} active volunteers.
+        Small groups are hidden, including counts that could reveal them by subtraction. A dash means the count is withheld.</p>
+      {result.groups && <p>{result.groups.immature} under 7 days · {result.groups.week} at 7–27 days · {result.groups.month} at 28–34 days.</p>}
+      {result.usefulness && <p>Was the last suggestion useful? {result.usefulness.helpful} helpful · {result.usefulness.off} missed the mark · {result.usefulness.missing} unanswered.</p>}
+      <p>Delivery receipts and feedback on the last suggestion cannot tell us whether or when a first reply helped.</p>
+      {result.week && <PilotWindow report={result.week}/>}
+      {result.month && <PilotWindow report={result.month}/>}
+      {!result.week && !result.month && <p>No full window is large enough to display yet.</p>}
+    </>}
+  </section>;
+}
+
+function PilotWindow({report:r}:{report:NonNullable<PilotReport["week"]>}) {
+  const f = r.feeling;
+  const t = r.firstPost;
+  const published = r.counts.posted;
+  return <div>
+    <h3>First {r.horizon} days · {r.participants} creators</h3>
+    {r.onboarding && <OnboardingProgress data={r.onboarding} horizon={r.horizon} retention={r.retention}/>}
+    <div className="ops-metrics">
+      <div><span>Reported a post</span><strong>{published ?? "—"}</strong></div>
+      <div><span>Work on multiple days</span><strong>{r.repeat ?? "—"}</strong></div>
+      <div><span>Multiple posting days</span><strong>{r.repeatPost ?? "—"}</strong></div>
+      <div><span>Joined unpaired, no pairing recorded</span><strong>{r.appOnly ?? "—"}</strong></div>
+    </div>
+    {f && <p>Of {published} who reported posting, {f.proud} were glad they made their first video,
+      {" "}{f.unsure} were unsure, {f.no} said no and {f.missing} didn’t answer.</p>}
+    {t && <p>First reported post · {t.firstDay} on the first day · {t.restOfWeek} later in week one
+      {r.horizon > 7 && " · " + t.afterwards + " in weeks two through four"}.</p>}
+    {r.draftThenPosted !== null && <p>{r.draftThenPosted} reported a post on or after a day they sent a video. These may be different videos.</p>}
+    <details><summary>Activity in the first {r.horizon} days</summary>
+      <p>Each person counts once per activity. A post Maya associates automatically is an inference.
+        Opening a mail app cannot confirm sending.</p>
+      <div className="ops-table"><table>
+        <thead><tr><th>Activity</th><th>Creators out of {r.participants}</th></tr></thead>
+        <tbody>{(Object.keys(activities) as Mark[]).map(key => <tr key={key}><th scope="row">{activities[key]}</th><td>{r.counts[key] ?? "—"}</td></tr>)}</tbody>
+      </table></div>
+    </details>
+  </div>;
 }

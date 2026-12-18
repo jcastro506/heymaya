@@ -5,7 +5,7 @@
  * wall-clock conversion survives a timezone.
  */
 import { convexTest } from "convex-test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
@@ -92,14 +92,19 @@ describe("events: what she keeps, and what she never references", () => {
   });
 });
 
-describe("oauth: the state token is the auth", () => {
+describe("oauth: the state is bound to the signed-in browser", () => {
+  afterEach(() => vi.unstubAllEnvs());
   it("issues for the signed-in creator, claims once, refuses a second claim and an expired one", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { clerkUserId: "user_a" }));
     const asA = t.withIdentity({ subject: "user_a" });
-    const { token } = await asA.mutation(api.calendar.oauth.issueState, {});
-    expect((await t.mutation(internal.calendar.oauth.claimState, { token }))?.creatorId).toBe(creatorId);
-    expect(await t.mutation(internal.calendar.oauth.claimState, { token })).toBeNull();
+    vi.stubEnv("GOOGLE_CLIENT_ID", "test-client");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "test-only");
+    vi.stubEnv("ENCRYPTION_KEY", btoa("x".repeat(32)));
+    const { token, verifier } = await asA.mutation(api.calendar.oauth.issueState, {});
+    expect(await t.mutation(internal.calendar.oauth.claimState, { token, verifier })).toBeNull();
+    expect((await asA.mutation(internal.calendar.oauth.claimState, { token, verifier }))?.creatorId).toBe(creatorId);
+    expect(await asA.mutation(internal.calendar.oauth.claimState, { token, verifier })).toBeNull();
     expect(await t.mutation(internal.calendar.oauth.claimState, { token: "nope" })).toBeNull();
     await t.run(async (ctx) => {
       await ctx.db.insert("oauthStates", { creatorId, provider: "google", token: "old", expiresAt: Date.now() - 1, createdAt: Date.now() - 20 * 60_000 });

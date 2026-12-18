@@ -7,6 +7,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
+import { recentOrganic } from "../taste/evidence";
 import { tokens } from "./toolsData";
 import { clip } from "../lib/clip";
 
@@ -55,7 +56,7 @@ export function callbacksSection(cb: Callback[]): string | null {
 }
 
 export async function callbacksFor(ctx: QueryCtx, creator: Doc<"creators">, now = Date.now(), topic = ""): Promise<Callback[]> {
-  const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(60)) as Doc<"ownPosts">[];
+  const posts = await recentOrganic(ctx, creator, 60, now);
   const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(120)) as Doc<"ownPostReads">[];
   const sig = new Map<string, string>();
   for (const r of reads) { const s = (r.card as { signature?: string } | undefined)?.signature; if (s && !sig.has(String(r.ownPostId))) sig.set(String(r.ownPostId), s); }

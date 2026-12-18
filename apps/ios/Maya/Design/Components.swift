@@ -52,32 +52,18 @@ struct Card<Content: View>: View {
   }
 }
 
-/// Her words, shaped like a text bubble so the app reads as hers, not a dashboard.
-struct MayaBubble: View {
-  let text: String
-  var caption: String?
-  var body: some View {
-    HStack(alignment: .top, spacing: 10) {
-      FlowerMark(size: 26)
-      VStack(alignment: .leading, spacing: 6) {
-        if let caption { Text(caption).font(MayaFont.caption).foregroundStyle(Palette.muted) }
-        Text(text).font(MayaFont.body).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(14)
-      .background(Palette.wash, in: UnevenRoundedRectangle(topLeadingRadius: 4, bottomLeadingRadius: 18, bottomTrailingRadius: 18, topTrailingRadius: 18, style: .continuous))
-    }
-  }
-}
-
-/// Her message as she sent it: `---` separates texts, and links go to the proof, not the bubble.
-struct MayaThread: View {
+/// Saved working notes. References have their own cards below the text.
+struct BriefNotes: View {
   let text: String
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ForEach(Array(MessageText.bubbles(text).enumerated()), id: \.offset) { _, part in
-        MayaBubble(text: part)
+    VStack(alignment: .leading, spacing: 12) {
+      ForEach(Array(MessageText.bubbles(text).enumerated()), id: \.offset) { _, paragraph in
+        Text(paragraph).font(MayaFont.body).foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .textSelection(.enabled)
   }
 }
 

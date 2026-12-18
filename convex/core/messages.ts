@@ -1,3 +1,4 @@
+import { betaPermission } from "./aiConsent";
 /**
  * The message log (§3.2) — one table both surfaces read.
  *
@@ -19,6 +20,9 @@
  */
 
 import { reachOutHold } from "./reachOut";
+import { attentionHold, isSetup, liveStarts, paceOf, validHours, type Contact } from "./attention";
+import { postSource, requestedContact } from "../lib/contact";
+import { handleOf } from "../connections/access";
 import { pausedByThem } from "./paused";
 import { v } from "convex/values";
 import { markActionsSeen } from "./act";
@@ -26,7 +30,7 @@ import { markOffered } from "./unseen";
 import { internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
-import { unwrapModelEnvelope } from "./envelope";
+import { claimsVideoWork, splitParts, unwrapModelEnvelope, VIDEO_ADVICE_ONLY } from "./envelope";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 // ⚠️ Static. Convex MUTATIONS cannot do dynamic imports — only actions can, and
@@ -39,8 +43,9 @@ import { applyBump, emptyDay } from "./budgets";
 import { THRESHOLDS } from "../config/thresholds";
 import { clip } from "../lib/clip";
 import { phoneRailHold } from "./phoneRail";
-import { inQuietHours } from "../scout/gate";
-import { hushed, replySuperseded } from "./burst";
+import { currentReadback, inQuietHours } from "../scout/gate";
+import { pilotWeeklyHold } from "../review/weekly";
+import { hushed, interruptedReply, replySuperseded } from "./burst";
 
 /** A proactive text may go in quiet hours only into a conversation this live (they wrote this recently). */
 export const QUIET_LIVE_MS = 30 * 60_000;
@@ -75,8 +80,10 @@ async function getMessage(
  *  it twice, they meant it twice, and swallowing one would lose a directive. */
 /** Every inbound door writes through here (Telegram, iMessage, the web/dev door, the share extension), so they can't disagree. */
 export async function writeInbound(ctx: MutationCtx, args: { creatorId: Id<"creators">; surface: Doc<"messages">["surface"]; body: string; turnId?: string; ts?: number }): Promise<{ messageId: Id<"messages"> }> {
+    const owner = await ctx.db.get(args.creatorId);
     const messageId = await ctx.db.insert("messages", {
       creatorId: args.creatorId,
+      contactEpoch: owner?.contactEpoch,
       direction: "in",
       surface: args.surface,
       body: args.body,
@@ -183,8 +190,11 @@ async function writeOutbound(
     body: string;
     dedupeKey: string;
     proactive?: boolean;
+    request?: Doc<"messages">["request"];
+    postSource?: Doc<"messages">["postSource"];
     awaitingAnswer?: boolean;
     turnId?: string;
+    answering?: Id<"messages">;
     ts: number;
     kind?: string;
     produced?: { skillVersion: string; model: string; thresholdsVersion: string };
@@ -207,7 +217,7 @@ async function writeOutbound(
   const plain = checkPlainLanguage(row.body, ownName);
   if (!plain.ok) {
     console.error(
-      `[messages] redacted ${plain.redacted.join(", ")} from ${row.dedupeKey}: ${row.body}`,
+      `[messages] redacted ${plain.redacted.join(", ")} from outbound ${row.kind ?? "message"}`,
     );
   }
 
@@ -239,10 +249,20 @@ async function writeOutbound(
     criticSkipped: row.criticSkipped,
     dedupeKey: row.dedupeKey,
     proactive: row.proactive,
+    request: row.request,
+    postSource: row.postSource,
+    contactEpoch: creator?.contactEpoch,
     awaitingAnswer: row.awaitingAnswer,
     turnId: row.turnId,
+    answering: row.answering,
     ts: row.ts,
   });
+
+  // Reserve before queueing. A later delivery moves the timestamp forward and a held send releases it.
+  if (creator && row.proactive && !row.request && !isSetup(row.kind) && (row.surface === "telegram" || row.surface === "imessage")) {
+    const starts = await liveStarts(ctx, creator);
+    await ctx.db.patch(creator._id, { attentionStarts: [...starts.slice(-7), { id: messageId, ts: row.ts }] });
+  }
 
   // §3 budgets: a proactive message counts on the creator's day; a reply never does.
   if (row.proactive) {
@@ -268,6 +288,46 @@ async function writeOutbound(
   return messageId;
 }
 
+function legacyDealsMessage(m: {proactive?:boolean;kind?:string;dedupeKey?:string}): boolean {
+  return (!!m.proactive && (m.kind === "deal" || m.kind === "partnership"))
+    || /^(?:partner-review|partner-preflight|partner-send-result|gmail-connected):/.test(m.dedupeKey ?? "");
+}
+
+/** The writer or the phone queue may have waited for hours. Recheck the
+ * exact observation without reading a vendor or storing account details. */
+async function currentPost(ctx:MutationCtx,c:Doc<"creators">,
+  m:Pick<Doc<"messages">,"kind"|"postSource"|"links"|"answering"|"ideaId"|"dedupeKey">) {
+  const source=m.postSource;
+  if (!source) {
+    if (!c.beta) return true;
+    if (m.kind==="explain") return false;
+    // The category alone is also used for generic check-ins. The editor
+    // always attaches its daily pick key and the exact linked post.
+    if (m.kind==="post_read" && (m.links?.length || m.dedupeKey?.startsWith("pick:"))) return false;
+    // A pre-rollout Scout idea can be unrelated to their own TikTok.
+    if (m.kind==="scout" && m.ideaId) {
+      const idea=await ctx.db.get(m.ideaId);
+      if (!idea || idea.creatorId!==c._id || idea.features?.source==="win") return false;
+      if (idea.signalId && !idea.features?.source) {
+        const signal=await ctx.db.get(idea.signalId);
+        if (!signal || signal.creatorId!==c._id || signal.kind==="win") return false;
+      }
+    }
+    return true;
+  }
+  if (m.kind==="explain") {
+    const handle=handleOf(c.handles.tiktok);
+    if (!handle || !m.answering) return false;
+    const state=await ctx.runQuery(internal.agent.opinion.verifyOwner,{request:{
+      creatorId:c._id,messageId:m.answering,postId:source.postId,
+      url:"https://www.tiktok.com/@"+handle+"/video/"+source.postId,
+    }});
+    return !!state?.pilot && state.revision===source.revision;
+  }
+  if ((m.kind!=="scout" && m.kind!=="post_read") || m.links?.length!==1) return false;
+  return currentReadback(ctx,c,source,m.kind==="scout"?"win":"post_read",m.links[0]);
+}
+
 export const send = internalMutation({
   args: {
     creatorId: v.id("creators"),
@@ -275,6 +335,8 @@ export const send = internalMutation({
     body: v.string(),
     dedupeKey: v.string(),
     proactive: v.optional(v.boolean()),
+    request: v.optional(requestedContact),
+    postSource: v.optional(postSource),
     /**
      * ⭐ Marks this as the one outstanding question. `receiveInbound` closes it
      * on the founder's next message — and, for the weekly report, reads their
@@ -316,15 +378,30 @@ export const send = internalMutation({
       )
       .first();
     if (existing) return { messageId: existing._id, sent: false };
+    // Pilot searches live in Deals. Only direct answers go through Messages.
+    if (legacyDealsMessage(args) && (await ctx.db.get(args.creatorId))?.beta) {
+      return { messageId: null, sent: false, held: "pilot opportunities are in the app" };
+    }
     if (args.answering && !args.proactive && (await replySuperseded(ctx, args.answering, args.ts ?? Date.now()))) {
       console.log(`[messages] held ${args.kind ?? "reply"} for ${args.creatorId}: they wrote again; the newer turn answers the burst`);
       return { messageId: null, sent: false, held: "superseded by their newer message" };
+    }
+    if (!args.proactive && args.surface !== "system" && args.surface !== "web") {
+      const owner = await ctx.db.get(args.creatorId);
+      if (!owner || owner.plan.status === "deleting") return { messageId: null, sent: false, held: "account unavailable" };
+      if (owner.channel.optedOutAt !== undefined && args.kind !== "reply") return { messageId: null, sent: false, held: "they opted out" };
+      if (args.answering) {
+        const input = await ctx.db.get(args.answering);
+        if (!input || input.creatorId !== args.creatorId || input.direction !== "in" || input.withdrawnAt ||
+          (input.surface === "imessage" && (input.contactEpoch ?? 0) !== (owner.contactEpoch ?? 0)))
+          return { messageId: null, sent: false, held: "reply no longer current" };
+      }
     }
     if (args.capped && args.proactive) {
       const now = args.ts ?? Date.now();
       const tz = ((await ctx.db.get(args.creatorId)) as Doc<"creators"> | null)?.timezone ?? "UTC";
       const today = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", args.creatorId).gte("ts", dayScanFloor(now))).collect()) as Doc<"messages">[];
-      const spent = today.filter((m) => countsTowardCap(m) && isSameDayInZone(m.ts, now, tz)).length;
+      const spent = today.filter((m) => !m.withdrawnAt && countsTowardCap(m) && isSameDayInZone(m.ts, now, tz)).length;
       if (spent >= THRESHOLDS.dailyMessageCap) {
         console.warn(`[messages] held ${args.kind ?? "message"} for ${args.creatorId}: daily cap (${THRESHOLDS.dailyMessageCap}) reached`);
         return { messageId: null, sent: false, held: `daily cap (${THRESHOLDS.dailyMessageCap}) reached` };
@@ -337,57 +414,21 @@ export const send = internalMutation({
       const now = args.ts ?? Date.now();
       const tz = ((await ctx.db.get(args.creatorId)) as Doc<"creators"> | null)?.timezone ?? "UTC";
       const recent = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", args.creatorId).gte("ts", dayScanFloor(now))).collect()) as Doc<"messages">[];
-      if (recent.some((m) => m.direction === "out" && m.proactive && m.kind === "partnership" && isSameDayInZone(m.ts, now, tz))) {
+      if (recent.some((m) => m.direction === "out" && m.proactive && !m.withdrawnAt && m.kind === "partnership" && isSameDayInZone(m.ts, now, tz))) {
         return { messageId: null, sent: false, held: "one partnerships text a day" };
       }
     }
-    // Their pause (STOP), held here for every proactive text so no path can forget it (2026-10-06).
     if (args.proactive && args.surface !== "system" && args.surface !== "web") {
-      const c = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
-      if (c && pausedByThem(c)) return { messageId: null, sent: false, held: "they asked her to stop texting first" };
-      // "hold on" (core/burst): nothing of hers starts until they write again.
-      if (c?.hushedAt) {
-        const lastIn = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", args.creatorId).gt("ts", c.hushedAt!)).filter((q) => q.eq(q.field("direction"), "in")).first()) as Doc<"messages"> | null;
-        if (hushed(c, lastIn?.ts ?? null, args.ts ?? Date.now())) return { messageId: null, sent: false, held: "they said hold on" };
-      }
-    }
-    // Quiet hours, held here for every proactive text (2026-10-01): before, only the scout's rails checked
-    // them, so a 1am signup's first plan would have gone at 1:20. A text into a conversation they're in
-    // right now (they wrote in the last half hour) still goes: they're up, and it's what they asked for.
-    if (args.proactive && args.surface !== "system" && args.surface !== "web" && (await quietFor(ctx, args.creatorId, args.ts ?? Date.now())).quiet) {
-      return { messageId: null, sent: false, held: "quiet hours" };
-    }
-    // X1: on a phone number, Linq's chat health and the silence ladder (core/phoneRail.ts) hold proactive
-    // texts here, beside the cap, so no caller can skip them. A reply to them always goes.
-    if (args.proactive && args.surface !== "system" && args.surface !== "web") {
-      const held = await phoneHold(ctx, args.creatorId, args.kind, args.ts ?? Date.now());
-      if (held) {
-        console.warn(`[messages] held ${args.kind ?? "message"} for ${args.creatorId} (phone rail): ${held}`);
-        return { messageId: null, sent: false, held: `phone rail: ${held}` };
-      }
-    }
-    // Last of the holds, so a hard reason (opted out, quiet hours) is the one reported.
-    // When she texts first (core/reachOut, 2026-10-09): every proactive text has a lane and each lane a
-    // budget, held here so no path can skip it. What they asked for is never held by this.
-    if (args.proactive && args.surface !== "system" && args.surface !== "web") {
-      const now = args.ts ?? Date.now();
-      const c = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
-      if (c) {
-        // Three weeks: enough to see a weekly rhythm into silence (core/reachOut).
-        const recent = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", args.creatorId).gte("ts", now - 21 * 86_400_000)).collect()) as Doc<"messages">[];
-        const sent = recent.filter((m) => m.direction === "out" && m.proactive === true && !m.withdrawnAt).map((m) => ({ ts: m.ts, kind: m.kind }));
-        const lastIn = recent.filter((m) => m.direction === "in" && m.kind !== "optout").reduce<number | null>((x, m) => (x === null || m.ts > x ? m.ts : x), null);
-        const held = reachOutHold({ kind: args.kind, now, timezone: c.timezone, pairedAt: c.channel.pairedAt, pace: c.textFirstPace, sent, lastInboundAt: lastIn });
-        if (held) {
-          console.log(`[messages] held ${args.kind ?? "message"} for ${args.creatorId}: ${held}`);
-          return { messageId: null, sent: false, held };
-        }
-      }
+      const c = await ctx.db.get(args.creatorId);
+      const held = c ? await startRule(ctx, c, args, args.ts ?? Date.now()) : "creator not found";
+      if (held) return { messageId: null, sent: false, held };
     }
     // A person never receives a JSON envelope. Unwrapped here, or refused loudly.
     const envelope = unwrapModelEnvelope(args.body);
     if (envelope.unwrapped) console.error(`[messages] unwrapped a JSON envelope for ${args.kind ?? "message"} ${args.dedupeKey}; the caller sent the raw model output`);
-    const body = envelope.text;
+    const promisesAnEdit = claimsVideoWork(envelope.text);
+    if (promisesAnEdit && args.proactive) return { messageId:null, sent:false, held:"unavailable video action" };
+    const body = promisesAnEdit ? VIDEO_ADVICE_ONLY : envelope.text;
 
     // ⭐ One writer — the plain-language guard and the delivery job both live
     // in `writeOutbound`. `askFounder` skipped this block entirely when it was
@@ -398,6 +439,10 @@ export const send = internalMutation({
      * it, so a creator on a phone number never gets a row that claims Telegram.
      */
     const owner = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
+    if ((args.postSource || (owner?.beta && (args.kind==="post_read" || args.kind==="explain"))) &&
+        (!owner || !await currentPost(ctx,owner,args))) {
+      return {messageId:null,sent:false,held:"post access changed"};
+    }
     const surface = args.surface === "system" || args.surface === "web" ? args.surface : owner?.channel.kind === "imessage" ? "imessage" : "telegram";
     const messageId = await writeOutbound(ctx, {
       creatorId: args.creatorId,
@@ -405,8 +450,11 @@ export const send = internalMutation({
       body,
       dedupeKey: args.dedupeKey,
       proactive: args.proactive,
+      request: args.request,
+      postSource: args.postSource,
       awaitingAnswer: args.awaitingAnswer,
       turnId: args.turnId,
+      answering: args.answering,
       ts: args.ts ?? Date.now(),
       // Found by the simulated-day test: these five were accepted and dropped, so every
       // scout message was stored with no kind, no buttons and no links.
@@ -447,18 +495,72 @@ export const startHeld = internalQuery({
   args: { creatorId: v.id("creators"), kind: v.string(), now: v.number() },
   handler: async (ctx, a): Promise<string | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    if (!c) return "creator not found";
-    if (pausedByThem(c)) return "they asked her to stop texting first";
-    const recent = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", a.creatorId).gte("ts", a.now - 21 * 86_400_000)).collect()) as Doc<"messages">[];
-    const lastIn = recent.filter((m) => m.direction === "in" && m.kind !== "optout").reduce<number | null>((x, m) => (x === null || m.ts > x ? m.ts : x), null);
-    if (c.hushedAt && hushed(c, lastIn, a.now)) return "they said hold on";
-    if ((await quietFor(ctx, a.creatorId, a.now)).quiet) return "quiet hours";
-    const sent = recent.filter((m) => m.direction === "out" && m.proactive === true && !m.withdrawnAt).map((m) => ({ ts: m.ts, kind: m.kind }));
-    return reachOutHold({ kind: a.kind, now: a.now, timezone: c.timezone, pairedAt: c.channel.pairedAt, pace: c.textFirstPace, sent, lastInboundAt: lastIn });
+    return c ? await startRule(ctx, c, a, a.now) : "creator not found";
   },
 });
 
-/** The phone rail's inputs, from rows (bounded: two weeks of their messages). Null means send. */
+/** One decision at preview, admission, and right before an external send. */
+async function startRule(ctx: QueryCtx, c: Doc<"creators">, a: Contact, now: number, dispatching?: Doc<"messages">) {
+  if (c.channel.optedOutAt !== undefined) return "phone rail: they opted out until an explicit resume";
+  if (pausedByThem(c)) return "they asked her to stop texting first";
+  if (c.plan.status === "deleting") return "deleting";
+  if (paceOf(c) && !validHours(c.quietHours, c.timezone)) return "check quiet hours";
+  if (c.hushedAt) {
+    const last = await ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId", c._id).gt("ts", c.hushedAt!))
+      .filter(q => q.and(q.eq(q.field("direction"), "in"), q.or(q.eq(q.field("kind"), "inbound"), q.eq(q.field("kind"), "file")))).first();
+    if (hushed(c, last?.ts ?? null, now)) return "they said hold on";
+  }
+  if ((await quietFor(ctx, c._id, now)).quiet) return "quiet hours";
+  const phone = await phoneHold(ctx, c._id, a.kind, now, dispatching?._id);
+  if (phone) return "phone rail: " + phone;
+  if (paceOf(c)) return await attentionHold(ctx, c, a, now, dispatching);
+  if (dispatching) return null; // Legacy cadence already charged its slot at admission.
+  const recent = await ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId", c._id).gte("ts", now - 21 * 86_400_000)).collect();
+  const sent = recent.filter(m => m.direction === "out" && m.proactive === true && !m.withdrawnAt);
+  const lastIn = recent.filter(m => m.direction === "in" && m.kind !== "optout").at(-1)?.ts;
+  return reachOutHold({ kind: a.kind, now, timezone: c.timezone, pairedAt: c.channel.pairedAt, pace: c.textFirstPace, sent, lastInboundAt: lastIn });
+}
+
+/**
+ * Run at the transport for each bubble or album, including retries. A hold is terminal. Never send
+ * missed check-ins in a batch after a pause. An acknowledged external request cannot be recalled.
+ */
+export const beforePart = internalMutation({
+  args: { messageId: v.id("messages"), phone: v.optional(v.string()), chatId: v.optional(v.string()), partial: v.boolean(), sentTextCount: v.optional(v.number()) },
+  handler: async (ctx, a): Promise<string | null> => {
+    const m = await ctx.db.get(a.messageId);
+    if (!m || m.direction !== "out" || m.deliveredAt !== undefined || m.withdrawnAt !== undefined || m.failedReceiptAt !== undefined) return "already handled";
+    const c = await ctx.db.get(m.creatorId);
+    const now = Date.now();
+    const reason = !c || c.plan.status === "deleting" ? "account unavailable"
+      : !betaPermission(c) ? "assistant permission paused"
+      : c.beta && legacyDealsMessage(m) ? "pilot opportunities are in the app"
+      : (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ? "contact permission changed"
+      : a.phone && (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage") ? "phone pairing changed"
+      : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"
+      : c.beta && m.kind === "hello" && !m.proactive && await staleFirstText(ctx, c, m, now) ? "opening has passed"
+      : await interruptedReply(ctx, m) ? "a newer message interrupted this reply"
+      : m.postSource && c.channel.optedOutAt!==undefined ? "they opted out"
+      : !await currentPost(ctx,c,m) ? "post access changed"
+      : c.beta && m.kind === "review" ? (await pilotWeeklyHold(ctx, c, m, now)) ?? (await startRule(ctx, c, m, now, m))
+      : m.proactive ? await startRule(ctx, c, m, now, m) : null;
+    if (reason) {
+      // Preserve the evidence of a previous ambiguous transport failure. When the
+      // first bubble did land, keep only its real text in history and future prompts.
+      const delivered = a.partial && ((m.answering && m.kind === "reply") || m.postSource) && (a.sentTextCount ?? 0) > 0
+        ? splitParts(m.body).slice(0, a.sentTextCount).join("\n")
+        : null;
+      await ctx.db.patch(m._id, {
+        heldReason: reason, awaitingAnswer: false,
+        ...(a.partial ? { deliveredAt: now, deliveryError: undefined } : { withdrawnAt: now }),
+        ...(delivered && delivered !== m.body ? { body: delivered, buttons: undefined } : {}),
+        ...(m.postSource && reason==="post access changed" ? {memoryExcludedAt:now,links:undefined,buttons:undefined} : {}),
+      });
+    }
+    return reason;
+  },
+});
+
 /** Is it their quiet hours, with no live conversation? And when do they end. One definition, used by send and by callers that must wait for morning. */
 export async function quietFor(ctx: QueryCtx | MutationCtx, creatorId: Id<"creators">, now: number): Promise<{ quiet: boolean; endsAt: number }> {
   const c = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
@@ -476,11 +578,11 @@ export const quietNow = internalQuery({
   handler: async (ctx, a): Promise<{ quiet: boolean; endsAt: number }> => await quietFor(ctx, a.creatorId, a.now),
 });
 
-async function phoneHold(ctx: MutationCtx, creatorId: Id<"creators">, kind: string | undefined, now: number): Promise<string | null> {
+async function phoneHold(ctx: QueryCtx, creatorId: Id<"creators">, kind: string | undefined, now: number, exclude?: Id<"messages">): Promise<string | null> {
   const c = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
   if (!c || c.channel.kind !== "imessage") return null;
   const rows = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", creatorId).gte("ts", dayScanFloor(now))).collect()) as Doc<"messages">[];
-  const proactiveToday = rows.filter((m) => m.direction === "out" && m.proactive && isSameDayInZone(m.ts, now, c.timezone)).length;
+  const proactiveToday = rows.filter((m) => m._id !== exclude && !m.withdrawnAt && m.direction === "out" && m.proactive && isSameDayInZone(m.ts, now, c.timezone)).length;
   const lineRow = c.channel.line ? await ctx.db.query("syncState").withIndex("by_key", (q) => q.eq("key", `linq:line:${c.channel.line}`)).unique() : null;
   const lineState = lineRow ? (JSON.parse(lineRow.value) as { status: string | null; reputation: string | null }) : null;
   return phoneRailHold({ now, kind, health: c.channel.health, lineState, optedOutAt: c.channel.optedOutAt, proactiveToday });
@@ -526,9 +628,6 @@ export const askFounder = internalMutation({
     if (open && !args.supersede) {
       return { messageId: null, asked: false, blockedBy: open._id };
     }
-    if (open && args.supersede) {
-      await ctx.db.patch(open._id, { awaitingAnswer: false });
-    }
 
     // Still deduped: an unanswered question that gets re-triggered by a cron
     // must not be asked twice.
@@ -540,31 +639,12 @@ export const askFounder = internalMutation({
       .first();
     if (existing) return { messageId: existing._id, asked: false };
 
-    /**
-     * ⚠️ This used to `ctx.db.insert` directly, and that was two bugs.
-     *
-     * `send`'s comment claims *"every outbound message funnels through this
-     * function, which makes it the only place a guard can be complete."* This
-     * one didn't, so it got **neither** the plain-language guard **nor** the
-     * `deliver_message` job — meaning every question she has ever asked was
-     * written to the table and never sent to Telegram at all.
-     *
-     * Caught 2026-08-06 by watching a real row: a draft question was created
-     * with `awaitingAnswer: true` and `deliveredAt: null`, and nothing was
-     * ever going to move it, because delivery is enqueued and no job existed.
-     *
-     * Now both paths share one writer, so the claim in that comment is true.
-     */
-    const messageId = await writeOutbound(ctx, {
-      creatorId: args.creatorId,
-      surface: args.surface,
-      body: args.body,
-      dedupeKey: args.dedupeKey,
-      proactive: true,
-      awaitingAnswer: true,
-      ts: args.ts ?? Date.now(),
+    const r = await ctx.runMutation(internal.core.messages.send, {
+      creatorId: args.creatorId, surface: args.surface, body: args.body, dedupeKey: args.dedupeKey,
+      proactive: true, awaitingAnswer: true, ts: args.ts ?? Date.now(),
     });
-    return { messageId, asked: true };
+    if (r.sent && open && args.supersede) await ctx.db.patch(open._id, { awaitingAnswer: false });
+    return { messageId: r.messageId, asked: r.sent };
   },
 });
 
@@ -791,3 +871,13 @@ export const exists = internalQuery({
   handler: async (ctx, a): Promise<boolean> =>
     Boolean(await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", a.creatorId).eq("dedupeKey", a.dedupeKey)).first()),
 });
+
+// A pairing response is requested, so it can answer a late-night signup.
+// Never deliver a delayed opener over a real conversation or after a pause.
+async function staleFirstText(ctx: QueryCtx, creator: Doc<"creators">, message: Doc<"messages">, now: number) {
+  if (pausedByThem(creator) || creator.channel.optedOutAt !== undefined || now - message.ts > 5 * 60_000) return true;
+  const rows = await ctx.db.query("messages").withIndex("by_creator_and_ts", q =>
+    q.eq("creatorId", creator._id)).order("desc").take(12);
+  return rows.some(row => row._creationTime > message._creationTime && !row.withdrawnAt &&
+    (row.direction === "in" && row.kind !== "pairing" || row.direction === "out" && row.kind === "reply"));
+}

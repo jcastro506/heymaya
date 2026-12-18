@@ -5,12 +5,16 @@
  * validated by Zod before it is written. The job enqueues `first_read` at the end.
  */
 
+import { normalizeHandle } from "../reads/key";
+import { connectionFor, handleOf, removedPost } from "../connections/access";
+import { visiblePost } from "../taste/evidence";
+import { freshConnected } from "../connections/numbers";
 import { EXPERT_READ, evidenceOf } from "./evidence";
 import { enabledPlatforms } from "../config/platforms";
 import { v } from "convex/values";
 import { coverKey, rememberMedia } from "../media";
 import { appendHistory, normalsByPlatform, multipleFor } from "../core/normal";
-import { internalAction, internalQuery, type MutationCtx } from "../_generated/server";
+import { internalAction, internalQuery, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -55,7 +59,16 @@ async function sameUrlRow(ctx: MutationCtx, creatorId: Id<"creators">, platform:
 export const upsertOwnPosts = internalMutation({
   args: { creatorId: v.id("creators"), posts: v.any(), now: v.number(), handle: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ inserted: number; total: number; insertedIds: Id<"ownPosts">[] }> => {
-    const posts = a.posts as PostIn[];
+    const owner=await ctx.db.get(a.creatorId);
+    const conn = await connectionFor(ctx, a.creatorId);
+    if(!owner || owner.plan.status==="deleting" || conn?.zernioCleanupPending || !Array.isArray(a.posts) ||
+      (a.handle && normalizeHandle(owner.handles.tiktok??"")!==normalizeHandle(a.handle)))
+      return {inserted:0,total:0,insertedIds:[]};
+    const posts = (a.posts as PostIn[]).filter(p => {
+      if (!p?.postId || !p.metrics || (p.platform === "tiktok" && removedPost(conn, p.postId))) return false;
+      const postOwner = typeof p.url === "string" ? handleOf(p.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([^/]+)\//i)?.[1]) : undefined;
+      return !postOwner || !a.handle || postOwner === handleOf(a.handle);
+    });
     // Covers for both platforms, kept once (convex/media.ts); the read already carried them.
     await rememberMedia(ctx, posts.filter((p) => p.postId && p.thumbnailUrl).map((p) => ({ platform: p.platform, kind: "cover" as const, key: coverKey(p.platform, p.url, p.postId) ?? p.postId, url: p.thumbnailUrl! })));
     let inserted = 0;
@@ -66,20 +79,25 @@ export const upsertOwnPosts = internalMutation({
         .query("ownPosts")
         .withIndex("by_creator_post", (q) => q.eq("creatorId", a.creatorId).eq("platform", p.platform).eq("postId", p.postId))
         .first();
-      const metrics = {
-        views: p.metrics.viewCount ?? 0,
-        likes: p.metrics.likeCount ?? 0,
-        comments: p.metrics.commentCount ?? 0,
-        shares: p.metrics.shareCount ?? 0,
-        saves: p.metrics.saveCount ?? undefined,
-      };
+      // A fresh public observation needs its own complete base. A private count
+      // cannot fill a hole in it or stand in for evidence the post is public.
+      const complete = [p.metrics.viewCount,p.metrics.likeCount,p.metrics.commentCount,p.metrics.shareCount]
+        .every(n=>typeof n==="number" && Number.isSafeInteger(n) && n>=0);
+      const metrics = complete ? {
+        views: p.metrics.viewCount!,
+        likes: p.metrics.likeCount!,
+        comments: p.metrics.commentCount!,
+        shares: p.metrics.shareCount!,
+        saves: Number.isSafeInteger(p.metrics.saveCount) && p.metrics.saveCount! >= 0 ? p.metrics.saveCount! : undefined,
+      } : null;
       if (existing) {
         // The read's shape can be corrected after the row was first written (a photo that
         // was called a video); identity-level facts follow the latest read, numbers too.
+        if(existing.metricsAsOf>a.now) continue;
+        const update=existing.metricsAsOf<a.now && (existing.source==="zernio" || existing.source==="scrape");
         await ctx.db.patch(existing._id, {
-          metrics,
-          metricsAsOf: a.now,
-          history: appendHistory(existing.history, { at: a.now, views: metrics.views }),
+          ...(update && metrics ? {metrics, source:"scrape" as const, metricsAsOf:a.now,
+            history:appendHistory(existing.history,{at:a.now,views:metrics.views})}:{}),
           contentType: p.mediaType === "carousel" ? "carousel" : p.mediaType === "image" ? "photo" : "video",
           ...(p.videoDurationSec ? { durationSec: p.videoDurationSec } : {}),
         });
@@ -101,10 +119,11 @@ export const upsertOwnPosts = internalMutation({
           durationSec: p.videoDurationSec ?? byUrl.durationSec,
           caption: p.caption ?? byUrl.caption,
           hashtags: (p.caption ?? "").match(/#[\p{L}\p{N}_]+/gu)?.map((h) => h.slice(1).toLowerCase()) ?? byUrl.hashtags,
-          ...(byUrl.source === "zernio" && byUrl.connected ? {} : { metrics, metricsAsOf: a.now }),
+          ...(byUrl.metricsAsOf>=a.now || !metrics || !["scrape","zernio"].includes(byUrl.source) ? {} : { metrics, source:"scrape" as const, metricsAsOf:a.now }),
         });
         continue;
       }
+      if (!metrics) continue;
       insertedIds.push(await ctx.db.insert("ownPosts", {
         history: [{ at: a.now, views: metrics.views }],
         creatorId: a.creatorId,
@@ -127,6 +146,20 @@ export const upsertOwnPosts = internalMutation({
   },
 });
 
+/** Keep removed, unauthorized and stale owner-only results out of both the
+ * denominator and the next dossier. Public evidence stays usable independently. */
+async function catalogueRows(ctx: Pick<QueryCtx,"db">, creatorId: Id<"creators">, now: number) {
+  const creator = await ctx.db.get(creatorId);
+  if (!creator || creator.plan.status === "deleting") return [];
+  const allowed = await visiblePost(ctx, creator);
+  const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", creatorId)).order("desc").collect();
+  return rows.flatMap(row => {
+    const post = allowed(row);
+    if (!post || (post.source === "zernio" && (!post.connected || !freshConnected(post.connected, now)))) return [];
+    return [post];
+  });
+}
+
 /**
  * Every post's multiple against their settled normal on its own platform (core/normal.ts, the
  * one definition). `baseline` reports the normal of the platform they post most on.
@@ -134,9 +167,9 @@ export const upsertOwnPosts = internalMutation({
 export const computeMultiples = internalMutation({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ baseline: number | null; posts: number }> => {
-    const rows = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").collect()) as Doc<"ownPosts">[];
-    if (rows.length === 0) return { baseline: null, posts: 0 };
     const now = Date.now();
+    const rows = await catalogueRows(ctx, a.creatorId, now);
+    if (rows.length === 0) return { baseline: null, posts: 0 };
     const normals = normalsByPlatform(rows, now);
     for (const r of rows) {
       const m = multipleFor(r, normals);
@@ -152,12 +185,16 @@ export const computeMultiples = internalMutation({
 export const ownPostsFor = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<Doc<"ownPosts">[]> =>
-    (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").collect()) as Doc<"ownPosts">[],
+    await catalogueRows(ctx, a.creatorId, Date.now()),
 });
 
 export const storeTranscript = internalMutation({
   args: { ownPostId: v.id("ownPosts"), transcript: v.string(), sample: v.array(v.string()) },
   handler: async (ctx, a): Promise<null> => {
+    const post = await ctx.db.get(a.ownPostId);
+    if (!post) return null;
+    const creator = await ctx.db.get(post.creatorId);
+    if (!creator || !(await visiblePost(ctx, creator))(post)) return null;
     await ctx.db.patch(a.ownPostId, { transcript: a.transcript, sample: a.sample });
     return null;
   },
@@ -207,39 +244,33 @@ export const run = internalAction({
     const creator = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: args.creatorId });
     const transcriptCap = Math.max(0, Math.min(TRANSCRIPT_CAP, args.transcriptCap ?? TRANSCRIPT_CAP));
     if (!creator) return { ok: false, reason: "creator not found" };
-    const now = Date.now();
     const platforms = enabledPlatforms().filter((p) => creator.handles[p]);
     if (platforms.length === 0) return { ok: false, reason: "no handles to read" };
 
-    // Pass one: the catalogue. Popular first so the all-time top posts are in the set, then latest.
+    // A public read is one recent page. Rank examples within the observed sample only.
     const readFrom = { tiktokPosts: 0, instagramPosts: 0, transcripts: 0, watched: 0, sampledFromHistory: false };
     for (const platform of platforms) {
       const current: Doc<"creators"> | null = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: creator._id });
       if (!current || (current.plan as { status: string }).status === "deleting") return { ok: false, reason: "creator is deleting" };
       const handle = creator.handles[platform]!;
-      for (const sort of ["popular", "latest"] as const) {
-        const beforeRead: Doc<"creators"> | null = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: creator._id });
-        if (!beforeRead || (beforeRead.plan as { status: string }).status === "deleting") return { ok: false, reason: "creator is deleting" };
-        try {
-          const r = await ctx.runAction(internal.reads.read.read, {
-            kind: "account.posts",
-            params: { platform, handle, sort, slot: "onboarding" },
-            creatorId: creator._id,
-          });
-          const posts = (Array.isArray(r.value) ? r.value : []) as PostIn[];
-          const { inserted } = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: creator._id, posts, now, handle });
-          if (platform === "tiktok") readFrom.tiktokPosts += inserted;
-          else readFrom.instagramPosts += inserted;
-        } catch (err) {
-          console.error(`[ingest] ${platform}/${sort} read failed: ${String(err)}`);
-        }
+      try {
+        const r = await ctx.runAction(internal.reads.read.read, {
+          kind:"account.posts", params:{platform,handle,sort:"latest",slot:"onboarding"}, creatorId:creator._id,
+        });
+        const posts = (Array.isArray(r.value) ? r.value : []) as PostIn[];
+        const {inserted}=await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts,
+          {creatorId:creator._id,posts,now:r.fetchedAt,handle});
+        if (platform==="tiktok") readFrom.tiktokPosts+=inserted;
+        else readFrom.instagramPosts+=inserted;
+      } catch(err) {
+        console.error(`[ingest] ${platform} recent posts read failed: ${String(err)}`);
       }
     }
     // A connected account carries their whole recent history with saves and shares, at no read cost: pull it
     // before she forms her view, so she reads months, not the last few weeks (2026-11-04: a tester's read saw
     // ten posts, all from one Halloween-heavy month, and missed the series that never missed).
     try { await ctx.runAction(internal.connections.sync.bootstrap, { creatorId: creator._id }); } catch (err) { console.error(`[ingest] connected history failed: ${String(err).slice(0, 160)}`); }
-    const { baseline, posts } = await ctx.runMutation(internal.onboarding.ingest.computeMultiples, { creatorId: creator._id });
+    const { posts } = await ctx.runMutation(internal.onboarding.ingest.computeMultiples, { creatorId: creator._id });
     const mode: "full" | "thin" | "newCreator" = posts <= 4 ? "newCreator" : posts <= 30 ? "thin" : "full";
 
     // Pass two: transcripts for the sample.
@@ -268,19 +299,16 @@ export const run = internalAction({
     readFrom.transcripts = transcribed;
 
     // Pass three: watch the sample (Gemini, one post per call). Degrades per post, never blocks.
-    let cards: Array<{ postId: string; depth: string; card: unknown }> = [];
     try {
       const beforeWatch = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: creator._id });
       if (!beforeWatch || (beforeWatch.plan as { status: string }).status === "deleting") return { ok: false, reason: "creator is deleting" };
       const w = await ctx.runAction(internal.onboarding.watch.run, { creatorId: creator._id, ...(args.watchCap !== undefined ? { max: args.watchCap } : {}) });
       readFrom.watched = w.watched;
-      const reads = await ctx.runQuery(internal.onboarding.watch.readsFor, { creatorId: creator._id });
-      cards = reads.map((r) => ({ postId: (r.card as { postId?: string })?.postId ?? "", depth: r.depth, card: r.card }));
     } catch (err) {
       console.error(`[ingest] watch pass failed: ${String(err)}`);
     }
 
-    const synth = await ctx.runAction(internal.onboarding.ingest.synthesize, { creatorId: creator._id, mode, readFrom, reason: "onboarding" });
+    const synth = await ctx.runAction(internal.onboarding.ingest.synthesize, { creatorId: creator._id, mode, readFrom, reason: "onboarding", expectedEpoch:creator.memoryEpoch ?? 0 });
     if (!synth.ok) return synth;
     // Sprint 4f: what their posts are about, grouped, before she speaks. A failure here
     // must not cost them the first message; the read is retried by the weekly rewrite.
@@ -314,19 +342,22 @@ export const run = internalAction({
  */
 export const synthesize = internalAction({
   // `said`: their own words, when a correction is why this runs (onboarding/redirect).
-  args: { creatorId: v.id("creators"), mode: v.optional(v.union(v.literal("full"), v.literal("thin"), v.literal("newCreator"))), readFrom: v.optional(v.any()), reason: v.union(v.literal("onboarding"), v.literal("weekly"), v.literal("correction")), said: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), mode: v.optional(v.union(v.literal("full"), v.literal("thin"), v.literal("newCreator"))), readFrom: v.optional(v.any()), reason: v.union(v.literal("onboarding"), v.literal("weekly"), v.literal("correction")), expectedEpoch:v.optional(v.number()), said: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
     const creator = await ctx.runQuery(internal.onboarding.ingest.creatorHandles, { creatorId: args.creatorId });
     if (!creator) return { ok: false, reason: "creator not found" };
+    if (creator.plan.status==="deleting" || (args.expectedEpoch!==undefined && args.expectedEpoch!==(creator.memoryEpoch??0)))
+      return {ok:false,reason:"creator memory changed"};
     const learn = await ctx.runQuery(internal.onboarding.ingest.learnInputs, { creatorId: creator._id });
     if (!learn) return { ok: false, reason: "creator not found" };
-    const fresh = await ctx.runQuery(internal.onboarding.ingest.ownPostsFor, { creatorId: creator._id });
+    const fresh = (await ctx.runQuery(internal.onboarding.ingest.ownPostsFor, { creatorId: creator._id })).filter(p=>p.promotedAt===undefined);
+    const eligible = new Set(fresh.map(p=>p._id));
     const posts = fresh.length;
     const mode: "full" | "thin" | "newCreator" = args.mode ?? (posts <= 4 ? "newCreator" : posts <= 30 ? "thin" : "full");
     const views = fresh.slice(0, 20).map((r) => r.metrics.views).sort((x, y) => x - y);
     const baseline = views.length >= 5 ? views[Math.floor(views.length / 2)] : null;
     const reads = await ctx.runQuery(internal.onboarding.watch.readsFor, { creatorId: creator._id });
-    const cards = reads.map((r) => ({ postId: (r.card as { postId?: string })?.postId ?? "", depth: r.depth, card: r.card }));
+    const cards = reads.filter(r=>eligible.has(r.ownPostId)).map((r) => ({ postId: (r.card as { postId?: string })?.postId ?? "", depth: r.depth, card: r.card }));
     // The honesty rules judge what is stored, not the onboarding counters (which a rewrite inherits, and which read 0 for Instagram-only accounts, live 2026-09-29).
     const facts = { postsRead: posts, watched: cards.filter((c) => c.depth === "watch").length };
     const readFrom = (args.readFrom as Record<string, unknown> | undefined) ?? (learn.dossier as { readFrom?: Record<string, unknown> } | null)?.readFrom ?? { tiktokPosts: 0, instagramPosts: 0, transcripts: 0, watched: cards.filter((c) => c.depth === "watch").length, sampledFromHistory: false };
@@ -392,7 +423,7 @@ export const learnInputs = internalQuery({
       dossier: c.dossier ?? null,
       dossierVersion: c.dossierVersion ?? 0,
       rules: directives.map((d) => d.verbatim),
-      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt).map((n) => n.text),
+      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint > Date.now())).map((n) => n.text),
       taste: summarize((c.affinities ?? []) as Affinity[], Date.now(), 6),
       postedIdeas: ideas.map((i) => (i.version as { hook?: string } | undefined)?.hook ?? clip(i.messageText, 80)),
     };

@@ -11,6 +11,7 @@ import { enabledPlatforms } from "../config/platforms";
 import { v } from "convex/values";
 import { internalAction, internalQuery, type QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
+import { connectionFor, kitEvidence } from "../connections/access";
 import type { Doc, Id } from "../_generated/dataModel";
 import { normalViews } from "../core/normal";
 import { dayKeyInZone } from "../core/cadence";
@@ -39,8 +40,9 @@ export async function readKit(ctx: QueryCtx, c: Doc<"creators">): Promise<MediaK
   {
     const a = { creatorId: c._id };
     const now = Date.now();
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
-    const snaps = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"followerSnapshots">[];
+    const imported = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(120)) as Doc<"ownPosts">[];
+    const counts = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"followerSnapshots">[];
+    const {posts, snapshots:snaps} = kitEvidence(c, await connectionFor(ctx,a.creatorId),imported,counts,now);
     const prof = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).unique()) as Doc<"partnershipProfiles"> | null;
     const p = Profile.parse(prof?.data ?? {});
     const platforms = enabledPlatforms().flatMap((platform) => {
@@ -50,7 +52,7 @@ export async function readKit(ctx: QueryCtx, c: Doc<"creators">): Promise<MediaK
       return [{
         platform,
         handle,
-        followers: snaps.find((s) => s.platform === platform)?.followers ?? null,
+        followers: snaps.find(s => s.platform === platform && s.at >= now - 7*86_400_000)?.followers ?? null,
         normalViews: normalViews(mine, platform, now)?.value ?? null,
         posts: mine.length,
         best: [...mine].filter((x) => now - x.createTime < 90 * 86_400_000).sort((x, y) => y.metrics.views - x.metrics.views).slice(0, 5).map((x) => ({ url: x.url, views: x.metrics.views, multiple: x.multiple ?? null, caption: x.caption.split("\n")[0].slice(0, 100) })),
@@ -89,7 +91,8 @@ export const offerInputs = internalQuery({
     const rows = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"partnershipOpportunities">[];
     const prof = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).unique()) as Doc<"partnershipProfiles"> | null;
     const p = Profile.parse(prof?.data ?? {});
-    return { open: partnershipsOpen(c) && !p.paused, known: rows.map((r) => ({ brandDomain: r.brandDomain, brand: (r.data as { brand?: string }).brand })), excluded: p.excludedBrands, timezone: c.timezone };
+    // A profile, an earlier discussion and a draft are never standing consent to look for offers.
+    return { open: partnershipsOpen(c) && !p.paused && !c.beta, known: rows.map((r) => ({ brandDomain: r.brandDomain, brand: (r.data as { brand?: string }).brand })), excluded: p.excludedBrands, timezone: c.timezone };
   },
 });
 

@@ -3,6 +3,7 @@
  * Every user-facing string literal is checked against the same internal-names list the server
  * uses before any message goes out, plus the product's own bans: "AI" (marketing rule), "baseline"
  * (her soul bans it to a human), and the two retired surfaces, Telegram and the web dashboard.
+ * Consent names the providers explicitly. Only the two shared disclosure constants are exempt.
  * Identifiers, SF Symbol names, URLs, Convex function names and patterns are not copy.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -49,13 +50,21 @@ describe("the app's copy (C1)", () => {
     expect(strings.some((s) => /She'll text you/.test(s.text))).toBe(true);
   });
 
-  it("no internal names, vendor names or banned words", () => {
+  it("no internal names, vendor names or banned words outside the AI permission disclosure", () => {
+    const handoff = "Maya/Features/Onboarding/PilotHandoff.swift";
+    const source = readFileSync(join(__dirname, "../../../apps/ios", handoff), "utf8").split("\n");
+    const disclosures = new Set([
+      'static let aiLabel = "Allow AI assistance"',
+      'static let aiDetails = "To reply, Maya shares your texts, clips you send, saved details and selected posts with Google Gemini and OpenRouter’s AI providers. She can make mistakes."',
+    ]);
     const offenders: string[] = [];
     for (const s of strings) {
+      if (s.file === handoff && disclosures.delete(source[s.line - 1].trim())) continue;
       for (const name of INTERNAL_NAMES) if (new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(s.text)) offenders.push(`${s.file}:${s.line} "${s.text}" names ${name}`);
       for (const [re, why] of BANNED) if (re.test(s.text)) offenders.push(`${s.file}:${s.line} "${s.text}": ${why}`);
     }
     expect(offenders).toEqual([]);
+    expect([...disclosures]).toEqual([]);
   });
 });
 

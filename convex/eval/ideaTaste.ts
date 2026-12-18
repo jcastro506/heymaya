@@ -6,16 +6,17 @@
  *
  *   dev:     npx convex run eval/ideaTaste:collect '{"runId":"fw-..."}' > items.json   (after a firstWeek run)
  *   staging: npx convex run eval/ideaTaste:importItems "$(cat items.json)"
- *   rate at /ops/taste?token=…  ·  results: eval/ideaTaste:results
+ *   sign in and rate at /ops/taste  ·  results: eval/ideaTaste:results
  */
 import { v } from "convex/values";
-import { internalAction, internalQuery, query } from "../_generated/server";
+import { internalAction, internalQuery, query, type QueryCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { judge } from "./judge";
+import { isOperator } from "../lib/operator";
 
 export const SUITE = "idea_taste";
 /** What can be wrong with an idea, in the operator's words. "Would film it" is the label itself. */
@@ -85,49 +86,66 @@ const itemV = v.object({ source: v.union(v.literal("maya"), v.literal("baseline"
 export const importItems = internalMutation({
   args: { batch: v.string(), items: v.array(itemV), accounts: v.optional(v.number()), failures: v.optional(v.array(v.string())) },
   handler: async (ctx, a): Promise<{ imported: number; skipped: string | null }> => {
-    const existing = (await ctx.db.query("evalRuns").withIndex("by_suite_at", (q) => q.eq("suite", SUITE)).collect()) as Doc<"evalRuns">[];
-    if (existing.some((e) => (e.trace as { batch?: string } | undefined)?.batch === a.batch)) return { imported: 0, skipped: "this batch is already here" };
+    if (!a.batch.trim() || a.batch.length > 150 || a.items.length > 200 ||
+        a.items.some(i => i.batch !== a.batch) || JSON.stringify(a.items).length > 600000)
+      throw new Error("Check the batch name and size before importing.");
+    const existing = await ctx.db.query("evalRuns").withIndex("by_suite_at", (q) => q.eq("suite", SUITE))
+      .order("desc").take(201);
+    if (existing.some((e) => curated(e) && e.trace?.batch === a.batch)) return { imported: 0, skipped: "this batch is already here" };
     // A fixed shuffle (by text hash) so the two sources are interleaved and the order gives nothing away.
     const hash = (s: string) => [...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
     const order = [...a.items].sort((x, y) => hash(x.text) - hash(y.text));
-    const now = Date.now();
+    const now = Math.max(Date.now(), (existing[0]?.at ?? 0) + 1);
     for (const [i, it] of order.entries()) {
-      await ctx.db.insert("evalRuns", { suite: SUITE, skill: "idea", text: it.text, checks: [], ...(it.judge ? { judge: it.judge } : {}), pass: true, trace: { source: it.source, account: it.account, evidence: it.evidence, fitWhy: it.fitWhy, batch: a.batch }, at: now + i });
+      await ctx.db.insert("evalRuns", { suite: SUITE, skill: "idea", text: it.text, checks: [], ...(it.judge ? { judge: it.judge } : {}), pass: true, trace: { curated: true, source: it.source, account: it.account, evidence: it.evidence, fitWhy: it.fitWhy, batch: a.batch }, at: now + i });
     }
     return { imported: order.length, skipped: null };
   },
 });
 
-const authed = (token: string) => Boolean(process.env.OPS_TOKEN) && token === process.env.OPS_TOKEN;
 type Trace = { source: "maya" | "baseline"; account: Account; evidence: string[]; fitWhy: string | null; batch: string };
 
-async function load(ctx: { db: { query: (t: never) => unknown } }) {
-  const db = ctx.db as unknown as { query: (t: string) => { withIndex: (i: string, f?: (q: { eq: (k: string, v: string) => unknown }) => unknown) => { collect: () => Promise<unknown[]> } } };
-  const items = (await db.query("evalRuns").withIndex("by_suite_at", (q) => q.eq("suite", SUITE)).collect()) as Doc<"evalRuns">[];
-  const labels = ((await db.query("evalLabels").withIndex("by_at").collect()) as Doc<"evalLabels">[]).filter((l) => l.skill === SUITE && l.evalRunId);
-  const byItem = new Map(labels.map((l) => [String(l.evalRunId), l]));
-  return { items, byItem };
+// Only manually imported comparison items are eligible. A matching suite
+// name alone cannot expose a creator, a message or a historical evaluation.
+function curated(i: Doc<"evalRuns">) {
+  return i.suite === SUITE && !i.creatorId && !i.messageId && i.trace?.curated === true &&
+    typeof i.trace?.batch === "string" && (i.trace.source === "maya" || i.trace.source === "baseline");
+}
+
+async function load(ctx: Pick<QueryCtx, "db">) {
+  const recent = await ctx.db.query("evalRuns").withIndex("by_suite_at", q => q.eq("suite", SUITE))
+    .order("desc").take(201);
+  const batch = recent.find(curated)?.trace.batch;
+  const items = recent.filter(i => curated(i) && i.trace.batch === batch);
+  const byItem = new Map<string, Doc<"evalLabels">>();
+  await Promise.all(items.map(async i => {
+    const label = await ctx.db.query("evalLabels").withIndex("by_eval_run", q => q.eq("evalRunId", i._id))
+      .order("desc").first();
+    if (label?.skill === SUITE && !label.creatorId && !label.messageId) byItem.set(i._id, label);
+  }));
+  return {items, byItem};
 }
 
 /** The next idea to rate. Blind: never says who wrote it, and never shows her reasoning or the judge's score. */
 export const next = query({
-  args: { token: v.string() },
-  handler: async (ctx, a): Promise<{ done: boolean; rated: number; total: number; item: { id: string; text: string; account: Account; evidence: string[] } | null; flags: readonly string[] } | null> => {
-    if (!authed(a.token)) return null;
-    const { items, byItem } = await load(ctx as never);
+  args: {},
+  handler: async (ctx): Promise<{ done: boolean; rated: number; total: number; item: { id: string; text: string; account: Account } | null; flags: readonly string[] } | null> => {
+    if (!await isOperator(ctx)) return null;
+    const { items, byItem } = await load(ctx);
     const open = items.filter((i) => !byItem.has(String(i._id))).sort((x, y) => x.at - y.at)[0];
     const t = open?.trace as Trace | undefined;
-    return { done: !open, rated: byItem.size, total: items.length, item: open && t ? { id: open._id, text: open.text, account: t.account, evidence: t.evidence } : null, flags: FLAGS };
+    return { done: !open, rated: byItem.size, total: items.length, item: open && t ? { id: open._id, text: open.text, account: t.account } : null, flags: FLAGS };
   },
 });
 
 export const rate = mutation({
-  args: { token: v.string(), id: v.id("evalRuns"), wouldFilm: v.boolean(), flags: v.array(v.string()), note: v.optional(v.string()) },
+  args: { id: v.id("evalRuns"), wouldFilm: v.boolean(), flags: v.array(v.string()), note: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
-    if (!authed(a.token)) return { ok: false };
-    const item = (await ctx.db.get(a.id)) as Doc<"evalRuns"> | null;
-    if (!item || item.suite !== SUITE) return { ok: false };
-    const flags = a.flags.filter((f) => (FLAGS as readonly string[]).includes(f));
+    if (!await isOperator(ctx)) return { ok: false };
+    const {items, byItem} = await load(ctx);
+    const pending = items.filter(i => !byItem.has(i._id)).sort((x, y) => x.at - y.at)[0];
+    if (!pending || pending._id !== a.id) return { ok: false };
+    const flags = FLAGS.filter(f => a.flags.includes(f));
     await ctx.db.insert("evalLabels", { evalRunId: a.id, skill: SUITE, label: a.wouldFilm ? "good" : "bad", reason: (a.note ?? "").slice(0, 300), flags, by: "operator", at: Date.now() });
     return { ok: true };
   },
@@ -145,21 +163,20 @@ export function scoreOf(rows: Array<{ wouldFilm: boolean; flags: string[]; judge
 
 /** The reveal: her ideas against the baseline, and how often the model judge agrees with the operator. */
 export const results = query({
-  args: { token: v.string() },
-  handler: async (ctx, a) => {
-    if (!authed(a.token)) return null;
-    const { items, byItem } = await load(ctx as never);
+  args: {},
+  handler: async (ctx) => {
+    if (!await isOperator(ctx)) return null;
+    const { items, byItem } = await load(ctx);
     const rated = items.flatMap((i) => {
       const l = byItem.get(String(i._id));
       const t = i.trace as Trace;
-      return l ? [{ source: t.source, handles: t.account.handles, text: i.text, wouldFilm: l.label === "good", flags: l.flags ?? [], note: l.reason, judgeWouldSend: i.judge?.wouldSend ?? null }] : [];
+      return l ? [{ source: t.source, wouldFilm: l.label === "good", flags: l.flags ?? [], judgeWouldSend: i.judge?.wouldSend ?? null }] : [];
     });
     return {
       total: items.length,
       rated: rated.length,
       maya: scoreOf(rated.filter((r) => r.source === "maya")),
       baseline: scoreOf(rated.filter((r) => r.source === "baseline")),
-      rows: rated,
     };
   },
 });
@@ -168,7 +185,7 @@ export const results = query({
 export const exportLabels = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const { items, byItem } = await load(ctx as never);
+    const { items, byItem } = await load(ctx);
     return items.flatMap((i) => { const l = byItem.get(String(i._id)); return l ? [{ text: i.text, trace: i.trace, judge: i.judge ?? null, wouldFilm: l.label === "good", flags: l.flags ?? [], note: l.reason }] : []; });
   },
 });

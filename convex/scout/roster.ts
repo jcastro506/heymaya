@@ -25,8 +25,9 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { addTracked } from "../agent/manage";
-import { pairedRows } from "../core/schedule";
-import { spreadDelays, HOURLY_SPREAD_MS } from "../core/fanout";
+import { lanePosts } from "./discovery";
+import { delayFor } from "../lib/discovery";
+import { HOURLY_SPREAD_MS } from "../core/fanout";
 
 export const ROSTER = {
   /** Below this, she is actively short of accounts and should ask sooner. */
@@ -68,16 +69,12 @@ export const candidatesFor = internalQuery({
     const known = new Set(tracked.map((t) => `${t.platform}:${t.handle.toLowerCase()}`));
     for (const h of Object.values(creator.handles)) if (h) { known.add(`tiktok:${String(h).toLowerCase()}`); known.add(`instagram:${String(h).toLowerCase()}`); }
 
-    const keywords = ((creator.dossier as { keywords?: string[] } | undefined)?.keywords ?? []).map((k) => k.toLowerCase());
-    const since = a.now - ROSTER.windowDays * 86_400_000;
-    const rows = (await ctx.db.query("observations").withIndex("by_sampledAt", (q) => q.gte("sampledAt", since)).take(1000)) as Doc<"observations">[];
+    const rows=await lanePosts(ctx,a.creatorId,a.now,{days:ROSTER.windowDays,perTopic:160});
 
     const byAuthor = new Map<string, { platform: "tiktok" | "instagram"; handle: string; views: number[]; days: Set<string>; posts: Set<string> }>();
     for (const r of rows) {
       const handle = (r.authorHandle ?? "").toLowerCase().replace(/^@/, "");
       if (!handle || known.has(`${r.platform}:${handle}`) || !platformOn(r.platform)) continue;
-      // Their lane, not the whole platform: the post must carry one of their keywords.
-      if (keywords.length && !r.keywords.some((k) => keywords.includes(k.toLowerCase()))) continue;
       const e = byAuthor.get(`${r.platform}:${handle}`) ?? { platform: r.platform, handle, views: [], days: new Set<string>(), posts: new Set<string>() };
       e.views.push(r.views);
       /**
@@ -158,18 +155,12 @@ export const offer = internalAction({
 
 /** The fleet pass. Runs after the sweep, so the lane is fresh. */
 /** Daily: one offer action per creator, spread over the hour (core/fanout). A loop of them in one action stops at ten minutes. */
-export const run = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{ creators: number }> => {
-    const ids = (await ctx.runQuery(internal.scout.roster.paired, {})) as Id<"creators">[];
-    const delays = spreadDelays(ids.length, HOURLY_SPREAD_MS);
-    for (let k = 0; k < ids.length; k++) await ctx.scheduler.runAfter(delays[k], internal.scout.roster.offer, { creatorId: ids[k] });
-    return { creators: ids.length };
+export const run=internalAction({
+  args:{cursor:v.optional(v.string())},
+  handler:async(ctx,a):Promise<{creators:number}>=>{
+    const {ids,next}=await ctx.runQuery(internal.scout.readback.creatorsPage,{cursor:a.cursor,withDossier:true});
+    if(next) await ctx.scheduler.runAfter(0,internal.scout.roster.run,{cursor:next});
+    for(const creatorId of ids) await ctx.scheduler.runAfter(delayFor("roster:"+creatorId,HOURLY_SPREAD_MS),internal.scout.roster.offer,{creatorId});
+    return {creators:ids.length};
   },
-});
-
-export const paired = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<Id<"creators">[]> =>
-    (await pairedRows(ctx)).filter((c) => c.hasDossier).map((c) => c.creatorId),
 });

@@ -39,6 +39,8 @@ targets:
     sources:
       - path: Maya
       - path: Shared
+      - path: Privacy/Maya/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # The widget's views, compiled into the app too so MayaTests can render them to pictures.
       - path: MayaWidget/UI
       # Debug-only preview data (launch argument -MayaFixtures); stripped from Release below.
@@ -65,8 +67,8 @@ targets:
         MayaConvexURL: $(MAYA_CONVEX_URL)
         MayaClerkPublishableKey: $(MAYA_CLERK_PUBLISHABLE_KEY)
         LSApplicationQueriesSchemes: [sms, tiktok]
-        NSCalendarsFullAccessUsageDescription: Maya puts your filming and posting times on your calendar, around the plans you already have, so you don't have to. She never shares your plans with anyone.
-        NSCalendarsUsageDescription: Maya puts the filming sessions you book on your calendar and plans them around your week.
+        NSCalendarsFullAccessUsageDescription: Choose one calendar to share busy times for 21 days and add or update booked sessions. Your other event titles stay on your iPhone.
+        NSCalendarsUsageDescription: Maya uses busy times from one calendar and adds or updates sessions you book.
         NSLocationWhenInUseUsageDescription: Maya looks for markets, races and festivals near you and turns the good ones into ideas. She only ever sees your city.
         CFBundleURLTypes:
           - CFBundleURLName: ai.heymaya.maya
@@ -100,6 +102,8 @@ targets:
     sources:
       - path: MayaShare
       - path: Shared
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.heymaya.maya.share
@@ -131,6 +135,8 @@ targets:
     sources:
       - path: MayaWidget
       - path: Shared
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # The app's colours and flower, so the widget looks like the app (one definition).
       - path: Maya/Design/Palette.swift
       - path: Maya/Design/FlowerMark.swift
@@ -166,7 +172,26 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  MayaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [MayaUITests]
+    dependencies:
+      - target: Maya
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Maya
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
+  MayaJourneys:
+    build:
+      targets:
+        Maya: all
+        MayaUITests: [test]
+    test:
+      targets:
+        - MayaUITests
   Maya:
     build:
       targets:

@@ -54,7 +54,7 @@ describe("connections rows", () => {
 });
 
 describe("connecting pulls the history once (the backfill had no caller until 2026-09-06)", () => {
-  it("a newly reporting account schedules the backfill; the same account again does not; a second new one does", async () => {
+  it("a newly reporting account schedules the backfill; the same account again does not, and ambiguous accounts never do", async () => {
     const t = convexTest(schema, modules);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { channel: { paired: true } }));
     await t.mutation(internal.connections.zernio.ensureProfileRow, { creatorId, zernioProfileId: "p1" });
@@ -62,6 +62,6 @@ describe("connecting pulls the history once (the backfill had no caller until 20
     expect((await t.mutation(internal.connections.zernio.applyAccounts, { creatorId, accounts: [acct("a1")] })).backfill).toBe(true);
     expect((await t.mutation(internal.connections.zernio.applyAccounts, { creatorId, accounts: [acct("a1")] })).backfill, "idempotent").toBe(false);
     expect((await t.mutation(internal.connections.zernio.applyAccounts, { creatorId, accounts: [acct("a1"), acct("a2", { needsReconnect: true })] })).backfill, "needs_reconnect is not connected").toBe(false);
-    expect((await t.mutation(internal.connections.zernio.applyAccounts, { creatorId, accounts: [acct("a1"), acct("a2")] })).backfill, "the second account, once it can report").toBe(true);
+    expect(await t.mutation(internal.connections.zernio.applyAccounts, { creatorId, accounts: [acct("a1"), acct("a2")] })).toMatchObject({status:"attention",backfill:false});
   });
 });

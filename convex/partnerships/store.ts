@@ -4,10 +4,18 @@ import { internalQuery, query, type MutationCtx, type QueryCtx } from "../_gener
 import { internalMutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { creatorForIdentity } from "../core/identity";
-import { APPLICATION_CHECK_IN_DAYS, CLOSED, Draft, Evidence, Opportunity, Profile, publicUrl, followUpEligible, linksProfile, linksUrl, sameUrl, hostOf, evidenceText, type OpportunityData } from "./contracts";
+import { APPLICATION_CHECK_IN_DAYS, nextFollowUpAt, CLOSED, Draft, Evidence, Opportunity, Profile, publicUrl, followUpEligible, linksProfile, linksUrl, sameUrl, hostOf, evidenceText, type OpportunityData } from "./contracts";
 import { TIERS, entitlementsFor, type Entitlements } from "../billing/tiers";
 import { emailSendEnabled } from "./providerConfig";
 import { clip } from "../lib/clip";
+
+/** Require a first-person report about a completed handoff. If ambiguous,
+ * the creator can use "I sent it" or the corresponding button in Deals. */
+export function explicitSendReport(body:string):boolean {
+  const s=body.replace(/[’]/g,"'").toLowerCase().trim();
+  if (/[?@"<>]|\b(?:if|maybe|haven't|never|don't|not|didn't|hasn't|did not|wrong|unsent|would|could|should|unless|nothing|none|nobody|wish|pretend|imagine|said|told|before|after)\b/.test(s)) return false;
+  return /^(?:(?:ok(?:ay)?|yes|yeah|done|hey maya)[,!.\s]+)?(?:i(?:'ve| have)?\s+)?(?:(?:just|already|finally|also|actually)\s+)?(?:sent|emailed|replied to|contacted)\b/.test(s);
+}
 
 /** The operator's pilot list: a comp on top of the tier, never the gate (§26). */
 export function isPilot(creatorId: string, env: Record<string, string | undefined> = process.env): boolean {
@@ -25,6 +33,15 @@ export function partnershipAllowance(c: { _id: string; plan: { status: string; t
 export function partnershipsOpen(c: { _id: string; plan: { status: string; tier?: string } }, env: Record<string, string | undefined> = process.env): boolean {
   return partnershipAllowance(c, env).opportunitiesPerMonth > 0;
 }
+
+/** Legacy CRM jobs must never inspect or follow up a pilot creator's old mailbox. */
+export const legacyEligible = internalQuery({
+  args:{creatorId:v.id("creators")},
+  handler:async(ctx,a):Promise<boolean>=>{
+    const c=await ctx.db.get(a.creatorId);
+    return !!c && !c.beta && partnershipsOpen(c);
+  }
+});
 
 export async function active(ctx: QueryCtx | MutationCtx, creatorId: Id<"creators">) {
   const c = await ctx.db.get(creatorId) as Doc<"creators"> | null;
@@ -60,6 +77,7 @@ export async function event(ctx: MutationCtx, creatorId: Id<"creators">, opportu
 async function mailboxState(ctx: QueryCtx | MutationCtx, creatorId: Id<"creators">) {
   const row = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", creatorId)).unique();
   const c = (await ctx.db.get(creatorId)) as Doc<"creators"> | null;
+  if (c?.beta) return { connected:false, email:null, sendingEnabled:false, needsAttention:null };
   return { connected: Boolean(row), email: row?.email ?? null, sendingEnabled: emailSendEnabled(c), needsAttention: row?.attention ?? null };
 }
 
@@ -111,7 +129,7 @@ async function creatorEvidenceRow(ctx: MutationCtx, creatorId: Id<"creators">, s
 export const read = internalQuery({
   args: { creatorId: v.id("creators"), opportunityId: v.optional(v.id("partnershipOpportunities")), brandDomain: v.optional(v.string()), cursor: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    await active(ctx, a.creatorId);
+    if ((await active(ctx,a.creatorId)).beta) throw new Error("Use Deals in the app");
     if (a.opportunityId) {
       const o = await ownedOpportunity(ctx, a.creatorId, a.opportunityId);
       const page = await ctx.db.query("partnershipEvents").withIndex("by_opportunity", q => q.eq("opportunityId", a.opportunityId!)).order("desc").paginate({ cursor: a.cursor ?? null, numItems: 10 });
@@ -177,7 +195,7 @@ export const REPEAT_QUERY_DAYS = 30;
 
 /** Before research spends a credit: a known brand, or the same query within 30 days, is answered from the record. */
 export const beforeResearch = internalQuery({ args: { creatorId: v.id("creators"), query: v.optional(v.string()) }, handler: async (ctx, a): Promise<{ known: { id: string; brand: string; status: string } | null; repeatedOn: string | null }> => {
-  if (!a.query) return { known: null, repeatedOn: null };
+  if (!a.query || (await ctx.db.get(a.creatorId))?.beta) return { known: null, repeatedOn: null };
   const rows = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"partnershipOpportunities">[];
   const hit = knownBrandIn(a.query, rows.map((r) => ({ brandDomain: r.brandDomain, brand: (r.data as { brand?: string }).brand })));
   const row = hit ? rows.find((r) => r.brandDomain === hit.brandDomain)! : null;
@@ -189,7 +207,7 @@ export const beforeResearch = internalQuery({ args: { creatorId: v.id("creators"
 
 export const mine = query({ args: {}, handler: async (ctx) => {
   const c = await creatorForIdentity(ctx);
-  if (!c) return null;
+  if (!c || c.beta || !partnershipsOpen(c)) return null;
   return { profile: (await profile(ctx, c._id)).data, opportunities: await ctx.db.query("partnershipOpportunities").withIndex("by_creator", q => q.eq("creatorId", c._id)).order("desc").take(100) };
 } });
 
@@ -198,12 +216,13 @@ export const change = internalMutation({
   args: { creatorId: v.id("creators"), sourceMessageId: v.id("messages"), operation: v.string(), input: v.any() },
   handler: async (ctx, a): Promise<unknown> => {
     const c = await active(ctx, a.creatorId);
+    if (c.beta) throw new Error("Use Deals in the app");
     const source = await ctx.db.get(a.sourceMessageId) as Doc<"messages"> | null;
     if (!source || source.creatorId !== a.creatorId || source.direction !== "in" || source.memoryExcludedAt) throw new Error("A current user message is required");
     const p = await profile(ctx, a.creatorId);
     const now = Date.now();
     if (a.operation === "profile") {
-      const data = Profile.parse({ ...p.data, ...Profile.partial().strict().parse(withoutWhy(a.input)) });
+      const data = Profile.parse({ ...p.data, ...Profile.omit({discovery: true}).partial().strict().parse(withoutWhy(a.input)) });
       if (p.row) await ctx.db.patch(p.row._id, { data, updatedAt: now });
       else await ctx.db.insert("partnershipProfiles", { creatorId: a.creatorId, data, updatedAt: now });
       // Any preference change invalidates pending consent, including pause/unpause.
@@ -215,7 +234,7 @@ export const change = internalMutation({
     }
     if (p.data.paused) throw new Error("Partnerships are paused");
     if (a.operation === "save") {
-      const input = z.object({ opportunityId: z.string().optional(), brandDomain: z.string(), opportunity: Opportunity.omit({ status: true, threadId: true, lastInboundAt: true, lastOutboundAt: true, mailboxGeneration: true, lastMessageId: true, followUpAt: true, followUpBasis: true, deliverables: true }) }).strict().parse(withoutWhy(a.input));
+      const input = z.object({ opportunityId: z.string().optional(), brandDomain: z.string(), opportunity: Opportunity.omit({ status: true, threadId: true, lastInboundAt: true, lastOutboundAt: true, reportedSentAt: true, mailboxGeneration: true, lastMessageId: true, followUpAt: true, followUpBasis: true, deliverables: true }) }).strict().parse(withoutWhy(a.input));
       const domain = new URL(publicUrl(`https://${input.brandDomain}`)).hostname.replace(/^www\./, "");
       const data = Opportunity.parse(input.opportunity);
       // Each item is found by its id in whichever of the three tables holds it, or a post by its URL, and the
@@ -302,6 +321,27 @@ export const change = internalMutation({
     const key = `user:${source._id}:${row._id}`;
     if (!await event(ctx, a.creatorId, row._id, key, "user_report", `User message ${source._id}: ${source.body}\nMaya summary: ${input.note}`)) return { unchanged: true };
     const next: OpportunityData = { ...data, ...(input.status ? { status: input.status } : {}), ...(input.deliverables ? { deliverables: input.deliverables } : {}), followUpAt: input.followUpAt, followUpBasis: input.followUpAt ? "user_requested" : undefined };
+    if (input.status==="contacted" && next.route==="email") {
+      // "Open it", "send it", a draft and guessed tool arguments are not reports.
+      if (!explicitSendReport(source.body)) throw new Error("Wait until they tell you the email went out");
+      if (CLOSED.has(data.status)) throw new Error("The relationship is closed");
+      const previous = Math.max(data.reportedSentAt ?? 0, data.lastOutboundAt ?? 0);
+      const again = !!previous && previous>=(data.lastInboundAt??0);
+      next.reportedSentAt = now;
+      // A creator who sent the message themselves has finished this draft.
+      // A delayed SEND command must not result in another outreach.
+      const drafts = await ctx.db.query("partnershipDrafts").withIndex("by_opportunity", q => q.eq("opportunityId", row._id)).collect();
+      for (const draft of drafts) {
+        const record = Draft.parse(draft.data);
+        if (draft.creatorId === a.creatorId && ["draft","approved"].includes(record.status))
+          await ctx.db.patch(draft._id,{data:{...record,status:"canceled"},updatedAt:now});
+      }
+      if (c.dealPipeline && !input.followUpAt) {
+        next.followUpCount = again ? (data.followUpCount??0)+1 : 0;
+        next.followUpAt = nextFollowUpAt(next.followUpCount,now);
+        next.followUpBasis = "no_reply";
+      }
+    }
     // Chat equals the app (§1): "i submitted it" on an application records the submission and one check-in in 14 days.
     if (next.route === "application" && next.status === "contacted" && !next.appliedAt) Object.assign(next, { appliedAt: Date.now(), applicationCheckIns: 1, applicationCheckInAt: Date.now() + APPLICATION_CHECK_IN_DAYS.afterSubmit * 86_400_000 });
     await ctx.db.patch(row._id, { data: Opportunity.parse(next), updatedAt: now });
@@ -316,6 +356,7 @@ export const change = internalMutation({
 
 export const reserveResearch = internalMutation({ args: { creatorId: v.id("creators"), query: v.optional(v.string()) }, handler: async (ctx, a) => {
   const c = await active(ctx, a.creatorId);
+  if (c.beta) throw new Error("Use Deals in the app");
   if ((await profile(ctx, a.creatorId)).data.paused) throw new Error("Partnerships are paused");
   const month = new Date().toISOString().slice(0, 7);
   const row = await ctx.db.query("partnershipResearch").withIndex("by_month", q => q.eq("creatorId", a.creatorId).eq("month", month)).unique();
@@ -325,7 +366,7 @@ export const reserveResearch = internalMutation({ args: { creatorId: v.id("creat
   return await ctx.db.insert("partnershipResearch", { creatorId: a.creatorId, month, calls: 1, data: [], queries: q, updatedAt: Date.now() });
 } });
 export const saveResearch = internalMutation({ args: { creatorId: v.id("creators"), id: v.id("partnershipResearch"), results: v.any() }, handler: async (ctx, a) => {
-  await active(ctx, a.creatorId);
+  if ((await active(ctx,a.creatorId)).beta) throw new Error("Use Deals in the app");
   const row = await ctx.db.get(a.id) as Doc<"partnershipResearch"> | null;
   if (!row || row.creatorId !== a.creatorId) throw new Error("Research unavailable");
   const results = z.array(Evidence).max(5).parse(a.results);

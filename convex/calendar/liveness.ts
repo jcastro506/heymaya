@@ -19,7 +19,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 
 export type BlockLike = Pick<Doc<"calendarBlocks">, "_id" | "kind" | "start" | "end" | "status" | "ideaId" | "filmedAt" | "missedAt">;
-export type IdeaLike = { status?: string; postedAt?: number } | null;
+export type IdeaLike = { status?: string; postedAt?: number; stage?: string } | null;
 
 /** Pure: missed at its current time (a block put back later is pending again). */
 export function missedNow(b: Pick<BlockLike, "start" | "missedAt">): boolean {
@@ -29,9 +29,16 @@ export function missedNow(b: Pick<BlockLike, "start" | "missedAt">): boolean {
 /** Pure: why this block no longer means anything, or null. `sameIdea` is every block for its idea (it may include `b`). */
 export function mootReason(b: BlockLike, sameIdea: BlockLike[], idea: IdeaLike): string | null {
   if (b.status === "deleted" || !b.ideaId) return null;
+  if (idea?.status === "passed") return "passed";
+  if (idea?.stage === "parked") return "set aside";
   if (idea?.status === "posted") {
     if (b.kind !== "post") return "already posted";
     if (idea.postedAt === undefined || idea.postedAt <= b.start) return "already posted";
+  }
+  if (idea?.stage && ["filmed", "editing", "ready"].includes(idea.stage)) {
+    if (b.kind === "film") return "already filmed";
+    if (b.kind === "edit" && idea.stage === "ready") return "already edited";
+    return null;
   }
   const films = sameIdea.filter((x) => x.kind === "film" && x._id !== b._id);
   if (b.kind === "film") {
@@ -58,7 +65,7 @@ async function siblingsFor(ctx: Reader, blocks: BlockLike[], creatorId: Id<"crea
   for (const r of rows) if (r.ideaId && ideaIds.includes(r.ideaId)) byIdea.set(r.ideaId, [...(byIdea.get(r.ideaId) ?? []), r]);
   for (const id of ideaIds) {
     const idea = (await ctx.db.get(id)) as Doc<"ideas"> | null;
-    ideas.set(id, idea && idea.creatorId === creatorId ? { status: idea.status, postedAt: idea.postedAt } : null);
+    ideas.set(id, idea && idea.creatorId === creatorId ? { status: idea.status, postedAt: idea.postedAt, stage: idea.project?.stage } : null);
   }
   return { byIdea, ideas };
 }
@@ -87,7 +94,7 @@ export async function retireMootFor(ctx: MutationCtx, creatorId: Id<"creators">,
   const now = Date.now();
   const rows = ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", creatorId).gte("start", now - 21 * 86_400_000).lte("start", now + 60 * 86_400_000)).take(500)) as Doc<"calendarBlocks">[]).filter((b) => b.ideaId === ideaId);
   const idea = (await ctx.db.get(ideaId)) as Doc<"ideas"> | null;
-  const info: IdeaLike = idea && idea.creatorId === creatorId ? { status: idea.status, postedAt: idea.postedAt } : null;
+  const info: IdeaLike = idea && idea.creatorId === creatorId ? { status: idea.status, postedAt: idea.postedAt, stage: idea.project?.stage } : null;
   let retired = 0;
   for (const b of rows) {
     // The past is history, not clutter. A shoot that has started, or that they said they filmed, is never

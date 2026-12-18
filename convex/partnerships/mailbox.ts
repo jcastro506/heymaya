@@ -41,6 +41,7 @@ export function consentUrl(token: string, env: Record<string, string | undefined
 
 /** One link, one creator, 24 hours: what she puts in a text and what the app's button opens. */
 export async function mintConnectLink(ctx: MutationCtx, creatorId: Id<"creators">, now = Date.now()): Promise<string> {
+  if (!emailSendEnabled(await active(ctx, creatorId))) throw new Error("Use the draft in Deals");
   const token = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
   await ctx.db.insert("oauthStates", { creatorId, provider: "gmail", token, createdAt: now, expiresAt: now + LINK_TTL_MS });
   return `${appBase()}/g/${token}`;
@@ -73,7 +74,8 @@ export const linkTarget = query({ args: { token: v.string() }, handler: async (c
   if (!row || row.provider !== "gmail") return { ok: false, reason: "unknown" };
   if (row.claimedAt) return { ok: false, reason: "used" };
   if (row.expiresAt <= Date.now()) return { ok: false, reason: "expired" };
-  if (!process.env.GOOGLE_CLIENT_ID) return { ok: false, reason: "unavailable" };
+  const creator = await ctx.db.get(row.creatorId);
+  if (!creator || !partnershipsOpen(creator) || !emailSendEnabled(creator) || !process.env.GOOGLE_CLIENT_ID) return { ok: false, reason: "unavailable" };
   return { ok: true, url: consentUrl(a.token) };
 } });
 
@@ -81,17 +83,17 @@ export const linkTarget = query({ args: { token: v.string() }, handler: async (c
 export const claimLink = internalMutation({ args: { state: v.string() }, handler: async (ctx, a): Promise<Id<"creators">> => {
   const row = await ctx.db.query("oauthStates").withIndex("by_token", (q) => q.eq("token", a.state)).unique();
   if (!row || row.provider !== "gmail" || row.claimedAt || row.expiresAt <= Date.now()) throw new Error("Invalid email connection request");
-  await active(ctx, row.creatorId);
+  if (!emailSendEnabled(await active(ctx, row.creatorId))) throw new Error("Invalid email connection request");
   await ctx.db.patch(row._id, { claimedAt: Date.now() });
   return row.creatorId;
 } });
 
 /** Their address, from Google's own answer (gmail.send alone can't read the profile). */
 async function addressOf(accessToken: string, fetchImpl: typeof fetch = fetch): Promise<string> {
-  const r = await fetchImpl("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${accessToken}` } });
+  const r = await fetchImpl("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000), redirect: "error" });
   if (!r.ok) throw new Error(`Couldn't read the account's address (${r.status})`);
   const j = (await r.json()) as { email?: string; email_verified?: boolean };
-  if (!j.email || j.email_verified === false) throw new Error("Google didn't confirm the address");
+  if (!j.email || j.email_verified !== true) throw new Error("Google didn't confirm the address");
   return email.parse(j.email.toLowerCase());
 }
 
@@ -104,9 +106,16 @@ export const finishLink = action({ args: { state: v.string(), code: v.string() }
     await revokeToken(t.access_token).catch(() => undefined);
     throw new Error("Permission to send email is required");
   }
-  const address = await addressOf(t.access_token);
-  const tokenRef = await encrypt(JSON.stringify({ access: t.access_token, refresh: t.refresh_token, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000 }));
-  await ctx.runMutation(internal.partnerships.mailbox.store, { creatorId, email: address, tokenRef, canRead: granted.includes(READ_SCOPE) });
+  let address: string;
+  try {
+    address = await addressOf(t.access_token);
+    const tokenRef = await encrypt(JSON.stringify({ access: t.access_token, refresh: t.refresh_token, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000 }));
+    // A send-only request never activates old read scopes, even on a broader grant.
+    await ctx.runMutation(internal.partnerships.mailbox.store, { creatorId, email: address, tokenRef, state:a.state, canRead:false });
+  } catch (error) {
+    await revokeToken(t.refresh_token).catch(() => undefined);
+    throw error;
+  }
   await ctx.runMutation(internal.partnerships.mailbox.connectedText, { creatorId, email: address });
   return { email: address };
 } });
@@ -114,7 +123,9 @@ export const finishLink = action({ args: { state: v.string(), code: v.string() }
 /** Their text back, the moment it's connected: which address, and what happens to a pitch already waiting. */
 export const connectedText = internalMutation({ args: { creatorId: v.id("creators"), email: v.string() }, handler: async (ctx, a): Promise<null> => {
   const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-  if (!c) return null;
+  if (!c || !partnershipsOpen(c) || !emailSendEnabled(c)) return null;
+  const box = await ctx.db.query("partnershipMailboxes").withIndex("by_creator",q => q.eq("creatorId",a.creatorId)).unique();
+  if (!box || box.email !== a.email) return null;
   // A pitch drafted before they connected (handed off as a link, not yet sent): offer to send it from here.
   const drafts = (await ctx.db.query("partnershipDrafts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(10)) as Doc<"partnershipDrafts">[];
   const pending = drafts.find((r) => { const d = Draft.parse(r.data); return d.channel === "email" && d.status === "draft" && !d.sender && Date.now() - r.updatedAt < 7 * 86_400_000; });
@@ -124,10 +135,16 @@ export const connectedText = internalMutation({ args: { creatorId: v.id("creator
   await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: c.channel.paired ? "telegram" : "web", body, dedupeKey: `gmail-connected:${a.email}:${Math.floor(Date.now() / 60_000)}`, proactive: false, kind: "status" });
   return null;
 } });
-export const store = internalMutation({ args: { creatorId: v.id("creators"), email: v.string(), tokenRef: v.string(), canRead: v.optional(v.boolean()) }, handler: async (ctx, a) => {
-  await active(ctx, a.creatorId);
+export const store = internalMutation({ args: { creatorId: v.id("creators"), email: v.string(), tokenRef: v.string(), canRead: v.optional(v.boolean()), state: v.optional(v.string()) }, handler: async (ctx, a) => {
+  if (!emailSendEnabled(await active(ctx, a.creatorId))) throw new Error("Email connection unavailable");
+  // Disconnect invalidates even a link that was already exchanging its code.
+  if (a.state !== undefined) {
+    const grant = await ctx.db.query("oauthStates").withIndex("by_token",q=>q.eq("token",a.state!)).unique();
+    if (!grant || grant.creatorId!==a.creatorId || grant.provider!=="gmail" || !grant.claimedAt || grant.expiresAt<=Date.now())
+      throw new Error("Email connection expired");
+  }
   const old = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique();
-  const value = { ...a, email: email.parse(a.email), generation: crypto.randomUUID(), updatedAt: Date.now() };
+  const value = { creatorId:a.creatorId, tokenRef:a.tokenRef, canRead:a.canRead, email: email.parse(a.email), generation: crypto.randomUUID(), updatedAt: Date.now() };
   if (old) await ctx.db.replace(old._id, value); else await ctx.db.insert("partnershipMailboxes", value);
   for (const row of await ctx.db.query("partnershipDrafts").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).collect()) {
     const d = Draft.parse(row.data);
@@ -143,24 +160,33 @@ export const store = internalMutation({ args: { creatorId: v.id("creators"), ema
     }
   }
 } });
-export const get = internalQuery({ args: { creatorId: v.id("creators") }, handler: async (ctx, a) => await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique() });
+/** Gate every read of mailbox credentials, including old scheduled jobs. */
+export const get = internalQuery({ args: { creatorId: v.id("creators") }, handler: async (ctx, a):Promise<Doc<"partnershipMailboxes">|null> => {
+  const c = await ctx.db.get(a.creatorId);
+  if (!c || !emailSendEnabled(c) || !partnershipsOpen(c)) return null;
+  return await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique();
+} });
 export const status = query({ args: {}, handler: async (ctx) => {
   const c = await creatorForIdentity(ctx);
   if (!c) return null;
+  if (c.beta) return {connected:false,email:null,attention:null,available:false,sendingEnabled:false};
   const row = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", c._id)).unique();
   return { connected: !!row, email: row?.email ?? null, attention: row?.attention ?? null, available: partnershipsOpen(c) && emailSendEnabled(c), sendingEnabled: emailSendEnabled(c) };
 } });
 export const attention = internalMutation({ args: { creatorId: v.id("creators"), generation: v.string(), failed: v.boolean() }, handler: async (ctx, a) => {
+  if ((await ctx.db.get(a.creatorId))?.beta) return;
   const row = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique();
   if (row?.generation === a.generation) await ctx.db.patch(row._id, { attention: a.failed ? "Couldn’t check your email. Reconnect if this continues." : undefined });
 } });
 export const refreshed = internalMutation({ args: { id: v.id("partnershipMailboxes"), generation: v.string(), tokenRef: v.string() }, handler: async (ctx, a) => {
   const row = await ctx.db.get(a.id) as Doc<"partnershipMailboxes"> | null;
-  if (!row || row.generation !== a.generation) throw new Error("Mailbox connection changed");
+  if (!row || row.generation !== a.generation || !emailSendEnabled(await active(ctx,row.creatorId))) throw new Error("Mailbox connection changed");
   await ctx.db.patch(row._id, { tokenRef: a.tokenRef, updatedAt: Date.now() });
 } });
 export async function access(ctx: ActionCtx, row: Doc<"partnershipMailboxes">): Promise<string> {
-  const t = JSON.parse(await decrypt(row.tokenRef)) as Tokens;
+  const fresh = await ctx.runQuery(internal.partnerships.mailbox.get,{creatorId:row.creatorId});
+  if (!fresh || fresh.generation!==row.generation) throw new Error("Mailbox connection changed");
+  const t = JSON.parse(await decrypt(fresh.tokenRef)) as Tokens;
   if (t.expiresAt > Date.now() + 60000) return t.access;
   const next = await refreshAccessToken({ refreshToken: t.refresh, clientId: process.env.GOOGLE_CLIENT_ID!, clientSecret: process.env.GOOGLE_CLIENT_SECRET! });
   const bundle = { access: next.access_token, refresh: next.refresh_token ?? t.refresh, expiresAt: Date.now() + (next.expires_in ?? 3600) * 1000 };
@@ -169,7 +195,7 @@ export async function access(ctx: ActionCtx, row: Doc<"partnershipMailboxes">): 
 }
 export async function gmail(token: string, path: string, body?: unknown, fetchImpl: typeof fetch = fetch): Promise<Record<string, unknown>> {
   // GMAIL_BASE_URL: the eval fake, never set in production. `fetchImpl`: the outage drill's failing Gmail (eval/faults.ts).
-  const response = await fetchImpl(`${providerBase("gmail", token === "fake-access")}/${path}`, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+  const response = await fetchImpl(`${providerBase("gmail", token === "fake-access")}/${path}`, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000), redirect:"error" });
   if (!response.ok) throw new Error(`Gmail request failed (${response.status})`);
   const raw = await response.text();
   if (raw.length > 2000000) throw new Error("Gmail response too large");
@@ -178,16 +204,18 @@ export async function gmail(token: string, path: string, body?: unknown, fetchIm
 export const forget = internalMutation({ args: { creatorId: v.id("creators") }, handler: async (ctx, a) => {
   const row = await ctx.db.query("partnershipMailboxes").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).unique();
   if (row) await ctx.db.delete(row._id);
+  for(const state of await ctx.db.query("oauthStates").withIndex("by_creator",q=>q.eq("creatorId",a.creatorId)).collect())
+    if(state.provider==="gmail") await ctx.db.delete(state._id);
   for (const r of await ctx.db.query("partnershipDrafts").withIndex("by_creator", q => q.eq("creatorId", a.creatorId)).collect()) {
     const d = Draft.parse(r.data);
     if (["draft", "approved"].includes(d.status)) await ctx.db.patch(r._id, { data: { ...d, status: "canceled" }, updatedAt: Date.now() });
   }
+  return row?.tokenRef ?? null;
 } });
 export async function disconnectFor(ctx: ActionCtx, creatorId: Id<"creators">) {
-  const row = await ctx.runQuery(internal.partnerships.mailbox.get, { creatorId });
-  // Block locally before a possibly slow network revoke.
-  await ctx.runMutation(internal.partnerships.mailbox.forget, { creatorId });
-  if (row) { try { const t = JSON.parse(await decrypt(row.tokenRef)) as Tokens; await revokeToken(t.refresh); } catch { /* local connection stays revoked */ } }
+  // Local revocation and extraction of the exact token are one transaction.
+  const tokenRef = await ctx.runMutation(internal.partnerships.mailbox.forget, { creatorId });
+  if (tokenRef) { try { const t = JSON.parse(await decrypt(tokenRef)) as Tokens; await revokeToken(t.refresh); } catch { /* local connection stays revoked */ } }
 }
 export const disconnect = action({ args: {}, handler: async (ctx) => {
   const creatorId = await ctx.runQuery(internal.calendar.oauth.meForAction, {});

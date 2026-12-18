@@ -24,9 +24,10 @@ describe("memory", () => {
 
   it("upsert is keyed by (creator, ref); byIds never returns another creator's row", async () => {
     const t = convexTest(schema, modules);
-    const a = await t.run((ctx) => seedCreator(ctx, "a", { notes: [{ id: "idea_1", text: "the shoe rack list, edited", kind: "fact", at: Date.now() }] }));
-    const b = await t.run((ctx) => seedCreator(ctx, "b", { clerkUserId: "u_b", handles: { tiktok: "tt_b" } }));
+    const a = await t.run((ctx) => seedCreator(ctx, "a", { notes: [{ id: "idea_1", text: "the shoe rack list", kind: "fact", at: Date.now() }] }));
+    const b = await t.run((ctx) => seedCreator(ctx, "b", { clerkUserId: "u_b", handles: { tiktok: "tt_b" }, notes: [{ id: "n_1", text: "b's note", kind: "fact", at: Date.now() }] }));
     const id1 = await t.mutation(internal.agent.memory.upsert, { creatorId: a, kind: "note", refId: "idea_1", text: "the shoe rack list", embedding: vec(1) });
+    await t.run(ctx => ctx.db.patch(a, { notes: [{ id: "idea_1", text: "the shoe rack list, edited", kind: "fact", at: Date.now() }] }));
     const id1again = await t.mutation(internal.agent.memory.upsert, { creatorId: a, kind: "note", refId: "idea_1", text: "the shoe rack list, edited", embedding: vec(2) });
     expect(id1again).toBe(id1);
     const idB = await t.mutation(internal.agent.memory.upsert, { creatorId: b, kind: "note", refId: "n_1", text: "b's note", embedding: vec(3) });
@@ -42,7 +43,7 @@ describe("memory", () => {
       { id: "live", text: "filming ceramics", kind: "fact", at: Date.now() },
       { id: "old", text: "ceramics trip", kind: "life", at: 1, expiresHint: 2 },
     ] }));
-    for (const refId of ["live", "old"]) await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId, text: `ceramics ${refId}` });
+    for (const refId of ["live", "old"]) await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId, text: refId === "live" ? "filming ceramics" : "ceramics trip" });
     const rows = await t.query(internal.agent.memory.lexical, { creatorId, query: "ceramics" });
     expect(rows.map((r) => r.refId)).toEqual(["live"]);
   });
@@ -55,7 +56,7 @@ describe("memory", () => {
       await ctx.db.patch(creatorId, { notes: [{ id: "n", text: "sister films ceramics", kind: "fact", at: Date.now(), sourceMessageId: id }] });
       return id;
     });
-    const memoryId = await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "sister ceramics", embedding: vec(1) });
+    const memoryId = await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "sister films ceramics", embedding: vec(1) });
     await t.mutation(internal.agent.commands.apply, { creatorId, command: "forget" });
     expect(await t.query(internal.agent.memory.lexical, { creatorId, query: "ceramics" })).toEqual([]);
     expect(await t.query(internal.agent.memory.conversations, { creatorId, query: "ceramics" })).toEqual([]);
@@ -83,10 +84,12 @@ describe("memory", () => {
 
   it("late embedding results cannot overwrite an edited memory", async () => {
     const t = convexTest(schema, modules);
-    const creatorId = await t.run((ctx) => seedCreator(ctx, "race"));
+    const creatorId = await t.run((ctx) => seedCreator(ctx, "race", { notes: [{ id: "n", text: "old", kind: "fact", at: Date.now() }] }));
     const id = await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "old" });
     if (!id) throw new Error("missing fixture");
-    await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "new" });
+    await t.run(ctx => ctx.db.patch(creatorId, { notes: [{ id: "n", text: "new", kind: "fact", at: Date.now() }] }));
+    expect(await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "new" })).toBe(id);
+    expect(await t.mutation(internal.agent.memory.upsert, { creatorId, kind: "note", refId: "n", text: "old" })).toBeNull();
     expect(await t.mutation(internal.agent.memory.finishEmbedding, { id, text: "old", embedding: vec(1) })).toBe(false);
     expect((await t.run((ctx) => ctx.db.get(id)))?.embedding).toBeUndefined();
   });
@@ -98,7 +101,7 @@ describe("memory", () => {
     const sourceMessageId = await t.run((ctx) => ctx.db.insert("messages", { creatorId, direction: "in", surface: "telegram", body: "I moved to Paris", ts: Date.now() }));
     const bad = await t.mutation(internal.agent.remember.addNote, { creatorId: b, text: "Paris", kind: "fact", sourceMessageId });
     expect(bad.added).toBe(false);
-    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "lives in Paris", kind: "fact", sourceMessageId, supersedesNoteId: "old" });
+    await t.mutation(internal.agent.remember.addNote, { creatorId, text: "I moved to Paris", kind: "fact", sourceMessageId, supersedesNoteId: "old" });
     const creator = await t.run((ctx) => ctx.db.get(creatorId));
     expect(creator?.notes.find((n) => n.id === "old")?.tombstonedAt).toBeTypeOf("number");
   });

@@ -62,6 +62,25 @@ export function isFaultableCreator(c: Pick<Doc<"creators">, "clerkUserId" | "tel
   return Boolean(c && /^eval(-run)?:/.test(c.clerkUserId) && !c.telegramChatId && !c.phone);
 }
 
+/** Manual model comparisons run only on the isolated development stack. */
+export function benchmarkEnabled() {
+  const env = process.env;
+  return env.ENVIRONMENT_NAME === "local" && env.EVAL_FAKES === "1" && faultsEnabled(env) &&
+    ![env.CONVEX_CLOUD_URL, env.CONVEX_SITE_URL].some(url => url?.includes("precise-canary-781"));
+}
+
+export function benchmarkCreator(c: Doc<"creators"> | null, quality = false): boolean {
+  if (!c || c.beta || c.channel.paired || c.channel.chatId || c.phone || c.telegramChatId ||
+      c.plan.status === "deleting") return false;
+  return quality ? c.clerkUserId.startsWith("eval-quality-") : isFaultableCreator(c);
+}
+
+export const canBenchmark = internalQuery({
+  args: { creatorId: v.id("creators"), quality: v.optional(v.boolean()) },
+  handler: async (ctx, a): Promise<boolean> =>
+    benchmarkEnabled() && benchmarkCreator(await ctx.db.get(a.creatorId), a.quality),
+});
+
 /** Pure: is this call the classifier? (The classifier runs on the screener models, so it is named by purpose.) */
 export function isClassifierPurpose(purpose: string | undefined): boolean {
   return /^classif/.test(purpose ?? "");

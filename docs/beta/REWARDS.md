@@ -1,0 +1,9 @@
+# Creator Rewards in Messages
+
+Reviewed December 18, 2026 UTC. The pilot pairs U.S. phones first. A phone number cannot establish residence, age, account type or eligibility. Maya gives a dated U.S. example for a simple follower question. She leaves individual cases, other countries, Shop, LIVE and brand deals to a contextual reply.
+
+The [U.S. program terms](https://www.tiktok.com/legal/page/global/creator-rewards-program-us/en) list minimums of 10,000 authentic followers and 100,000 authentic video views across the account during the 30 days before application or invitation. Applicants need legal residence in a supported country and must meet the age requirement, generally 18 with local age-of-majority rules. An active Personal account in good standing is required. Business and Organization accounts are excluded. Maya never recommends switching. TikTok decides admission and can require payment and tax setup.
+
+For potential earnings, [TikTok describes original videos](https://newsroom.tiktok.com/introducing-the-new-creator-rewards-program?lang=en) and its U.S. terms specify public videos of at least one minute. Qualified views for an eligible video are a separate calculation. No follower or view count guarantees a payout. Check Creator Rewards in TikTok Studio for local requirements.
+
+The official terms copy available to this review was dated May 2025. [A review of the July 2026 revision](https://postboost.co/learn/tiktok-creator-rewards-program-requirements) corroborated the application thresholds. The date in Maya’s reply is the review month. It does not indicate a live account lookup. Both the short reply and platform lookup withhold figures before the review date and after 60 whole UTC days. Recheck the official terms and update the shared Rewards entry and its tests together.

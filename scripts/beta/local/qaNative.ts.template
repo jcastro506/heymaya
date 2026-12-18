@@ -1,0 +1,203 @@
+// Internal controls only. No --identity, direct creator inserts, app token copies
+// or database patches. All state transitions happen through Maya's real handlers.
+import { anyApi } from "convex/server";
+import { v } from "convex/values";
+import { internalAction, internalQuery } from "./_generated/server";
+import type { ActionCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
+import { configuredLines, herLine, isPairingCode, pairingText, OPT_OUT_REPLY } from "./core/imessage";
+import { normalCase } from "./core/messages";
+import { FIRST_INVITE, firstSequence } from "./onboarding/firstText";
+import { firstTip } from "./onboarding/starter";
+import { signWebhook } from "./integrations/linq/client";
+import { LINE, RUN, SENDER, SITE } from "./qaNativeConfig";
+import { assertLocal, assertRun, nativeFetch } from "./qaNativeTransport";
+
+const args = { run: v.string() };
+const self = anyApi.qaNative; // This module lives only in the disposable copy.
+const PAIR_ID = "native-pair-" + RUN;
+const ANSWER_ID = "native-answer-" + RUN;
+const SUBJECT = "my scratched blue mug";
+const PLAN = firstSequence({ scene: "mug", subject: SUBJECT, camera: "hands", format: "routine" });
+function fail(): never { throw Error("Expected one isolated native test journey"); }
+
+// The message row, the delivery receipt and the fake handset must all agree.
+function deliveredBubble(row: Doc<"messages"> | undefined,
+  sent: { key: string; id: string; text: string; override: boolean } | undefined, expected: string) {
+  return Boolean(row?.deliveredAt && !row.deliveryError && !row.failedReceiptAt && !row.withdrawnAt &&
+    row.proactive === false && row.body === expected && sent?.key === row._id + ":0" &&
+    !sent.override && sent.id === row.channelMessageId && sent.text === expected);
+}
+
+// Prove this exact bundle owns the port before setting local environment variables.
+export const probe = internalQuery({
+  args,
+  handler: async (ctx, a) => {
+    assertRun(a.run);
+    if (await ctx.auth.getUserIdentity() || await ctx.db.query("creators").first() ||
+        await ctx.db.query("betaInvites").first() || await ctx.db.query("messages").first()) fail();
+    return true;
+  },
+});
+
+export const prepare = internalAction({
+  args,
+  handler: async (ctx, a): Promise<string> => {
+    assertLocal();
+    await ctx.runQuery(self.probe, a);
+    await ctx.runMutation(internal.onboarding.beta.configure, { mode: "open" });
+    const issued = await ctx.runAction(internal.onboarding.beta.issue, { days: 1 });
+    if (issued?.slot !== 1) fail();
+    return issued.code; // Parent process writes this directly to a private file.
+  },
+});
+
+export const inspect = internalQuery({
+  args,
+  handler: async (ctx, a) => {
+    assertRun(a.run);
+    assertLocal();
+    if (await ctx.auth.getUserIdentity()) fail();
+    const seats = await ctx.db.query("betaInvites").take(2);
+    if (seats.length !== 1 || seats[0].slot !== 1) fail();
+    const people = await ctx.db.query("creators").take(2);
+    const c = people[0];
+    if (people.length > 1 || (c && (!/^user_[a-zA-Z0-9]+$/.test(c.clerkUserId) ||
+        (c.nameConfirmedAt && c.firstName !== "River") || c.telegramChatId || c.handles.tiktok || c.handles.instagram ||
+        c.channel.kind !== "imessage" || (c.phone && c.phone !== SENDER) || (c.channel.line && c.channel.line !== LINE) ||
+        c.plan.stripeCustomerId || c.plan.stripeSubscriptionId || c.plan.status === "deleting"))) fail();
+    if (await ctx.db.query("connections").first()) fail();
+    const admitted = Boolean(c?.beta?.adultConfirmedAt && c.aiSharing?.enabled && c.aiSharing.version === 1 && c.beta.slot === 1 && c.plan.status === "comped" && seats[0].redeemedAt);
+    const ideas = await ctx.db.query("ideas").take(2);
+    const idea = ideas[0];
+    if (ideas.length > 1 || c?.starterIdea !== idea?._id ||
+        (idea && (idea.creatorId !== c?._id || idea.version.from !== "starter" || idea.status !== "hearted"))) fail();
+    const started = Boolean(idea?.project);
+    const fixtureLine = herLine(c?.channel.line, configuredLines()).line === LINE;
+    const code = c?.pairingToken && isPairingCode(c.pairingToken) && (c.pairingExpiresAt ?? 0) > Date.now()
+      ? c.pairingToken : null;
+    const messages = await ctx.db.query("messages").take(6);
+    const log = await ctx.runQuery(internal.eval.fakeLinq.log, {});
+    const chat = "fchat" + SENDER.slice(1);
+    if (messages.length > 5 || messages.some(m => m.creatorId !== c?._id || m.surface !== "imessage" || m.fileId || m.fileMime) ||
+        log.sends.some(s => s.to !== SENDER || s.media !== 0) ||
+        [...log.cards, ...log.typing].some(s => s.chatId !== chat) || log.optedOut.some(p => p !== SENDER)) fail();
+    const only = (direction: "in" | "out", kind: string) => messages.find(m => m.direction === direction && m.kind === kind);
+    const receipt = only("in", "pairing"), hello = only("out", "hello");
+    const subject = only("in", "inbound"), reply = only("out", "reply"), stop = only("in", "optout");
+    // No unidentified messages, duplicate receipts, extra bubbles or unrelated projects.
+    if (messages.length !== [receipt, hello, subject, reply, stop].filter(Boolean).length ||
+        log.sends.length > [hello, reply, stop].filter(Boolean).length ||
+        (receipt && receipt.channelMessageId !== PAIR_ID) ||
+        (subject && (subject.channelMessageId !== ANSWER_ID || subject.body !== SUBJECT)) ||
+        (stop && (stop.body !== "STOP" || !stop.channelMessageId))) fail();
+    const paired = Boolean(admitted && c?.channel.paired && c.phone === SENDER && c.phoneVerifiedAt &&
+      c.messageConsentAt && fixtureLine && !c.pairingToken && !c.pairingExpiresAt && receipt);
+    const opening = normalCase(FIRST_INVITE);
+    const savedOpening = idea && !subject ? normalCase("hey, it’s Maya 👋 " + firstTip(idea)) : undefined;
+    const expected = hello?.body === opening ? opening : savedOpening;
+    const delivered = Boolean(paired && expected && hello?.dedupeKey === "hello:" + c?._id &&
+      deliveredBubble(hello, log.sends[0], expected));
+    const invited = delivered && expected === opening;
+    const received = invited && Boolean(subject);
+    const lines = idea?.shotList?.split("\n") ?? [];
+    const threeShots = Boolean(started && lines.length === 4 && lines.every(s => s.trim()) && lines[3] === idea.messageText &&
+      (!invited || (received && !c?.creativePrefs && idea.version.hook === PLAN.hook && idea.effort?.camera === "hands" &&
+        PLAN.shots.every((shot, i) => shot === lines[i]))));
+    const turn = subject ? await ctx.db.query("jobs").withIndex("by_idempotencyKey", q =>
+      q.eq("idempotencyKey", "converse:" + subject._id)).unique() : null;
+    const replied = Boolean(received && threeShots && turn?.creatorId === c?._id && turn?.kind === "converse" &&
+      turn.status === "succeeded" && reply?.answering === subject?._id && reply?.dedupeKey === "first-shot:" + subject?._id &&
+      deliveredBubble(reply, log.sends[1], normalCase(PLAN.shots[0] + " I saved all three shots in Today.")));
+    const edits = c && idea?.project?.stage === "filmed" ? await ctx.db.query("userActions")
+      .withIndex("by_creator_at", q => q.eq("creatorId", c._id)).order("desc").take(20) : [];
+    const filmed = Boolean(threeShots && idea?.project?.filmedAt && idea.project.changedAt > idea.project.startedAt &&
+      edits.some(e => e.kind === "idea.project" && e.objectId === idea._id && e.source === "app"));
+    const readyToStop = delivered && threeShots && (invited ? replied && filmed : !subject && !reply);
+    const courtesy = log.sends[invited ? 2 : 1];
+    const stopped = Boolean(readyToStop && stop && c?.channel.optedOutAt && log.optedOut.includes(SENDER) &&
+      courtesy?.key === "optout:" + stop.channelMessageId && courtesy.override && courtesy.text === OPT_OUT_REPLY);
+    const report = { account: Boolean(c), named: Boolean(c?.nameConfirmedAt), admitted, started,
+      linkReady: Boolean(code && fixtureLine), paired, delivered, invited, received, threeShots, replied, filmed, stopped };
+    return { report, code, owner: c?._id ?? null, readyToStop: readyToStop && !stop && !c?.channel.optedOutAt,
+      clean: !messages.length && !log.sends.length && !log.cards.length && !log.typing.length && !log.optedOut.length &&
+        !c?.phone && !c?.channel.paired && !c?.channel.optedOutAt && !c?.messagingPausedAt };
+  },
+});
+
+export const status = internalAction({
+  args,
+  handler: async (ctx, a) => (await ctx.runQuery(self.inspect, a)).report,
+});
+
+// Both fixed inbound events exercise the real signature check and duplicate
+// delivery. Neither accepts an arbitrary message, number or endpoint.
+async function signedTwice(ctx: ActionCtx, run: string, event: "pair" | "reply", code?: string) {
+  const pairing = event === "pair";
+  if (pairing && (!code || !isPairingCode(code))) fail();
+  const id = pairing ? PAIR_ID : ANSWER_ID;
+  const time = new Date().toISOString();
+  const body = JSON.stringify({
+    api_version: "v3", webhook_version: "2026-02-03", event_type: "message.received",
+    event_id: id, created_at: time, trace_id: "native", partner_id: "fake",
+    data: {
+      id, direction: "inbound", service: "iMessage", sent_at: time,
+      chat: { id: "fchat" + SENDER.slice(1), is_group: false, health_status: "HEALTHY" },
+      sender_handle: { handle: SENDER, is_me: false },
+      parts: [{ type: "text", value: pairing ? pairingText(code!) : SUBJECT }],
+    },
+  });
+  const ts = Math.floor(Date.now() / 1000);
+  const send = (signature: string) => nativeFetch(SITE + "/linq/webhook", {
+    method: "POST", body, headers: {
+      "content-type": "application/json", "webhook-id": id,
+      "webhook-timestamp": String(ts), "webhook-signature": signature,
+    },
+  });
+  const signature = await signWebhook(process.env.LINQ_WEBHOOK_SECRET!, id, ts, body);
+  if ((await send("v1,invalid")).status !== 401) fail();
+  const before = await ctx.runQuery(self.inspect, { run });
+  if (pairing ? !before.clean : !before.report.invited || before.report.received || before.report.started) fail();
+  for (let i = 0; i < 2; i++) {
+    if ((await send(signature)).status !== 200) fail();
+    const { report } = await ctx.runQuery(self.inspect, { run });
+    if (pairing ? !report.paired : !report.received) fail();
+  }
+  return { rejectedUnsigned: true, replaySafe: true };
+}
+
+export const pair = internalAction({
+  args,
+  handler: async (ctx, a) => {
+    const { report, code, clean } = await ctx.runQuery(self.inspect, a);
+    if (!report.admitted || !report.linkReady || !clean || !code || (report.started && !report.threeShots)) fail();
+    return await signedTwice(ctx, a.run, "pair", code);
+  },
+});
+
+export const reply = internalAction({
+  args,
+  handler: async (ctx, a) => {
+    const { report } = await ctx.runQuery(self.inspect, a);
+    if (!report.invited || report.received || report.started || report.stopped) fail();
+    return await signedTwice(ctx, a.run, "reply");
+  },
+});
+
+export const stop = internalAction({
+  args,
+  handler: async (ctx, a) => {
+    const { readyToStop, owner } = await ctx.runQuery(self.inspect, a);
+    if (!owner || !readyToStop) fail();
+    const r = await ctx.runAction(internal.eval.fakeLinq.inbound, { from: SENDER, text: "STOP" });
+    if (r.status !== 200) fail();
+    // Confirm a proactive write is refused even before checking the vendor log.
+    const held = await ctx.runMutation(internal.core.messages.send, {
+      creatorId: owner, surface: "imessage", body: "Fixture only", kind: "hello",
+      proactive: true, awaitingAnswer: false, dedupeKey: "native-blocked",
+    });
+    if (held.sent || !held.held?.includes("they opted out")) fail();
+    return { refusedAfterStop: true };
+  },
+});

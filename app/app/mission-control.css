@@ -43,7 +43,7 @@ body:has(.maya-control) { background: var(--ground); }
   letter-spacing: -2px;
   text-decoration: none;
 }
-.control-brand svg { width: 29px; height: 29px; color: var(--coral); }
+.control-brand svg { width: 100px; height: auto; }
 .control-title {
   display: inline-flex;
   align-items: center;

@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import recorded from "../../integrations/scrapeCreators/fixtures.recorded.json";
+import { observationKey } from "../../agent/publicWatch";
 import { tiktok } from "../../integrations/scrapeCreators/platforms/tiktok";
 import type { NormalizedPost } from "../../integrations/scrapeCreators/schemas";
 
@@ -68,6 +69,12 @@ describe("recorded vendor shapes", () => {
   it("tiktok post detail: the one post, unwrapped, with its counts", async () => {
     const p = await tiktok.post(HANDLE, AWEME, depsFor("/v2/tiktok/video"));
     expect(p, "post detail returned nothing").not.toBeNull();
+    expect(p!.visibility).toBe("public");
+    const link = { platform:"tiktok", postId:AWEME, handle:HANDLE, url:"https://www.tiktok.com/@"+HANDLE+"/video/"+AWEME } as const;
+    // Verify eligibility against the raw provider shape. The fixture namespace still blocks actual reuse.
+    const row = { value:p, key:"post.info:shape", fetchedAt:Date.now() };
+    expect(await observationKey(link,row,Date.now())).toHaveLength(64);
+    expect(await observationKey(link,{...row,key:"fixture:recorded:shape"},Date.now())).toBeNull();
     expect(p!.postId).toBeTruthy();
     expect(p!.metrics.viewCount ?? 0).toBeGreaterThan(0);
     expect(p!.metrics.likeCount ?? 0).toBeGreaterThan(0);

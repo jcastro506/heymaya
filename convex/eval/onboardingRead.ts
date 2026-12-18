@@ -3,7 +3,7 @@
  * (`startCreator`: the real ingest job, the real watching, the real profile, then the favorites),
  * and reports what she read, watched, wrote about them and proposed, with timings. Dev only; test
  * creators are "eval-run:or-<run>:<i>" and nothing here touches anyone else. Spends vendor credits:
- * about 1 + 2 per platform, 1 per transcript and 10 per watched post, per creator.
+ * about 1 + 2 per platform, 1 per transcript and 1 per watched post, plus model usage, per creator.
  *
  *   export CONVEX_DEPLOYMENT=dev:impressive-roadrunner-997
  *   npx convex run eval/onboardingRead:start '{"subjects":[{"tiktok":"x","note":"cooking"}],"watchCap":12}'
@@ -44,7 +44,7 @@ export const start = internalMutation({
     for (const [i, s] of a.subjects.entries()) {
       const r = await startCreator(ctx, { subject: subjectFor(runId, i), email: `${runId}-${i}@eval.invalid`, handles: { tiktok: s.tiktok }, timezone: "America/New_York", ingestCaps: { watchCap, transcriptCap } });
       const platforms = s.tiktok ? 1 : 0;
-      estimatedCredits += platforms * 3 + transcriptCap + 10 * watchCap + 40; // + the favorites' candidate reads
+      estimatedCredits += platforms * 3 + transcriptCap + watchCap + 40; // + the favorites' candidate reads
       started.push({ i, handles: (s.tiktok ? `tt:@${s.tiktok}` : "") + (s.note ? ` (${s.note})` : ""), ok: r.ok, ...(r.error ? { error: r.error } : {}) });
     }
     return { runId, started, estimatedCredits };

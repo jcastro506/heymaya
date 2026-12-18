@@ -1,102 +1,308 @@
 import SwiftUI
 
-/// The swipe file. New ideas are a stack you swipe through; everything else is a cover grid.
 struct IdeasView: View {
   @State private var ideas = Live<[Idea]?>("ui:ideas", args: ["unpostedOnly": false, "savedOnly": false])
   @State private var trends = Live<[Trend]?>("ui:trends")
-  @State private var trend: Trend?
-  @State private var filter: IdeaFilter = .new
-  @State private var handled: Set<String> = []
+  @State private var section = IdeaSection.current
+  @State private var practical = PracticalFilter.all
   @State private var selected: Idea?
   @State private var linked: LinkedID?
+  @State private var trend: Trend?
+  @State private var addVideo: ProjectStage?
+  @State private var deciding = false
+  @State private var awaitingSnapshot: Set<String> = []
+  @State private var receipt: String?
+  @State private var failed = false
+  @State private var retry = 0
+  @State private var showAllWork = false
   @Environment(Router.self) private var router
-  @Namespace private var zoom
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     Screen(title: "Ideas") {
-      Picker("Show", selection: $filter) {
-        ForEach(IdeaFilter.allCases) { Text($0.label).tag($0) }
+      HStack(spacing: 16) {
+        NavigationLink { EditsView() } label: {
+          Label("Edit notes", systemImage: "note.text").labelStyle(.titleAndIcon)
+        }.accessibilityIdentifier("ideas.edits")
+        Button { addVideo = .planned } label: {
+          Label("Add a video", systemImage: "plus").labelStyle(.iconOnly)
+        }.accessibilityIdentifier("ideas.add")
       }
-      .pickerStyle(.segmented)
-      .navigationDestination(item: $selected) { idea in
-        IdeaDetailView(idea: idea).navigationTransition(.zoom(sourceID: idea.id, in: zoom))
+    } content: {
+      VStack(alignment: .leading, spacing: 13) {
+        if typeSize >= .xxLarge { sections.pickerStyle(.menu) }
+        else { sections.pickerStyle(.segmented) }
+        if failed {
+          Text("That didn’t save. Try again.").font(MayaFont.callout).foregroundStyle(Palette.err)
+        } else if let receipt {
+          Label(receipt, systemImage: "checkmark").font(MayaFont.callout).foregroundStyle(Palette.ok)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("ideas.receipt")
+        }
       }
+      .navigationDestination(item: $selected) { idea in OpenIdea(idea: idea) }
       .navigationDestination(item: $linked) { IdeaByIdView(id: $0.id) }
       .navigationDestination(item: $trend) { TrendDetailView(trend: $0) }
 
-      if filter == .trending {
+      if section == .trends {
         switch trends.state {
-        case .loading: SkeletonRows(count: 3)
-        case .failed(let message): ErrorNote(message: message)
+        case .loading: SkeletonRows(count: 2)
+        case .failed(let message): retryNote(message)
         case .value(nil): NoAccountNote()
         case .value(let all?): TrendingList(trends: all, open: { trend = $0 })
         }
       } else {
-      switch ideas.state {
-      case .loading:
-        SkeletonRows(count: 3)
-      case .failed(let message):
-        ErrorNote(message: message)
-      case .value(nil):
-        NoAccountNote()
-      case .value(let all?):
-        let shown = all.filter { filter.includes($0) && !(filter == .new && handled.contains($0.id)) }
-        if filter == .new {
-          IdeaStack(ideas: shown, zoom: zoom, open: { selected = $0 }, decided: { idea, save in
-            handled.insert(idea.id)
-            Task { _ = save ? await Actions.saveIdea(ideaId: idea.id) : await Actions.passIdea(ideaId: idea.id) }
-          })
-        } else if shown.isEmpty {
-          EmptyNote(text: filter.empty)
-        } else {
-          LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            ForEach(shown) { idea in
-              Button { selected = idea } label: { IdeaTile(idea: idea) }
-                .task { if idea.unseen == true { await Actions.markIdeasSeen([idea.id]) } }
-                .buttonStyle(PressableStyle())
-                .matchedTransitionSource(id: idea.id, in: zoom)
-            }
-          }
+        switch ideas.state {
+        case .loading: SkeletonRows(count: 2)
+        case .failed(let message): retryNote(message)
+        case .value(nil): NoAccountNote()
+        case .value(let all?):
+          content(IdeaLibrary(rows: all, practical: practical, awaiting: awaitingSnapshot))
         }
       }
+    }
+    .sheet(item: $addVideo) { stage in
+      AddProjectSheet(stage: stage) { id in
+        practical = .all
+        section = .current
+        linked = LinkedID(id: id)
       }
     }
-    .task { await ideas.run() }
-    .task { await trends.run() }
+    .task(id: retry) { await ideas.run() }
+    .task(id: section == .trends ? retry : nil) {
+      if section == .trends { await trends.run() }
+    }
+    .onChange(of: section) { _, _ in
+      practical = .all
+      showAllWork = false
+      receipt = nil
+      failed = false
+    }
+    .onChange(of: ideas.state) { _, state in
+      // Once the service reflects a decision, a later restore or unsave can surface it again.
+      if case .value(let rows?) = state {
+        awaitingSnapshot.formIntersection(rows.filter(IdeaFilter.new.includes).map(\.id))
+      }
+    }
     .onChange(of: router.pendingIdea, initial: true) { _, id in
       guard let id else { return }
       linked = LinkedID(id: id)
       router.pendingIdea = nil
     }
   }
-}
 
-/// An id from a link, pushable as a navigation item.
-struct LinkedID: Identifiable, Hashable { let id: String }
+  private var sections: some View {
+    Picker("Browse", selection: $section) {
+      ForEach(IdeaSection.allCases) { item in Text(item.rawValue).tag(item) }
+    }
+    .accessibilityIdentifier("ideas.sections")
+  }
 
-enum IdeaFilter: String, CaseIterable, Identifiable {
-  case new, trending, saved, posted, passed
-  var id: String { rawValue }
-  var label: String { rawValue.capitalized }
-
-  func includes(_ i: Idea) -> Bool {
-    switch self {
-    case .new: (i.status == "sent" || i.status == "hearted") && !i.saved
-    case .trending: false // its own list (ui:trends), not ideas
-    case .saved: i.saved
-    case .posted: i.status == "posted"
-    case .passed: i.status == "passed" || i.status == "expired"
+  @ViewBuilder
+  private func content(_ library: IdeaLibrary) -> some View {
+    switch section {
+    case .current:
+      if library.lead.isEmpty && !library.hasOptions && practical == .all {
+        start
+      } else {
+        VStack(alignment: .leading, spacing: 12) {
+          filter(title: library.leadTitle)
+          if !library.lead.isEmpty {
+            rows(Array(library.lead.prefix(2)))
+            if library.lead.count > 2 {
+              DisclosureGroup("More in progress (\(library.lead.count - 2))", isExpanded: $showAllWork) {
+                rows(Array(library.lead.dropFirst(2))).padding(.top, 10)
+              }
+              .font(MayaFont.callout.weight(.semibold))
+              .frame(minHeight: 44)
+              .accessibilityIdentifier("ideas.moreWork")
+            }
+          }
+          if let idea = library.suggestions.first {
+            if !library.lead.isEmpty { SectionHeader(text: "A new idea").padding(.top, 14) }
+            QuickIdea(idea: idea, secondary: !library.lead.isEmpty,
+                      open: { selected = idea }, decide: { decide(idea, save: $0) })
+              .id(idea.id)
+              .disabled(deciding)
+              .onScrollVisibilityChange(threshold: 0.2) { visible in markVisible(idea, visible) }
+          } else if library.lead.isEmpty {
+            noMatches
+          }
+        }
+      }
+    case .saved:
+      if library.saved.isEmpty && practical == .all {
+        EmptyNote(text: "Save an idea or set a video aside to find it here.")
+      } else {
+        VStack(alignment: .leading, spacing: 12) {
+          filter(title: "For later")
+          if library.saved.isEmpty { noMatches } else { rows(library.saved) }
+        }
+      }
+    case .history:
+      if !library.posted.isEmpty { group(title: "Posted", items: library.posted) }
+      if !library.passed.isEmpty { group(title: "Passed or expired", items: library.passed) }
+      if library.passed.isEmpty && library.posted.isEmpty {
+        EmptyNote(text: "Posted videos and past ideas will appear here.")
+      }
+    case .trends: EmptyView()
     }
   }
 
-  var empty: String {
-    switch self {
-    case .new: "You're all caught up. New ideas land here, with their proof, the moment she texts one."
-    case .trending: ""
-    case .saved: "Nothing saved yet. Swipe right on an idea to keep it."
-    case .posted: "Nothing posted from her ideas yet. Tap \"I posted it\" on one and she learns from how it does."
-    case .passed: "Nothing here. Ideas you pass on, or that go stale, collect here."
+  private func filter(title: String) -> some View {
+    let layout = typeSize >= .xxLarge
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(spacing: 8))
+    return layout {
+      SectionHeader(text: title)
+      if typeSize < .xxLarge { Spacer(minLength: 0) }
+      Menu {
+        ForEach(PracticalFilter.allCases) { choice in
+          Button {
+            practical = choice
+            showAllWork = false
+            receipt = nil
+          } label: {
+            if practical == choice { Label(choice.rawValue, systemImage: "checkmark") }
+            else { Text(choice.rawValue) }
+          }
+          .accessibilityIdentifier("ideas.filter.\(choice.id)")
+        }
+      } label: {
+        Label(practical == .all ? "Filter" : practical.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+          .font(MayaFont.callout.weight(.semibold)).frame(minHeight: 44)
+      }
+      .accessibilityIdentifier("ideas.filter")
     }
+  }
+
+  private var noMatches: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Nothing matches this filter yet.").font(MayaFont.body).foregroundStyle(Palette.ink)
+      Button("Show all ideas") { practical = .all }
+        .font(MayaFont.headline).frame(minHeight: 44).accessibilityIdentifier("ideas.clear")
+    }
+  }
+
+  private var start: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      MayaMark(size: 38)
+      Text("Already filmed something?").font(MayaFont.title)
+      Text("Give it a working title and pick up where you left off.").font(MayaFont.callout).foregroundStyle(Palette.muted)
+      Button { addVideo = .filmed } label: {
+        VideoActionLabel(title: "Start with my clips")
+      }
+      .buttonStyle(PressableStyle()).accessibilityIdentifier("ideas.clips")
+      Button { router.tab = .today } label: {
+        Label("Plan a shoot on Today", systemImage: "arrow.right")
+          .labelStyle(TrailingIcon()).font(MayaFont.callout.weight(.semibold))
+          .foregroundStyle(Palette.purple).frame(minHeight: 44)
+      }
+      .accessibilityIdentifier("ideas.today")
+    }
+    .foregroundStyle(Palette.ink)
+    .padding(20)
+    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+  }
+
+  private func retryNote(_ message: String) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      ErrorNote(message: message)
+      Button("Try again") { retry += 1 }.frame(minHeight: 44).accessibilityIdentifier("ideas.retry")
+    }
+  }
+
+  private func group(title: String, items: [Idea]) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      SectionHeader(text: title)
+      rows(items)
+    }
+  }
+
+  private func rows(_ items: [Idea]) -> some View {
+    LazyVStack(alignment: .leading, spacing: 12) {
+      ForEach(items) { idea in
+        Button { selected = idea } label: {
+          IdeaRow(idea: idea)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("ideas.video.\(idea.id)")
+        .onScrollVisibilityChange(threshold: 0.2) { visible in markVisible(idea, visible) }
+      }
+    }
+  }
+
+  private func markVisible(_ idea: Idea, _ visible: Bool) {
+    guard visible, idea.unseen == true else { return }
+    Task { await Actions.markIdeasSeen([idea.id]) }
+  }
+
+  private func decide(_ idea: Idea, save: Bool) {
+    guard !deciding, !awaitingSnapshot.contains(idea.id) else { return }
+    deciding = true
+    failed = false
+    receipt = nil
+    Task {
+      defer { deciding = false }
+      let ok = save ? await Actions.saveIdea(ideaId: idea.id) : await Actions.passIdea(ideaId: idea.id)
+      guard ok else { failed = true; return }
+      if case .value(let rows?) = ideas.state, rows.contains(where: { $0.id == idea.id && IdeaFilter.new.includes($0) }) {
+        awaitingSnapshot.insert(idea.id)
+      }
+      if section == .current { receipt = save ? "Saved" : "Passed. Restore in History." }
+    }
+  }
+}
+
+struct LinkedID: Identifiable, Hashable { let id: String }
+
+private enum IdeaSection: String, CaseIterable, Identifiable {
+  case current = "For you", saved = "Saved", trends = "Trends", history = "History"
+  var id: String { rawValue }
+}
+
+enum IdeaFilter {
+  case new, saved, posted, passed
+
+  func includes(_ idea: Idea) -> Bool {
+    switch self {
+    case .new: idea.isOpen && !idea.saved && idea.project == nil
+    case .saved: idea.isOpen && (idea.saved || idea.project?.step == .parked)
+    case .posted: idea.status == "posted"
+    case .passed: idea.status == "passed" || idea.status == "expired"
+    }
+  }
+}
+
+struct IdeaLibrary {
+  let work: [Idea]
+  let suggestions: [Idea]
+  let saved: [Idea]
+  let posted: [Idea]
+  let passed: [Idea]
+  let hasOptions: Bool
+
+  /// When the active queue is empty, show a bookmark before offering a new idea.
+  /// A video set aside stays in Saved until the creator chooses to resume.
+  var lead: [Idea] {
+    if !work.isEmpty { return work }
+    if let bookmark = saved.first(where: { $0.project == nil }) { return [bookmark] }
+    return []
+  }
+
+  var leadTitle: String {
+    if !work.isEmpty { return "In progress" }
+    return lead.isEmpty ? "Suggestions" : "Saved"
+  }
+
+  init(rows: [Idea], practical: PracticalFilter, awaiting: Set<String> = []) {
+    let candidates = rows.filter { IdeaFilter.new.includes($0) && !awaiting.contains($0.id) }
+    hasOptions = !candidates.isEmpty
+    work = Idea.working(rows).filter(practical.includes)
+    suggestions = candidates.filter(practical.includes)
+    saved = rows.filter(IdeaFilter.saved.includes).filter(practical.includes)
+    posted = rows.filter(IdeaFilter.posted.includes)
+    passed = rows.filter(IdeaFilter.passed.includes)
   }
 }
 
@@ -104,225 +310,152 @@ extension Idea: Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-// MARK: - The stack
-
-struct IdeaStack: View {
-  let ideas: [Idea]
-  let zoom: Namespace.ID
-  let open: (Idea) -> Void
-  let decided: (Idea, Bool) -> Void
-  @State private var drag: CGSize = .zero
-
+private struct IdeaRow: View {
+  let idea: Idea
+  @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
-    if ideas.isEmpty {
-      VStack(spacing: 14) {
-        FlowerMark(size: 56)
-        Text("You're all caught up").font(MayaFont.title).foregroundStyle(Palette.ink)
-        Text(IdeaFilter.new.empty).font(MayaFont.callout).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
+    HStack(spacing: 14) {
+      if !typeSize.isAccessibilitySize, let link = idea.evidenceLinks.first, PostPreview.publicURL(link) != nil {
+        PostCover(url: link, stored: idea.firstCover, cornerRadius: 12)
+          .frame(width: 57, height: 82).accessibilityHidden(true)
       }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 60)
-    } else {
-      VStack(spacing: 18) {
-        ZStack {
-          ForEach(Array(ideas.prefix(3).enumerated().reversed()), id: \.element.id) { index, idea in
-            IdeaCard(idea: idea, drag: index == 0 ? drag : .zero, isTop: index == 0)
-              .matchedTransitionSource(id: idea.id, in: zoom)
-              .scaleEffect(1 - CGFloat(index) * 0.05)
-              .offset(y: CGFloat(index) * 14)
-              .offset(index == 0 ? drag : .zero)
-              .rotationEffect(.degrees(index == 0 ? Double(drag.width / 22) : 0))
-              .allowsHitTesting(index == 0)
-              .gesture(index == 0 ? swipe(idea) : nil)
-              .onTapGesture { if index == 0 { open(idea) } }
-              .task(id: index == 0 ? idea.id : "") { if index == 0, idea.unseen == true { await Actions.markIdeasSeen([idea.id]) } }
-              .accessibilityAddTraits(.isButton)
-              .accessibilityHint("Swipe right to save, left if it's not for you")
-          }
+      VStack(alignment: .leading, spacing: 8) {
+        if idea.isOpen, let phase = idea.project?.step { ProjectPhase(stage: phase) }
+        Text(idea.videoTitle).font(idea.inProgress ? MayaFont.title : MayaFont.headline).foregroundStyle(Palette.ink)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
+        if let detail = idea.libraryDetail {
+          Text(detail).font(MayaFont.callout).foregroundStyle(Palette.muted)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
+        } else if let posted = idea.postedAt, idea.status == "posted" {
+          Text(Date(timeIntervalSince1970: posted / 1000), style: .date).font(MayaFont.callout).foregroundStyle(Palette.muted)
         }
-        .frame(height: 500)
-        .animation(.spring(duration: 0.4, bounce: 0.25), value: ideas.map(\.id))
-
-        HStack(spacing: 22) {
-          RoundAction(icon: "xmark", tint: Palette.muted, label: "Not for me") { fling(ideas[0], save: false) }
-          RoundAction(icon: "arrow.up.right", tint: Palette.purple, label: "Open", small: true) { open(ideas[0]) }
-          RoundAction(icon: "bookmark.fill", tint: Palette.coral, label: "Save") { fling(ideas[0], save: true) }
-        }
-        Text("\(ideas.count) to go").font(MayaFont.caption).foregroundStyle(Palette.muted)
       }
-      .sensoryFeedback(.selection, trigger: ideas.count)
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Palette.muted)
+        .accessibilityHidden(true)
     }
-  }
-
-  private func swipe(_ idea: Idea) -> some Gesture {
-    DragGesture()
-      .onChanged { drag = $0.translation }
-      .onEnded { value in
-        if value.translation.width > 110 { fling(idea, save: true) }
-        else if value.translation.width < -110 { fling(idea, save: false) }
-        else { withAnimation(.spring(duration: 0.35, bounce: 0.35)) { drag = .zero } }
-      }
-  }
-
-  private func fling(_ idea: Idea, save: Bool) {
-    withAnimation(.easeIn(duration: 0.22)) { drag = CGSize(width: save ? 600 : -600, height: 40) }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-      decided(idea, save)
-      drag = .zero
-    }
+    .multilineTextAlignment(.leading).padding(16)
+    .background(idea.inProgress ? Palette.wash : Palette.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(idea.inProgress ? .clear : Palette.line))
+    .contentShape(Rectangle())
   }
 }
 
-struct IdeaCard: View {
-  let idea: Idea
-  var drag: CGSize = .zero
-  var isTop = true
-
-  var body: some View {
-    let cover = idea.evidenceLinks.first ?? ""
-    PostCover(url: cover, stored: idea.firstCover, cornerRadius: 28) { preview in
-      // Cards waiting underneath show only their cover; text on them would bleed together.
-      if isTop { content(preview) }
+extension Idea {
+  /// History can retain a project record. An old stage is no longer the next task.
+  var libraryDetail: String? {
+    guard isOpen, project?.step != .parked else { return nil }
+    if let obstacle = project?.obstacle { return obstacle.label }
+    if project == nil || project?.step == .planned {
+      if let shot = shoot.shots.first, shot != videoTitle { return shot }
+      return effort?.summary
     }
-    .frame(maxWidth: .infinity)
-    .frame(height: 480)
-    .shadow(color: .black.opacity(0.12), radius: 18, y: 10)
-  }
-
-  private func content(_ preview: PostPreview?) -> some View {
-      ZStack(alignment: .bottomLeading) {
-        LinearGradient(colors: [.black.opacity(0.1), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-        VStack(alignment: .leading, spacing: 10) {
-          HStack(spacing: 6) {
-            if idea.newForYou { CoverChip(text: "not your usual", tint: Palette.coral) }
-            if idea.unseen == true { CoverChip(text: "new", tint: Palette.purple) }
-            else if let sent = idea.sentAt { CoverChip(text: Format.ago(sent), tint: .black.opacity(0.35)) }
-            Spacer()
-          }
-          Spacer()
-          if let handle = preview?.handle ?? idea.features?.account {
-            Text("Inspired by \(handle)").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
-          }
-          Text(idea.hook ?? idea.messageText)
-            .font(.system(.title, design: .rounded).weight(.bold))
-            .foregroundStyle(.white)
-            .lineLimit(4)
-            .minimumScaleFactor(0.8)
-          Text(idea.fitWhy).font(.callout).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
-          IdeaMeta(idea: idea, onDark: true)
-        }
-        .padding(20)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // over a fixed-size card; the brief shows it full size
-
-        // Swipe stamps
-        Stamp(text: "SAVE", color: Palette.coral).opacity(Double(max(0, drag.width) / 110)).rotationEffect(.degrees(-12))
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(24)
-        Stamp(text: "NOT FOR ME", color: .white).opacity(Double(max(0, -drag.width) / 110)).rotationEffect(.degrees(12))
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(24)
-      }
+    return nil
   }
 }
 
-struct IdeaTile: View {
+/// Only the visible suggestion reads its reference cover or receives a seen event.
+private struct QuickIdea: View {
   let idea: Idea
+  let secondary: Bool
+  let open: () -> Void
+  let decide: (Bool) -> Void
+  @GestureState private var offset: CGFloat = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   var body: some View {
-    PostCover(url: idea.evidenceLinks.first ?? "", stored: idea.firstCover, cornerRadius: 18) { _ in
-      ZStack(alignment: .bottomLeading) {
-        CoverScrim()
+    VStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 13) {
+        let layout = typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+          : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        layout {
+          VStack(alignment: .leading, spacing: 9) {
+            if let handle = idea.evidenceLinks.first.flatMap(PostPreview.handle(of:)) {
+              Text("Inspired by \(handle)").font(.subheadline).foregroundStyle(Palette.muted)
+            }
+            Text(idea.videoTitle).font(secondary ? MayaFont.headline : MayaFont.title)
+              .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+            if let effort = idea.effort {
+              Label(effort.summary, systemImage: "clock").font(.subheadline).foregroundStyle(Palette.muted)
+            }
+          }
+          if let link = idea.evidenceLinks.first, PostPreview.publicURL(link) != nil {
+            PostCover(url: link, stored: idea.firstCover, cornerRadius: 14)
+              .frame(width: 77, height: 120).accessibilityHidden(true)
+          }
+        }
+        Divider()
         VStack(alignment: .leading, spacing: 6) {
-          CoverChip(text: IdeaStatus.label(idea.status, saved: idea.saved), tint: IdeaStatus.color(idea.status))
-          Spacer()
-          Text(idea.hook ?? idea.messageText)
-            .font(.system(.subheadline, design: .rounded).weight(.bold))
-            .foregroundStyle(.white).lineLimit(4).multilineTextAlignment(.leading)
+          HStack {
+            Text(idea.nextAction == idea.videoTitle ? "Open the idea" : idea.cueLabel)
+              .font(MayaFont.callout.weight(.semibold))
+            Spacer()
+            Image(systemName: "arrow.right").accessibilityHidden(true)
+          }
+          .foregroundStyle(Palette.purple)
+          if idea.nextAction != idea.videoTitle {
+            Text(idea.nextAction).font(MayaFont.body).foregroundStyle(Palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
-        .padding(12)
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
       }
-    }
-    .aspectRatio(9 / 14, contentMode: .fit)
-  }
-}
-
-struct IdeaMeta: View {
-  let idea: Idea
-  var onDark = false
-  var body: some View {
-    let items: [String] = [
-      idea.version?.lengthSec.map { "\(Int($0))s" },
-      idea.features?.format.flatMap { $0 == "unknown" || $0 == "other" ? nil : $0 },
-      idea.version?.sound.flatMap { $0.isEmpty ? nil : $0 },
-    ].compactMap { $0 }
-    HStack(spacing: 6) {
-      ForEach(items, id: \.self) { item in
-        Text(item).font(.caption.weight(.semibold))
-          .padding(.horizontal, 8).padding(.vertical, 4)
-          .foregroundStyle(onDark ? .white : Palette.ink)
-          .background(onDark ? AnyShapeStyle(.white.opacity(0.18)) : AnyShapeStyle(Palette.wash), in: Capsule())
+      .padding(19)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .multilineTextAlignment(.leading)
+      .background(Palette.panel, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 23, style: .continuous).stroke(Palette.line))
+      .offset(x: reduceMotion ? 0 : offset)
+      .overlay(alignment: offset > 0 ? .leading : .trailing) {
+        if abs(offset) > 68 {
+          Text(offset > 0 ? "Save" : "Pass").font(.callout.bold()).foregroundStyle(.white)
+            .padding(.vertical, 8).padding(.horizontal, 12)
+            .background(Palette.ink, in: Capsule()).accessibilityHidden(true)
+        }
       }
-    }
-  }
-}
+      .contentShape(Rectangle())
+      // A moving button can trigger its tap on release. Let the drag and the
+      // tap compete with each other, while a vertical scroll can still win.
+      .simultaneousGesture(swipe.exclusively(before: TapGesture().onEnded { open() }))
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityIdentifier("ideas.suggestion")
+      .accessibilityHint("Open the idea.")
+      .accessibilityAction { open() }
+      .accessibilityAction(named: "Save") { decide(true) }
+      .accessibilityAction(named: "Pass") { decide(false) }
 
-struct CoverChip: View {
-  let text: String
-  let tint: Color
-  var body: some View {
-    Text(text).font(.caption2.weight(.bold)).textCase(.uppercase)
-      .padding(.horizontal, 8).padding(.vertical, 4)
-      .foregroundStyle(.white)
-      .background(tint, in: Capsule())
-  }
-}
-
-struct Stamp: View {
-  let text: String
-  let color: Color
-  var body: some View {
-    Text(text).font(.system(.title2, design: .rounded).weight(.heavy))
-      .foregroundStyle(color)
-      .padding(.horizontal, 12).padding(.vertical, 6)
-      .overlay(RoundedRectangle(cornerRadius: 8).stroke(color, lineWidth: 3))
-  }
-}
-
-struct RoundAction: View {
-  let icon: String
-  let tint: Color
-  let label: String
-  var small = false
-  let action: () -> Void
-  var body: some View {
-    Button(action: action) {
-      Image(systemName: icon)
-        .font(.system(size: small ? 18 : 22, weight: .bold))
-        .foregroundStyle(tint)
-        .frame(width: small ? 50 : 62, height: small ? 50 : 62)
-        .background(Palette.panel, in: Circle())
-        .overlay(Circle().stroke(Palette.line))
-        .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
-    }
-    .buttonStyle(PressableStyle())
-    .accessibilityLabel(label)
-  }
-}
-
-enum IdeaStatus {
-  static func label(_ s: String, saved: Bool = false) -> String {
-    if saved && (s == "sent" || s == "hearted") { return "saved" }
-    switch s {
-    case "sent": return "new"
-    case "hearted": return "loved"
-    default: return s
+      let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+      actions {
+        Button { decide(false) } label: {
+          Label("Pass", systemImage: "xmark").frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.bordered).accessibilityIdentifier("ideas.pass")
+        if secondary { save.buttonStyle(.bordered) }
+        else { save.buttonStyle(.borderedProminent) }
+      }
+      .font(MayaFont.headline)
+      .buttonBorderShape(.roundedRectangle(radius: 16))
     }
   }
 
-  static func color(_ s: String) -> Color {
-    switch s {
-    case "posted": Palette.ok
-    case "hearted": Palette.coral
-    case "passed", "expired": .black.opacity(0.4)
-    default: Palette.purple
+  private var save: some View {
+    Button { decide(true) } label: {
+      Label("Save", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 44)
     }
+    .accessibilityIdentifier("ideas.save")
+  }
+
+  private var swipe: some Gesture {
+    DragGesture(minimumDistance: 24, coordinateSpace: .global)
+      .updating($offset) { value, state, _ in
+        if abs(value.translation.width) > 1.4 * abs(value.translation.height) {
+          state = min(100, max(-100, value.translation.width))
+        }
+      }
+      .onEnded { value in
+        let x = value.translation.width
+        if abs(x) >= 100, abs(x) > 1.4 * abs(value.translation.height) { decide(x > 0) }
+      }
   }
 }

@@ -1,143 +1,108 @@
 import Charts
 import SwiftUI
 
-/// A1: the follower-growth card on "Your numbers", for their TikTok. Only what the server stored; an empty card
-/// says why in plain words.
 enum InsightsWords {
-  /// Why the follower chart is empty.
   static func growthEmpty(connected: Bool, platform: String) -> String {
     connected
-      ? "Your follower history shows up after the first daily read. Check back tomorrow."
-      : "Connect TikTok to see how your followers change day by day."
+      ? "Waiting for a follower count."
+      : "Connect TikTok for follower history."
+  }
+
+  static func net(_ change: Double) -> String {
+    if change == 0 { return "No net change" }
+    return (change > 0 ? "+" : "") + change.formatted(.number) + " net"
   }
 }
-
-private enum DayParse {
-  static let formatter: DateFormatter = {
-    let f = DateFormatter()
-    f.calendar = Calendar(identifier: .gregorian)
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = TimeZone(identifier: "UTC")
-    f.dateFormat = "yyyy-MM-dd"
-    return f
-  }()
-  static func date(_ s: String) -> Date? { formatter.date(from: s) }
-}
-
-private struct Panel<Content: View>: View {
-  @ViewBuilder let content: Content
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) { content }
-      .padding(16)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Palette.panel, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Palette.line))
-  }
-}
-
-// MARK: - Follower growth
 
 struct FollowerGrowthCard: View {
   let account: AnalyticsAccount
+  var now: Date = .now
   @State private var range = 30
 
   var body: some View {
-    Panel {
-      HStack {
-        SectionHeader(text: "Follower growth")
-        Spacer()
-        PlatformBadge(platform: account.platform)
-      }
-      if let g = account.growth, g.days.count >= 2 {
-        let days = Array(g.days.suffix(range))
-        if g.days.count > 30 {
-          Picker("Range", selection: $range) {
+    let trend = FollowerTrend(account: account, range: range, now: now)
+    Card {
+      SectionHeader(text: "Follower growth")
+      if let latest = trend.points.last {
+        if trend.canExpand {
+          Picker("Days through the latest reading", selection: $range) {
             Text("30 days").tag(30)
             Text("90 days").tag(90)
           }
           .pickerStyle(.segmented)
+          .accessibilityIdentifier("analytics.followers.range")
         }
-        summary(g, days: days)
-        FollowersLine(days: days)
-        if g.flowReported {
-          FlowBars(days: days)
-          Text("Bars above the line are people who followed that day; below, people who unfollowed.")
-            .font(MayaFont.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        if let net = trend.net, let first = trend.points.first {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(InsightsWords.net(net))
+              .font(.title2.bold().monospacedDigit())
+              .foregroundStyle(net > 0 ? Palette.ok : Palette.ink)
+              .accessibilityIdentifier("analytics.followers.net")
+            detail("\(FollowerTrend.label(first.date)) – \(FollowerTrend.label(latest.date))")
+          }
+          .accessibilityElement(children: .combine)
+          FollowersLine(points: trend.points)
+          if trend.hasGap { detail("Gaps are days without a count.") }
         } else {
-          Text("TikTok doesn't report daily follows and unfollows for your account, so this shows your total only.")
-            .font(MayaFont.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+          Text("\(latest.total.formatted(.number)) followers")
+            .font(MayaFont.headline).foregroundStyle(Palette.ink)
+          detail("First reading · \(FollowerTrend.label(latest.date))")
         }
       } else {
-        EmptyNote(text: InsightsWords.growthEmpty(connected: account.connected, platform: account.platform))
+        detail(account.needsReconnect ? "Reconnect TikTok for follower history."
+          : InsightsWords.growthEmpty(connected: account.connected, platform: account.platform))
       }
     }
   }
 
-  @ViewBuilder
-  private func summary(_ g: FollowerGrowth, days: [FollowerGrowth.Day]) -> some View {
-    let first = days.first!.followers, last = days.last!.followers
-    let net = last - first
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Text("\(net >= 0 ? "+" : "")\(Format.count(net))")
-        .font(.title2.weight(.bold).monospacedDigit())
-        .foregroundStyle(net >= 0 ? Palette.ok : Palette.err)
-      Text("in \(days.count) days").font(MayaFont.callout).foregroundStyle(Palette.muted)
-      Spacer()
-      if g.flowReported {
-        // Flows after the first day, so followed − left matches the net above.
-        let after = days.dropFirst()
-        let gained = after.compactMap(\.gained).reduce(0, +), lost = after.compactMap(\.lost).reduce(0, +)
-        Text("\(Format.count(gained)) followed · \(Format.count(lost)) left")
-          .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Palette.muted)
-      }
-    }
-    .accessibilityElement(children: .combine)
+  private func detail(_ text: String) -> some View {
+    Text(text).font(MayaFont.caption).foregroundStyle(Palette.muted)
+      .fixedSize(horizontal: false, vertical: true)
   }
 }
 
 private struct FollowersLine: View {
-  let days: [FollowerGrowth.Day]
-  var body: some View {
-    Chart {
-      ForEach(days, id: \.self) { d in
-        if let date = DayParse.date(d.day) {
-          LineMark(x: .value("Day", date, unit: .day), y: .value("Followers", d.followers))
-            .interpolationMethod(.monotone)
-            .foregroundStyle(Palette.purple)
-            .accessibilityLabel(d.day)
-            .accessibilityValue("\(Format.count(d.followers)) followers")
-        }
-      }
-    }
-    .chartYScale(domain: .automatic(includesZero: false))
-    .chartXAxis { AxisMarks(values: .stride(by: .day, count: days.count > 45 ? 30 : 7)) { _ in AxisValueLabel(format: .dateTime.month(.abbreviated).day()) } }
-    .chartYAxis { AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) }
-    .frame(height: 150)
-  }
-}
+  let points: [FollowerTrend.Point]
 
-private struct FlowBars: View {
-  let days: [FollowerGrowth.Day]
+  private var scale: ClosedRange<Double> {
+    let values = points.map(\.total)
+    let low = values.min() ?? 0
+    let high = values.max() ?? 0
+    let space = max(1, ((high - low) * 0.12).rounded(.up))
+    return max(0, low - space)...(high + space)
+  }
+
   var body: some View {
-    Chart {
-      ForEach(days, id: \.self) { d in
-        if let date = DayParse.date(d.day) {
-          if let g = d.gained {
-            BarMark(x: .value("Day", date, unit: .day), y: .value("Followed", g))
-              .foregroundStyle(Palette.ok.opacity(0.8))
-              .accessibilityLabel(d.day).accessibilityValue("\(Int(g)) followed")
-          }
-          if let l = d.lost {
-            BarMark(x: .value("Day", date, unit: .day), y: .value("Left", -l))
-              .foregroundStyle(Palette.coral.opacity(0.8))
-              .accessibilityLabel(d.day).accessibilityValue("\(Int(l)) unfollowed")
-          }
+    Chart(points) { point in
+      LineMark(x: .value("Day", point.date), y: .value("Followers", point.total),
+               series: .value("Period", point.segment))
+        .interpolationMethod(.linear)
+        .foregroundStyle(Palette.purple)
+        .accessibilityHidden(true)
+      PointMark(x: .value("Day", point.date), y: .value("Followers", point.total))
+        .symbolSize(points.count > 35 ? 10 : 20)
+        .foregroundStyle(Palette.purple)
+        .accessibilityLabel(FollowerTrend.label(point.date))
+        .accessibilityValue(description(point))
+    }
+    .environment(\.timeZone, FollowerTrend.zone)
+    .chartYScale(domain: scale)
+    .chartXAxis(.hidden)
+    .chartYAxis {
+      AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { mark in
+        if let value = mark.as(Double.self), value.rounded() == value {
+          AxisGridLine().foregroundStyle(Palette.line)
+          AxisValueLabel { Text(value.formatted(.number)) }
         }
       }
-      RuleMark(y: .value("Zero", 0)).foregroundStyle(Palette.line)
     }
-    .chartXAxis(.hidden)
-    .chartYAxis { AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) }
-    .frame(height: 70)
+    .frame(height: 136)
+    .padding(.vertical, 6)
+  }
+
+  private func description(_ point: FollowerTrend.Point) -> String {
+    let total = "\(point.total.formatted(.number)) followers"
+    guard let change = point.dailyChange else { return total }
+    return total + ", " + InsightsWords.net(change) + " since the previous day"
   }
 }

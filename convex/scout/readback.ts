@@ -12,37 +12,59 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { THRESHOLDS } from "../config/thresholds";
-import { pairedRows } from "../core/schedule";
+import { delayFor,eligible,PAGE_INTERESTS } from "../lib/discovery";
+import { scheduleFor } from "./discovery";
 import { addNoticed, type NewCandidate } from "../core/editor";
-import { spreadDelays, HOURLY_SPREAD_MS } from "../core/fanout";
+import { HOURLY_SPREAD_MS } from "../core/fanout";
+import { connectionFor } from "../connections/access";
+import { cardMatches, observedPosts } from "../onboarding/watch";
+import { readbackSource, WIN_MULTIPLE } from "./gate";
 
-export const WIN_MULTIPLE = 3;
+export { WIN_MULTIPLE };
 
-export const pairedCreators = internalQuery({
-  // `creatorId`: just that one, if they're still paired (runOne checks again when its turn comes).
-  args: { creatorId: v.optional(v.id("creators")) },
-  handler: async (ctx, a): Promise<Array<{ id: Id<"creators">; handles: { tiktok?: string; instagram?: string } }>> => {
-    return (await pairedRows(ctx)).filter((c) => c.status !== "deleting" && (!a.creatorId || c.creatorId === a.creatorId)).map((c) => ({ id: c.creatorId, handles: c.handles }));
+export const creatorsPage=internalQuery({
+  args:{cursor:v.optional(v.string()),withDossier:v.optional(v.boolean())},
+  handler:async(ctx,a):Promise<{ids:Id<"creators">[];next?:string}>=>{
+    const page=await ctx.db.query("schedule").withIndex("by_paired_status",q=>q.eq("paired",true))
+      .paginate({numItems:PAGE_INTERESTS,cursor:a.cursor??null});
+    return {ids:page.page.filter(row=>eligible(row) && (!a.withDossier || row.hasDossier)).map(row=>row.creatorId),next:page.isDone?undefined:page.continueCursor};
+  },
+});
+
+export const current=internalQuery({
+  args:{creatorId:v.id("creators")},
+  handler:async(ctx,a)=>{
+    const row=await scheduleFor(ctx,a.creatorId);
+    return row && eligible(row)?{id:row.creatorId,handles:row.handles}:null;
   },
 });
 
 export const writeWins = internalMutation({
   args: { creatorId: v.id("creators"), now: v.number() },
   handler: async (ctx, a): Promise<{ written: number }> => {
+    const c=await ctx.db.get(a.creatorId);
+    if (!c) return {written:0};
+    const conn=c.beta ? await connectionFor(ctx,c._id) : null;
+    const visible=c.beta ? await observedPosts(ctx,c,conn) : (p:Doc<"ownPosts">)=>p;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"ownPosts">[];
-    const existing = (await ctx.db.query("signals").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).collect()) as Doc<"signals">[];
-    const seen = new Set(existing.filter((s) => s.kind === "win").flatMap((s) => s.sourcePostIds));
     let written = 0;
-    for (const p of posts) {
+    for (const raw of posts) {
+      const p=visible(raw);
+      if (!p) continue;
       const ageHours = (a.now - p.createTime) / 3_600_000;
       // Sprint 4e: a win is judged on reach where the account is connected, and says so.
       const onReach = p.reachMultiple !== undefined;
       const mult = p.reachMultiple ?? p.multiple;
-      if (seen.has(p.postId) || mult === undefined || mult < WIN_MULTIPLE || ageHours > 7 * 24) continue;
+      if (mult === undefined || mult < WIN_MULTIPLE || ageHours > 7 * 24 || ageHours<0) continue;
+      const existing=await ctx.db.query("signals").withIndex("by_creator_post",q=>q.eq("creatorId",a.creatorId).eq("sourcePostIds",[p.postId])).take(5);
+      if(existing.some(s=>s.kind==="win")) continue;
+      const source=c.beta ? await readbackSource(c,conn,p,"win",a.now) : null;
+      if (c.beta && !source) continue;
       await ctx.db.insert("signals", {
         creatorId: a.creatorId,
         kind: "win",
         sourcePostIds: [p.postId],
+        postRevision: source?.revision,
         score: mult,
         corroboration: { accounts: 0, soundRising: false },
         verdict: "pending",
@@ -82,11 +104,21 @@ export function postReadCandidate(p: Pick<Doc<"ownPosts">, "postId" | "url" | "c
 export const noticePostRead = internalMutation({
   args: { creatorId: v.id("creators"), now: v.number() },
   handler: async (ctx, a): Promise<{ added: boolean }> => {
+    const c=await ctx.db.get(a.creatorId);
+    if (!c) return {added:false};
+    const conn=c.beta ? await connectionFor(ctx,c._id) : null;
+    const visible=c.beta ? await observedPosts(ctx,c,conn) : (p:Doc<"ownPosts">)=>p;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(10)) as Doc<"ownPosts">[];
     const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(20)) as Doc<"ownPostReads">[];
-    for (const p of posts) {
-      const cand = postReadCandidate(p, reads.find((r) => r.ownPostId === p._id)?.card ?? null, a.now);
-      if (cand) return await addNoticed(ctx, a.creatorId, cand, a.now); // the newest one only
+    for (const raw of posts) {
+      const p=visible(raw);
+      if (!p) continue;
+      const card=reads.find(r=>r.ownPostId===p._id && (!c.beta || (r.depth==="watch" && cardMatches(p,r.card))))?.card;
+      const cand = postReadCandidate(p, card ?? null, a.now);
+      if (!cand) continue;
+      const source=c.beta ? await readbackSource(c,conn,p,"post_read",a.now) : null;
+      if (c.beta && !source) continue;
+      return await addNoticed(ctx, a.creatorId, source ? {...cand,postSource:source} : cand, a.now);
     }
     return { added: false };
   },
@@ -99,14 +131,14 @@ export const noticePostRead = internalMutation({
  * and everyone after them silently stopped being read (2026-11-12, found while simulating many creators).
  */
 export const run = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{ creators: number }> => {
-    const now = Date.now();
-    const bucket = `${new Date(now).toISOString().slice(0, 10)}-${Math.floor(new Date(now).getUTCHours() / 6)}`; // one feed read per 6 h slot
-    const creators = await ctx.runQuery(internal.scout.readback.pairedCreators, {});
-    const delays = spreadDelays(creators.length, HOURLY_SPREAD_MS);
-    for (let k = 0; k < creators.length; k++) await ctx.scheduler.runAfter(delays[k], internal.scout.readback.runOne, { creatorId: creators[k].id, bucket, now });
-    return { creators: creators.length };
+  args:{cursor:v.optional(v.string()),scheduledAt:v.optional(v.number())},
+  handler:async(ctx,a):Promise<{creators:number}>=>{
+    const now=a.scheduledAt??Date.now();
+    const bucket=String(Math.floor(now/(6*3_600_000)));
+    const {ids,next}=await ctx.runQuery(internal.scout.readback.creatorsPage,{cursor:a.cursor});
+    if(next) await ctx.scheduler.runAfter(0,internal.scout.readback.run,{cursor:next,scheduledAt:now});
+    for(const id of ids) await ctx.scheduler.runAfter(delayFor(id,HOURLY_SPREAD_MS),internal.scout.readback.runOne,{creatorId:id,bucket,now});
+    return {creators:ids.length};
   },
 });
 
@@ -114,16 +146,18 @@ export const run = internalAction({
 export const runOne = internalAction({
   args: { creatorId: v.id("creators"), bucket: v.string(), now: v.number() },
   handler: async (ctx, a): Promise<{ wins: number; failed: boolean }> => {
-    const c = (await ctx.runQuery(internal.scout.readback.pairedCreators, { creatorId: a.creatorId }))[0];
+    const c=await ctx.runQuery(internal.scout.readback.current,{creatorId:a.creatorId});
     if (!c) return { wins: 0, failed: false };
-    const now = a.now;
+    const now = Math.max(a.now,Date.now());
     try {
       for (const platform of enabledPlatforms()) {
         const handle = c.handles[platform];
         if (!handle) continue;
         const r = await ctx.runAction(internal.reads.read.read, { kind: "account.posts", params: { platform, handle, sort: "latest", slot: `readback-${a.bucket}` }, creatorId: c.id });
+        const fresh=await ctx.runQuery(internal.scout.readback.current,{creatorId:a.creatorId});
+        if(!fresh || fresh.handles[platform]!==handle) return {wins:0,failed:false};
         const posts = Array.isArray(r.value) ? r.value : [];
-        const up = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: c.id, posts, now, handle });
+        const up = await ctx.runMutation(internal.onboarding.ingest.upsertOwnPosts, { creatorId: c.id, posts, now:r.fetchedAt, handle });
         // 2026-09-07: her picture of them froze at onboarding; every new post is watched too,
         // so the person she knows keeps up with the person posting. A failed watch is a card
         // marked degraded, never a missing post.

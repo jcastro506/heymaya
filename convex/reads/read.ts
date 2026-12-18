@@ -10,10 +10,12 @@
 import { internalAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { v } from "convex/values";
-import { KINDS, pathFor, type ReadKind } from "./kinds";
-import { readKey } from "./key";
+import { KINDS, type ReadKind } from "./kinds";
+import { fixtureKey, maxAge, partition, ttlFor } from "./policy";
+import { regionFor } from "../lib/discovery";
+import { safeIssue, usablePage } from "./cache";
 import { CREDITS_BY_PATH } from "../integrations/scrapeCreators/platforms/cross";
-import { getDefaultClient, ScrapeCreatorsClient } from "../integrations/scrapeCreators/client";
+import { getDefaultClient, ScrapeCreatorsClient, ScrapeCreatorsRateLimitError, type RequestOptions } from "../integrations/scrapeCreators/client";
 import { FixtureScrapeCreatorsClient, fixtureStoreFrom } from "../integrations/scrapeCreators/fixtureClient";
 import specFixtures from "../integrations/scrapeCreators/fixtures.spec.json";
 import recordedFixtures from "../integrations/scrapeCreators/fixtures.recorded.json";
@@ -27,8 +29,7 @@ export function isOutOfCredits(error: string): boolean {
 }
 
 const USD_PER_CREDIT = Number(process.env.SCRAPE_CREATORS_USD_PER_CREDIT ?? "0.00188"); // $47 / 25,000
-const WAIT_MS = 400;
-const MAX_WAITS = 60; // ~24 s, under the action ceiling and over any single vendor call
+const MAX_WAITS = 17; // bounded jittered polling, no mutation while another reader owns a claim
 
 /**
  * ⚠️ Cached per mode, not globally. `recorded` used to be labelled `recorded` while still
@@ -88,7 +89,7 @@ export class ReadFailed extends Error {
  * Downstream code touches exactly three fields of a post's `raw`: `is_ad`, `music.id/id_str`
  * (the sound), and `author.unique_id`. Everything else is bitrate ladders and cover images.
  */
-const CACHE_MAX_BYTES = 900_000; // under Convex's 1 MiB, with room for the wrapper
+export const CACHE_MAX_BYTES = 850_000; // under Convex's 1 MiB, with room for the wrapper
 
 function slimRaw(raw: unknown): unknown {
   const r = raw as { is_ad?: unknown; music?: { id?: unknown; id_str?: unknown; title?: unknown; author?: unknown }; author?: { unique_id?: unknown } } | null;
@@ -112,22 +113,23 @@ export function slimForCache(value: unknown): unknown {
   if (Array.isArray(value)) out = value.map(slimPost);
   else if (value && typeof value === "object") {
     const v = value as { posts?: unknown; raw?: unknown };
-    // Drop the top-level raw entirely: only `creditsCharged` reads it, and that happens
-    // before we ever get here.
+    // Charge details were read from the original vendor envelope. Never cache it.
     if (Array.isArray(v.posts)) out = { ...v, posts: v.posts.map(slimPost), raw: undefined };
     else if (v.raw !== undefined) out = { ...v, raw: undefined };
   }
-  // Last resort: a payload still over the limit loses its tail rather than the whole read.
-  let json = JSON.stringify(out) ?? "";
-  if (json.length > CACHE_MAX_BYTES && out && typeof out === "object") {
-    const v = out as { posts?: unknown[] };
-    if (Array.isArray(v.posts)) {
-      while (v.posts.length > 1 && json.length > CACHE_MAX_BYTES) {
-        v.posts = v.posts.slice(0, Math.floor(v.posts.length / 2));
-        json = JSON.stringify(out) ?? "";
-      }
-      console.warn(`[read] payload over ${CACHE_MAX_BYTES} bytes; kept ${v.posts.length} posts`);
+  // Bound encoded bytes, including non-Latin captions and top-level arrays.
+  const encoder=new TextEncoder();
+  const size=()=>encoder.encode(JSON.stringify(out)??"").byteLength;
+  while(size()>CACHE_MAX_BYTES) {
+    if(Array.isArray(out) && out.length>1) {
+      out=out.slice(0,Math.ceil(out.length/2));
+      continue;
     }
+    const arrays=Object.entries(out??{}).filter(([,v])=>Array.isArray(v) && v.length>1)
+      .sort(([,a],[,b])=>(b as unknown[]).length-(a as unknown[]).length);
+    if(!arrays.length) throw Error("vendor item too large");
+    const [field,arr]=arrays[0] as [string,unknown[]];
+    out={...out as Record<string,unknown>,[field]:arr.slice(0,Math.ceil(arr.length/2))};
   }
   return out;
 }
@@ -145,85 +147,124 @@ export const read = internalAction({
     params: v.any(),
     creatorId: v.optional(v.id("creators")),
     force: v.optional(v.boolean()),
+    refreshOf: v.optional(v.number()),
+    cacheOnly: v.optional(v.boolean()),
   },
-  handler: async (ctx, { kind, params, creatorId, force }): Promise<{ value: unknown; cached: boolean; key: string }> => {
-    if (!(kind in KINDS)) throw new Error(`unknown read kind: ${kind}`);
+  handler: async (ctx, { kind, params, creatorId, force, refreshOf, cacheOnly }): Promise<{ value: unknown; cached: boolean; key: string; fetchedAt:number; simulated?:boolean }> => {
+    if (!Object.prototype.hasOwnProperty.call(KINDS,kind)) throw new Error(`unknown read kind: ${kind}`);
     const k = kind as ReadKind;
     const specEntry = KINDS[k] as (typeof KINDS)[ReadKind];
+    if(creatorId && !params?.region && ["search.keyword","search.top","search.hashtag","suggestions.tiktok"].includes(k)){
+      const row=await ctx.runQuery(internal.core.schedule.rowFor,{creatorId});
+      if(row) params={...params,region:regionFor(row.timezone,row.discoveryRegion)};
+    }
     const normalized = (specEntry.normalize as unknown as (p: Record<string, unknown>) => Record<string, unknown>)(params ?? {});
     // TikTok only (config/platforms): no Instagram read leaves here. Callers are gated first; this is the net.
     if (isInstagramRead(k, normalized)) throw new Error(`TikTok only: ${k}`);
-    const key = readKey(k, normalized);
+    if ((k==="post.info" || k==="post.comments" || k==="post.transcript") && !normalized.url)
+      throw new ReadFailed(k,"","not a TikTok video url");
+    const {key:plain,owner}=await partition(k,normalized,creatorId);
+    const maxAgeMs=maxAge(k,params??{});
     const now = Date.now();
     // Outage drill: an injected fault skips the cache (the vendor must be reached for it to fail) and
     // takes the real failure path below. Null in production and for every real creator.
-    const fault = await faultFor(ctx, creatorId, "scrapecreators", { purpose: `read:${k}`, ref: `drill:${k}|${key}` });
+    const fault = await faultFor(ctx, creatorId, "scrapecreators", { purpose: `read:${k}`, ref: `drill:${k}|${plain}` });
     // Under a drill fault the cache rows live under their own kind, so the real claim/fail/remember code
     // runs on them without a remembered drill failure (2 min) ever answering a real creator's read of the same key.
     const cacheKind = fault ? `drill:${k}` : k;
+    const key = fault ? plain : fixtureKey(plain,process.env.SCRAPE_FIXTURES);
     // Eval fixtures (the partnership gauntlet, the deals world) never reach ScrapeCreators or the shared
     // cache: a local deployment with EVAL_FAKES=1 answers them from the fake world. Real creators never get here.
     if (!fault && creatorId && process.env.EVAL_FAKES === "1" && process.env.ENVIRONMENT_NAME === "local" && await ctx.runQuery(internal.eval.fakes.isFixture, { creatorId })) {
-      return { value: fakeRead(k, normalized), cached: true, key };
+      return { value: fakeRead(k, normalized), cached: true, key, fetchedAt:now, simulated:true };
     }
 
     // Replay (eval/replay.ts): a zero-credit simulation. The cached row answers whatever its age; a read
     // that was never cached is a named failure, never a vendor call. False in production and for every real creator.
     if (!fault && k !== "vendor.credits" && (await replayFor(ctx, creatorId))) {
-      const hit = await ctx.runQuery(internal.eval.replay.cached, { kind: k, key });
-      if (hit) return { value: hit.value, cached: true, key };
+      const hit = owner ? null : await ctx.runQuery(internal.eval.replay.cached, { kind:k, key:plain });
+      if (hit) return { value:hit.value, cached:true, key:plain, fetchedAt:hit.fetchedAt??now, simulated:true };
       await ctx.runMutation(internal.eval.replay.recordMiss, { creatorId: creatorId!, kind: k, key });
       throw new ReadFailed(k, key, "replay: not in the cache, and a zero-credit run never calls the vendor");
     }
 
-    if (!force && !fault) {
-      const hit = await ctx.runQuery(internal.reads.cache.getFresh, { kind: k, key, now });
-      if (hit.state === "fresh") return { value: hit.value, cached: true, key };
-      if (hit.state === "failed") throw new ReadFailed(k, key, `remembered: ${hit.error}`);
-    }
-
-    for (let attempt = 0; attempt <= MAX_WAITS; attempt++) {
-      const claim = await ctx.runMutation(internal.reads.cache.claim, { kind: cacheKind, key, params: normalized, now: Date.now(), force: attempt === 0 ? Boolean(force || fault) : undefined });
-      if (claim.claimed) {
-        try {
-          // Inside the try: a missing key used to throw before it, leaving the claim in flight so
-          // every reader of this key waited out the 24 s wait loop and then failed without a name.
-          const { client, fixture } = fault ? { client: faultClient(fault), fixture: undefined } : clientForEnv();
-          const value = await (specEntry.call as unknown as (p: Record<string, unknown>, deps: { client: ScrapeCreatorsClient }) => Promise<unknown>)(
-            normalized,
-            { client },
-          );
-          const path = pathFor(k, normalized);
-          const reported = creditsCharged(value);
-          const credits = fixture ? 0 : (reported ?? CREDITS_BY_PATH[path] ?? missingCost(path));
-          await ctx.runMutation(internal.reads.cache.store, {
-            kind: cacheKind,
-            key,
-            value: slimForCache(value),
-            now: Date.now(),
-            ttlMs: specEntry.ttlMs,
-            credits,
-            costUsd: credits * USD_PER_CREDIT,
-            costSource: reported !== null ? "vendor_reported" : "endpoint_table",
-            fixture,
-            creatorId,
-            environment: process.env.ENVIRONMENT_NAME ?? "local",
-          });
-          return { value, cached: false, key };
-        } catch (err) {
-          await ctx.runMutation(internal.reads.cache.fail, { kind: cacheKind, key, error: String(err), now: Date.now() });
-          /**
-           * Out of credits is the operator's to fix and stops everything at once. On 2026-09-24 it broke
-           * the scout and watching on dev silently: every caller swallowed its own read failure and the
-           * daily balance check hadn't run yet. The first 402 now writes the `credit-balance` failure the
-           * hourly alert and the creator status already read (once per 10 minutes, not per call).
-           */
-          if (isOutOfCredits(String(err))) await ctx.runMutation(internal.core.smoke.recordFailureOnce, { vendor: "scrapecreators", check: drillCheck("credit-balance", fault), detail: { from: `read(${k})`, error: String(err).slice(0, 200) }, withinMs: fault ? 0 : 10 * 60_000 }).catch(() => undefined);
-          throw new ReadFailed(k, key, err);
-        }
+    const lookup={kind:cacheKind,key,owner,maxAgeMs};
+    for(let attempt=0;attempt<=MAX_WAITS;attempt++) {
+      const request={...lookup,now:Date.now(),force:attempt===0 && Boolean(force || fault),refreshOf};
+      const hit=await ctx.runQuery(internal.reads.cache.getFresh,request);
+      if(hit.state==="fresh") return {value:hit.value,cached:true,key,fetchedAt:hit.fetchedAt};
+      // No claim, polling, network call or reservation when all that is
+      // authorized is an already-warm answer. Same partition and max age.
+      if (cacheOnly) throw new ReadFailed(k,key,"no fresh cached result within the credit budget");
+      if(hit.state==="failed") throw new ReadFailed(k,key,"remembered: "+hit.error);
+      if(attempt===MAX_WAITS) break;
+      if(hit.state==="inFlight") {
+        const wait=Math.min(2000,120*2**attempt)*(.75+Math.random()*.5);
+        await new Promise(r=>setTimeout(r,wait));
+        continue;
       }
-      if ("value" in claim && claim.value !== undefined) return { value: claim.value, cached: true, key };
-      await new Promise((r) => setTimeout(r, WAIT_MS));
+      const claim=await ctx.runMutation(internal.reads.cache.claim,{...request,params:owner?{}:normalized});
+      if(!claim.claimed) {
+        if(claim.state==="fresh") return {value:claim.value,cached:true,key,fetchedAt:claim.fetchedAt};
+        if(claim.state==="failed") throw new ReadFailed(k,key,"remembered: "+claim.error);
+        continue;
+      }
+      let charge:{credits:number;costUsd:number;costSource:"endpoint_table"|"vendor_reported";creatorId?:typeof creatorId}|undefined;
+      try {
+        // Inside the try: a missing key used to throw before it, leaving the claim in flight so
+        // every reader of this key waited out the 24 s wait loop and then failed without a name.
+        const { client, fixture } = fault ? { client: faultClient(fault), fixture: undefined } : clientForEnv();
+        // The endpoint wrappers flatten envelopes, e.g. aweme_detail. Capture the
+        // receipt before that happens and before parsing can throw. Scope it to
+        // this claim, never the shared HTTP client. No response data goes in the ledger.
+        const metered = {
+          async request<T>(endpoint: string, options?: RequestOptions): Promise<T> {
+            const raw = await client.request<T>(endpoint, options);
+            const reported = fixture ? null : creditsCharged(raw);
+            const credits = fixture ? 0 : (reported ?? CREDITS_BY_PATH[endpoint] ?? missingCost(endpoint));
+            const total = (charge?.credits ?? 0) + credits;
+            charge = {
+              credits: total, costUsd: total * USD_PER_CREDIT, creatorId,
+              costSource: reported !== null && charge?.costSource !== "endpoint_table" ? "vendor_reported" : "endpoint_table",
+            };
+            return raw;
+          },
+        };
+        const value = await (specEntry.call as (p: Record<string, unknown>, deps: {client: typeof metered}) => Promise<unknown>)(normalized, { client: metered });
+        // A wrapper that returned without any upstream request incurred no charge.
+        const { credits, costSource } = charge ?? {credits: 0, costSource: "endpoint_table" as const};
+        const payload=slimForCache(value);
+        if(!usablePage(k,payload)) throw Error("unreadable vendor page");
+        // store counts the charge even for a fenced write.
+        charge=undefined;
+        const fetchedAt=Date.now();
+        const saved=await ctx.runMutation(internal.reads.cache.store, {
+          kind: cacheKind,
+          key,token:claim.token,
+          value:payload,
+          now:fetchedAt,
+          ttlMs:ttlFor(k,payload,fetchedAt),
+          credits,
+          costUsd: credits * USD_PER_CREDIT,
+          costSource,
+          fixture,
+          creatorId,
+          environment: process.env.ENVIRONMENT_NAME ?? "local",
+        });
+        if(!saved) continue;
+        return { value:payload, cached:false, key, fetchedAt };
+      } catch (err) {
+        const held=await ctx.runMutation(internal.reads.cache.fail, { kind: cacheKind, key, token:claim.token,error:safeIssue(String(err)),charge,retryAfterSec:err instanceof ScrapeCreatorsRateLimitError?err.retryAfterSec??undefined:undefined,now:Date.now() });
+        if(!held) continue;
+        /**
+         * Out of credits is the operator's to fix and stops everything at once. On 2026-09-24 it broke
+         * the scout and watching on dev silently: every caller swallowed its own read failure and the
+         * daily balance check hadn't run yet. The first 402 now writes the `credit-balance` failure the
+         * hourly alert and the creator status already read (once per 10 minutes, not per call).
+         */
+        if (isOutOfCredits(String(err))) await ctx.runMutation(internal.core.smoke.recordFailureOnce, { vendor: "scrapecreators", check: drillCheck("credit-balance", fault), detail: { from: `read(${k})`, error: safeIssue(String(err)) }, withinMs: fault ? 0 : 10 * 60_000 }).catch(() => undefined);
+        throw new ReadFailed(k, key, safeIssue(String(err)));
+      }
     }
     throw new ReadFailed(k, key, "in-flight wait exceeded");
   },
@@ -231,12 +272,8 @@ export const read = internalAction({
 
 /** ScrapeCreators responses carry `credits_charged`; prefer it over the endpoint table when present. */
 function creditsCharged(value: unknown): number | null {
-  const candidates = [value, (value as { raw?: unknown } | null)?.raw];
-  for (const c of candidates) {
-    const n = (c as { credits_charged?: unknown } | null)?.credits_charged;
-    if (typeof n === "number" && Number.isFinite(n)) return n;
-  }
-  return null;
+  const n = (value as { credits_charged?: unknown } | null)?.credits_charged;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
 function missingCost(path: string): never {

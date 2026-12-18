@@ -270,13 +270,14 @@ export const morning = internalAction({
 
 /** The evening question after a shoot. Code text: it is the same three words a friend uses. */
 export const howDidItGoAll = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{ asked: number }> => {
-    const now = Date.now();
-    const creators = await ctx.runQuery(internal.scout.readback.pairedCreators, {});
-    let asked = 0;
-    for (const c of creators) {
-      const r = await ctx.runAction(internal.agent.cadence.howDidItGo, { creatorId: c.id, now });
+  args:{cursor:v.optional(v.string()),scheduledAt:v.optional(v.number())},
+  handler:async(ctx,a):Promise<{asked:number}>=>{
+    const now=a.scheduledAt??Date.now();
+    const {ids,next}=await ctx.runQuery(internal.scout.readback.creatorsPage,{cursor:a.cursor});
+    if(next) await ctx.scheduler.runAfter(1000,internal.agent.cadence.howDidItGoAll,{cursor:next,scheduledAt:now});
+    let asked=0;
+    for(const creatorId of ids) {
+      const r=await ctx.runAction(internal.agent.cadence.howDidItGo,{creatorId,now});
       if (r.sent) asked += 1;
     }
     return { asked };

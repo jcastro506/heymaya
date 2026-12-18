@@ -9,11 +9,14 @@
 
 import { APP_LINE } from "../onboarding/conversation";
 import { pausedByThem } from "../core/paused";
+import { phoneMenu } from "../core/burst";
+import { liveBlocks } from "./liveness";
 import { deviceBusyOf } from "./device";
 import { v } from "convex/values";
 import { HOURLY_SPREAD_MS, spreadDelays } from "../core/fanout";
 import { eventDescription, ideaForEvent } from "./eventBody";
 import { namesIt } from "../scout/stock";
+import { nearbySource } from "../scout/local";
 import { internalAction, internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
@@ -51,7 +54,7 @@ export const inputsFor = internalQuery({
     const tz = creator.timezone;
     const dossier = creator.dossier as { cadence?: { postsPerWeek?: number; filmingDays?: string[]; bestHoursLocal?: number[] }; fingerprint?: { medianCutSeconds?: number | "unknown" } } | undefined;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
-    const model = buildPostTimeModel(posts.map((p) => ({ createTime: p.createTime, multiple: p.reachMultiple ?? p.multiple ?? null })), tz);
+    const model = buildPostTimeModel(posts.filter(p => p.promotedAt === undefined).map((p) => ({ createTime: p.createTime, multiple: p.reachMultiple ?? p.multiple ?? null })), tz);
     const horizon = a.now + 9 * 86_400_000;
     const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now - 86_400_000).lte("start", horizon)).take(200)) as Doc<"calendarEvents">[];
     const blocks = (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId).gte("start", a.now - 86_400_000)).take(200)) as Doc<"calendarBlocks">[];
@@ -63,7 +66,8 @@ export const inputsFor = internalQuery({
     const skipped = skippedPlans(past.filter((b) => b.status !== "deleted").map((b) => ({ ideaId: b.ideaId ? String(b.ideaId) : null, planKey: b.planKey ?? null, kind: b.kind, filmed: Boolean(b.filmedAt) })), thisKey);
     // What each idea is for, when that's dated inside the window: a "soon" idea names it (about); a local idea links its page and names it.
     const today = new Date(a.now).toISOString().slice(0, 10);
-    const local = (await ctx.db.query("localEvents").withIndex("by_creator_date", (q) => q.eq("creatorId", a.creatorId).gte("date", today).lte("date", new Date(horizon).toISOString().slice(0, 10))).take(20)) as Doc<"localEvents">[];
+    const source = nearbySource(creator, a.now);
+    const local = source ? (await ctx.db.query("localEvents").withIndex("by_creator_date", (q) => q.eq("creatorId", a.creatorId).gte("date", today).lte("date", new Date(horizon).toISOString().slice(0, 10))).take(20)).filter((event) => event.scope === source.scope) : [];
     const dated = [
       ...local.map((e) => ({ title: e.title, date: e.date, url: e.url })),
       ...events.filter((e) => e.status === "active" && e.start >= a.now).map((e) => ({ title: e.title, date: new Date(e.start).toISOString().slice(0, 10), url: "" })),
@@ -90,10 +94,10 @@ export const inputsFor = internalQuery({
         ...events.filter((e) => e.status === "active" && !e.allDay).map((e) => ({ start: e.start, end: e.end })),
         ...blocks.filter((b) => b.status !== "deleted").map((b) => ({ start: b.start, end: b.end })),
         // Busy times from their iPhone's calendar, start and end only (calendar/device).
-        ...deviceBusyOf(creator),
+        ...deviceBusyOf(creator, a.now),
       ],
       model,
-      ideas: [...hearted, ...ideas].map((i) => ({
+      ideas: [...hearted, ...ideas].filter(i => !i.project || i.project.stage === "planned").map((i) => ({
         ideaId: String(i._id),
         hook: clipWords((i.version as { hook?: string } | undefined)?.hook ?? i.messageText, 90),
         // The why: a seeded idea carries it in its version; a scout idea carries it as fitWhy (live 2026-09-07: the plan line had none).
@@ -196,7 +200,7 @@ export function daysLeftInWeek(now: number, tz: string): number {
 }
 
 export const draft = internalAction({
-  args: { creatorId: v.id("creators"), now: v.optional(v.number()), force: v.optional(v.boolean()), horizon: v.optional(v.union(v.literal("first"), v.literal("next_week"))), opener: v.optional(v.string()) },
+  args: { creatorId: v.id("creators"), now: v.optional(v.number()), force: v.optional(v.boolean()), requestedBy: v.optional(v.id("messages")), horizon: v.optional(v.union(v.literal("first"), v.literal("next_week"))), opener: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ sent: boolean; reason: string; planKey?: string; slots?: number }> => {
     const now = a.now ?? Date.now();
     const g = await ctx.runQuery(internal.scout.gate.railsFor, { creatorId: a.creatorId, now });
@@ -209,8 +213,12 @@ export const draft = internalAction({
     // morning whole; the first ideas are already in their app.
     const quiet = await ctx.runQuery(internal.core.messages.quietNow, { creatorId: a.creatorId, now });
     if (quiet.quiet) {
-      await ctx.scheduler.runAt(quiet.endsAt + 15 * 60_000, internal.calendar.weekPlan.draft, { creatorId: a.creatorId, horizon: a.horizon, opener: a.opener, force: a.force });
+      await ctx.scheduler.runAt(quiet.endsAt + 15 * 60_000, internal.calendar.weekPlan.draft, { creatorId: a.creatorId, horizon: a.horizon, opener: a.opener, force: a.force, requestedBy: a.requestedBy });
       return { sent: false, reason: "quiet hours; planned for the morning" };
+    }
+    if ((g.creator.beta || g.creator.attentionPace) && !a.requestedBy) {
+      const held = await ctx.runQuery(internal.core.messages.startHeld, { creatorId: a.creatorId, kind: "plan", now });
+      if (held) return { sent: false, reason: held };
     }
     const inp = await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now });
     if (!inp) return { sent: false, reason: "creator not found" };
@@ -226,7 +234,7 @@ export const draft = internalAction({
     // Fresh ideas first (scout/stock): a plan built only from what's left repeats itself (season sim, 2026-11-12).
     let inpNow = inp;
     // Day one has its own tuned seeding (calendar/firstIdeas) below.
-    if (a.horizon !== "first") try {
+    if (!g.creator.beta && a.horizon !== "first") try {
       const up = await ctx.runAction(internal.scout.stock.topUp, { creatorId: a.creatorId, now });
       if (up.added > 0) inpNow = (await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now })) ?? inp;
     } catch (e) {
@@ -234,10 +242,14 @@ export const draft = internalAction({
     }
     let picked = pickIdeas(inpNow.ideas, Math.max(1, Math.min(5, Math.round(inpNow.postsPerWeek) || 1)), inpNow.experiment);
     const want = Math.max(1, Math.min(5, Math.round(inp.postsPerWeek) || 1));
-    if (picked.filter((x) => !x.experiment).length < want && a.horizon === "first") {
+    if (picked.filter((x) => !x.experiment).length < want && (a.horizon === "first" || g.creator.beta)) {
       // Day one: the opening's idea leads (it's the newest sent), and the rest of the week is seeded from their own
       // posts (2026-11-23: with only the opening idea, the first week would have had one post).
-      const seeded = await ctx.runAction(internal.calendar.firstIdeas.seed, { creatorId: a.creatorId, n: want - picked.filter((x) => !x.experiment).length, avoid: picked.filter((x) => !x.experiment).map((x) => x.hook) });
+      const selection = picked.filter(x => !x.experiment);
+      const request = { creatorId: a.creatorId, n: want - selection.length, avoid: selection.map(x => x.hook) };
+      const seeded = g.creator.beta
+        ? await ctx.runAction(internal.calendar.creatorBriefs.generate, { ...request, opening: false })
+        : await ctx.runAction(internal.calendar.firstIdeas.seed, request);
       if (seeded.seeded > 0) {
         const again = await ctx.runQuery(internal.calendar.weekPlan.inputsFor, { creatorId: a.creatorId, now });
         if (again) picked = pickIdeas(again.ideas, Math.max(1, Math.min(5, Math.round(again.postsPerWeek) || 1)), again.experiment);
@@ -263,6 +275,7 @@ export const draft = internalAction({
     await ctx.runMutation(internal.core.messages.closeOpen, { creatorId: a.creatorId });
     const r = await ctx.runMutation(internal.core.messages.send, {
       creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `plan:${planKey}`, proactive: true, kind: "plan", awaitingAnswer: true,
+      request: a.requestedBy ? { messageId: a.requestedBy } : undefined,
       buttons: [{ id: `plan:${planKey}:book`, label: "book it" }, { id: `plan:${planKey}:skip`, label: "not this week" }],
     });
     // Held at send (2026-11-02): a plan nobody was told about must not sit in their app as shoots.
@@ -296,11 +309,67 @@ export const blocksOf = internalQuery({
     ((await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(300)) as Doc<"calendarBlocks">[]).filter((b) => b.planKey === a.planKey && b.status !== "deleted"),
 });
 
+/** One phone choice covers exactly the version of the week they were offered.
+ * Validate the entire set before changing the first block. Calendar providers
+ * run afterwards and can still fail independently of this local transaction. */
+export const phoneDecision = internalMutation({
+  args: {
+    creatorId: v.id("creators"), planKey: v.string(), messageId: v.id("messages"),
+    choice: v.union(v.literal("book"), v.literal("skip")),
+  },
+  handler: async (ctx, a): Promise<
+    { ok: true; blocks: Doc<"calendarBlocks">[] } |
+    { ok: false; reason: "phone choice no longer current" | "phone plan changed" }
+  > => {
+    const stale = { ok: false, reason: "phone choice no longer current" } as const;
+    const changed = { ok: false, reason: "phone plan changed" } as const;
+    const now = Date.now();
+    const selection = await ctx.db.get(a.messageId);
+    if (!selection || selection.creatorId !== a.creatorId || selection.direction !== "in" ||
+        selection.surface !== "imessage" || selection.kind !== "button" ||
+        selection.body !== `plan:${a.planKey}:${a.choice}`) return stale;
+    const display = await phoneMenu(ctx, a.creatorId, now, selection.ts, selection);
+    if (!display) return stale;
+    // A clarification may repeat the labels. It must never approve a replacement
+    // plan with the same date, or revive a withdrawn/failed original message.
+    const original = await ctx.db.query("messages").withIndex("by_creator_and_dedupe",
+      q => q.eq("creatorId", a.creatorId).eq("dedupeKey", `plan:${a.planKey}`)).first();
+    if (!original || original.kind !== "plan" || original.direction !== "out" || original.surface !== "imessage" ||
+        (original._id !== display._id && !display.dedupeKey?.startsWith("menu-clarify:")) ||
+        (original.contactEpoch ?? 0) !== (selection.contactEpoch ?? 0) || original.deliveredAt === undefined ||
+        original.deliveredAt > selection.ts || original.withdrawnAt !== undefined || original.failedReceiptAt !== undefined ||
+        original.heldReason !== undefined || original.deliveryError !== undefined ||
+        !original.buttons?.some(b => b.id === selection.body)) return stale;
+
+    // A plan key can have retired versions. All blocks written together share
+    // createdAt. Include deleted rows so a partial week never passes as intact.
+    const versions = await ctx.db.query("calendarBlocks").withIndex("by_creator", q => q.eq("creatorId", a.creatorId))
+      .filter(q => q.eq(q.field("planKey"), a.planKey)).take(65);
+    if (!versions.length || versions.length > 64) return changed;
+    const latest = Math.max(...versions.map(b => b.createdAt));
+    const blocks = versions.filter(b => b.createdAt === latest);
+    if (versions.some(b => b.createdAt !== latest && b.status !== "deleted") ||
+        blocks.some(b => b._creationTime > original._creationTime || b.status !== "proposed" ||
+          b.consentAt !== undefined || (b.rev ?? 0) !== 0 || b.start <= now || b.end <= b.start) ||
+        (await liveBlocks(ctx, a.creatorId, blocks)).length !== blocks.length) return changed;
+
+    for (const block of blocks) {
+      if (a.choice === "book") await ctx.db.patch(block._id, { consentAt: now });
+      else await ctx.db.patch(block._id, { status: "deleted", rev: (block.rev ?? 0) + 1 });
+    }
+    return { ok: true, blocks };
+  },
+});
+
 /** Their tap: consent on every block, the calendar writes where connected, reminders scheduled. */
 export const book = internalAction({
-  args: { creatorId: v.id("creators"), planKey: v.string() },
+  args: { creatorId: v.id("creators"), planKey: v.string(), phoneApproval: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ booked: number; written: number; reason?: string }> => {
-    const blocks = await ctx.runQuery(internal.calendar.weekPlan.blocksOf, { creatorId: a.creatorId, planKey: a.planKey });
+    const authorized = a.phoneApproval ? await ctx.runMutation(internal.calendar.weekPlan.phoneDecision, {
+      creatorId: a.creatorId, planKey: a.planKey, choice: "book", messageId: a.phoneApproval,
+    }) : null;
+    if (authorized && !authorized.ok) return { booked: 0, written: 0, reason: authorized.reason };
+    const blocks = authorized?.blocks ?? await ctx.runQuery(internal.calendar.weekPlan.blocksOf, { creatorId: a.creatorId, planKey: a.planKey });
     if (blocks.length === 0) return { booked: 0, written: 0, reason: "no plan under that key" };
     let written = 0;
     for (const b of blocks) {
@@ -313,7 +382,7 @@ export const book = internalAction({
      * this is why Apple Calendar via CalDAV is cut). Best effort, and only when there is a
      * real chat to send it to; the reminders work either way.
      */
-    if (written === 0) {
+    if (written === 0 && !a.phoneApproval) {
       const chat = await ctx.runQuery(internal.calendar.weekPlan.chatFor, { creatorId: a.creatorId });
       if (chat?.telegramChatId) {
         const { resolveTelegramBotIdentity, sendTelegramDocument } = await import("../integrations/telegram/client");
@@ -338,7 +407,7 @@ export const chatFor = internalQuery({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ telegramChatId: string | null } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    return c ? { telegramChatId: c.telegramChatId ?? null } : null;
+    return c?.channel.paired && c.channel.kind !== "imessage" ? { telegramChatId: c.telegramChatId ?? null } : null;
   },
 });
 

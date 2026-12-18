@@ -80,7 +80,7 @@ describe("one tap to send (pure and on rows)", () => {
   });
   it("the send page shows only the live draft, by its code; unknown, canceled or old ones are gone", async () => {
     const t = convexTest(schema, modules);
-    const c = await t.run((ctx) => seedCreator(ctx, "eval-send", { clerkUserId: "eval:send" }));
+    const c = await t.run((ctx) => seedCreator(ctx, "eval-send", { clerkUserId: "eval:send", plan:{ status:"active", tier:"partner", founding:true } }));
     const { code } = await t.mutation(internal.eval.sendPage.plantDraft, { creatorId: c, channel: "email" });
     const d = await t.query(api.partnerships.drafts.publicDraft, { code });
     expect(d).toMatchObject({ brand: "Tracksmith", channel: "email", to: "creators@tracksmith.com" });

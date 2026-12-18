@@ -19,6 +19,7 @@ const produced = { skillVersion: "t", model: "t", thresholdsVersion: "t" };
 async function oneRowEverywhere(t: ReturnType<typeof convexTest>, creatorId: Id<"creators">) {
   await t.run(async (ctx) => {
     const now = Date.now();
+    await ctx.db.insert("pilotUsage", { creatorId, revision:1,version:1,since:now,expiresAt:now+1000,days:[],alreadyPaired:false });
     await ctx.db.insert("partnershipProfiles", { creatorId, data: {}, updatedAt: now });
     const opportunityId = await ctx.db.insert("partnershipOpportunities", { creatorId, brandDomain: "brand.com", data: {}, updatedAt: now });
     await ctx.db.insert("partnershipDrafts", { creatorId, opportunityId, data: {}, updatedAt: now });
@@ -27,6 +28,7 @@ async function oneRowEverywhere(t: ReturnType<typeof convexTest>, creatorId: Id<
     await ctx.db.insert("partnershipMailboxes", { creatorId, email: "me@example.com", tokenRef: "encrypted", generation: "test", updatedAt: now });
     await ctx.db.insert("mediaKits", { creatorId, showAudience: false, updatedAt: now });
     await ctx.db.insert("kitVariants", { creatorId, opportunityId, slug: `slug${String(creatorId).slice(-8)}`, brand: "Brand", postUrls: [], idea: "an idea for them", createdAt: now });
+    await ctx.db.insert("readCache",{creatorId,kind:"account.following",key:"private:"+creatorId,params:{},value:{profiles:[]},expiresAt:now+86_400_000});
     const tracked = await ctx.db.insert("trackedAccounts", { creatorId, platform: "tiktok", handle: "x", status: "active", addedBy: "creator", baselineN: 0, createdAt: now } as never);
     const post = await ctx.db.insert("ownPosts", { creatorId, platform: "tiktok", postId: "p1", url: "https://t", createTime: now, contentType: "video", hashtags: [], caption: "", metrics: { views: 1, likes: 0, comments: 0, shares: 0 }, metricsAsOf: now, source: "scrape" });
     await ctx.db.insert("ownPostReads", { creatorId, ownPostId: post, card: {}, depth: "read", produced, createdAt: now });
@@ -40,7 +42,8 @@ async function oneRowEverywhere(t: ReturnType<typeof convexTest>, creatorId: Id<
     await ctx.db.insert("oauthStates", { creatorId, provider: "google", token: `tok_${creatorId}`, expiresAt: now + 1000, createdAt: now });
     await ctx.db.insert("connections", { creatorId, provider: "google_calendar", status: "connected", tokenRef: "enc", updatedAt: now });
     await ctx.db.insert("directives", { creatorId, kind: "rule", verbatim: "never dance", active: true, source: "chat", createdAt: now });
-    await ctx.db.insert("messages", { creatorId, direction: "out", surface: "telegram", body: "hi", ts: now, proactive: false });
+    const outbound = await ctx.db.insert("messages", { creatorId, direction: "out", surface: "imessage", body: "hi", ts: now, proactive: false });
+    await ctx.db.insert("phoneReceipts", { creatorId, messageId: outbound, vendorId: "receipt-" + creatorId, chatId: "chat-" + creatorId });
     await ctx.db.insert("jobs", { creatorId, kind: "converse", idempotencyKey: `j_${creatorId}`, status: "succeeded", attempts: 1, maxAttempts: 3, runAfter: now, deadlineAt: now + 1000, createdAt: now, updatedAt: now });
     await ctx.db.insert("budgets", { creatorId, day: "2026-09-02", screenerTokens: 0, writerTokens: 0, watches: 0, marginalCredits: 0, messages: 0, spentUsd: 0 });
     await ctx.db.insert("costEvents", { creatorId, vendor: "openrouter", kind: "m", units: 1, costUsd: 0.001, costSource: "endpoint_table", environment: "test", at: now });

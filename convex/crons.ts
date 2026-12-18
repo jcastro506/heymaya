@@ -55,8 +55,8 @@ crons.daily("reconcile schedule rows", { hourUTC: 2, minuteUTC: 40 }, internal.c
 // The first week's day-4 invitation (§1): hers to initiate, enforced as a schedule row.
 crons.hourly("first week", { minuteUTC: 50 }, internal.core.timedJobs.run, { job: "first week" });
 
-// Sprint 3c: last night's real outbound through the checks and the judge, every night.
-crons.daily("eval recent outbound", { hourUTC: 4, minuteUTC: 0 }, internal.eval.run.recent, {});
+// Quality checks use dedicated evaluation subjects. Customer conversations
+// are never swept into the nightly judge or the operator console.
 
 // Trends (scout/trends, 2026-10-13): after the lane sweep and the sound signals, so today's lane sounds are in.
 // Replaced the format watch, which read TikTok's trending feed: tested live, a random For You batch weeks old.
@@ -69,6 +69,8 @@ crons.daily("sound signals", { hourUTC: 12, minuteUTC: 30 }, internal.scout.soun
 crons.hourly("operator alerts", { minuteUTC: 20 }, internal.core.timedJobs.run, { job: "operator alerts" });
 
 // Retention (§16.5): messages 12 months, calendar fields 90 days rolling, expired oauth states; nightly, bounded.
+crons.interval("expire public observations", {minutes:2}, internal.scout.discovery.trim, {});
+crons.interval("expire vendor cache", {minutes:5}, internal.reads.cache.trim, {});
 crons.daily("retention", { hourUTC: 3, minuteUTC: 30 }, internal.core.retention.nightly, {});
 
 // Creator-facing status (§7 S3): "behind today" / "couldn't see TikTok today", once a day each, only when true.

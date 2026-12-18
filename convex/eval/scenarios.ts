@@ -32,32 +32,29 @@ const isolatedSubjectFor = (runId: string, sourceId: Id<"creators">) => `eval-ru
 export const cloneForRun = internalMutation({
   args: { sourceId: v.id("creators"), runId: v.string() },
   handler: async (ctx, a): Promise<Id<"creators">> => {
+    // Never make a customer's account a QA fixture, even on an internal call.
+    // Resolve the source before reusing a run so an erased source cannot be revived.
+    const source = await ctx.db.get(a.sourceId);
+    if (!source || source.beta || source.plan.status === "deleting" ||
+        !/^(?:eval:|eval-quality-|eval-run:fw-)/.test(source.clerkUserId))
+      throw new Error("Only a dedicated test persona can be cloned");
     const clerkUserId = isolatedSubjectFor(a.runId, a.sourceId);
     const existing = await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", clerkUserId)).first();
     if (existing) return existing._id;
-    const source = await ctx.db.get(a.sourceId);
-    if (!source) throw new Error(`scenario source ${a.sourceId} is missing`);
-    const { _id: _sourceId, _creationTime, ...copy } = source;
-    void _sourceId; void _creationTime;
+    // Copy a short list of creative inputs. Device/location grants, email,
+    // calendar grants, approval state, eligibility and consent stay behind.
     const creatorId = await ctx.db.insert("creators", {
-      ...copy,
       clerkUserId,
       email: `${clerkUserId.replace(/[^a-z0-9-]/gi, "-")}@eval.invalid`,
-      phone: undefined,
-      phoneVerifiedAt: undefined,
-      telegramChatId: undefined,
-      pairingToken: undefined,
-      pairingExpiresAt: undefined,
       channel: { paired: false },
       plan: { founding: false, status: "paused", tier: source.plan.tier },
-      openQuestionId: undefined,
-      // A source's "hold on" and pause belong to the source: carried over and shifted by a season's clock they
-      // dated a hush 16 days in the future and silenced a clone for a whole run (2026-11-12).
-      hushedAt: undefined,
-      hushMessageId: undefined,
-      messagingPausedAt: undefined,
+      handles: source.handles, ownership: "unverified", niche: source.niche,
+      timezone: source.timezone, quietHours: source.quietHours, tone: source.tone, mode: source.mode,
+      dossier: source.dossier, dossierVersion: source.dossierVersion, affinities: source.affinities,
+      performanceAffinities: source.performanceAffinities, experiments: source.experiments,
+      lanes: source.lanes, creativePrefs: source.creativePrefs, taste: source.taste, filmPrefs: source.filmPrefs,
+      accountTypes: source.accountTypes, discoveryRegion: source.discoveryRegion,
       notes: source.notes.map(({ sourceMessageId: _messageId, ...note }) => { void _messageId; return note; }),
-      firstWeek: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });

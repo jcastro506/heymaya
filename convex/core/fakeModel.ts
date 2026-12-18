@@ -101,7 +101,7 @@ export function fakeAnswer(purpose: string, messages: OpenRouterMessage[]): Open
     case "opinion":
     case "opinion_retry":
     case "explain_post":
-      return ok(JSON.stringify({ message: "solid. the hook lands late; move the cut forward. your own list did 2.1× so this is yours.", biggest: "hook lands late", second: "length", fine: "the premise", confidence: "solid", citations: [{ stat: "own multiple", value: "2.1", sampleSize: 1 }], cannotKnow: "watch time" }));
+      return ok(JSON.stringify({ message: "i’d keep that opening and cut straight into the movement. the contrast is enough.", biggest: "keep the opening", second: "cut to motion", fine: "the premise", confidence: "solid", citations: [{ stat: "card.firstSecond", value: "Laces pulled tight" }], cannotKnow: "watch time" }));
     case "match_post":
       return ok(JSON.stringify({ ideaId: null, confidence: "no", why: "different premise" }));
     case "taste_profile":

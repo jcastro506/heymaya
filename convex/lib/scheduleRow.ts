@@ -23,6 +23,7 @@ export function scheduleFields(c: Doc<"creators">): ScheduleFields {
     : [];
   return {
     creatorId: c._id,
+    discoveryRegion:c.discoveryRegion,
     paired: c.channel.paired,
     pairedAt: c.channel.pairedAt,
     // Their own pause reads as paused here, so the fleet's hourly jobs skip them like any paused plan.

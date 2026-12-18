@@ -48,11 +48,7 @@
   color: var(--ink);
   text-decoration: none;
 }
-.maya-onboard .maya-brand svg {
-  width: 28px;
-  height: 28px;
-  color: var(--coral);
-}
+.maya-onboard .maya-brand svg { width: 100px; height: auto; }
 .maya-onboard .maya-eyebrow {
   display: inline-flex;
   align-items: center;
@@ -250,7 +246,7 @@ body:has(.maya-onboard) { background: #fcfbf8; }
 .maya-onboard .consent-row input { flex: 0 0 auto; margin-top: 2px; }
 .maya-onboard .finish-card { display: flex; flex-direction: column; align-items: stretch; gap: 12px; border-radius: 22px; padding: 25px; text-align: center; background: linear-gradient(145deg, #eee5f5, #fbece9); }
 .maya-onboard .finish-card h2 { font-size: 28px; }
-.maya-onboard .finish-flower { align-self: center; color: var(--coral); font-size: 42px; line-height: 1; }
+.maya-onboard .finish-card > .maya-mark { align-self: center; }
 .maya-onboard .back-link { align-self: flex-start; border: 0; padding: 8px 0; background: transparent; color: var(--muted); font: 500 13px/1 var(--font-instrument), sans-serif; cursor: pointer; }
 .maya-onboard .preview-nav { display: flex; justify-content: center; gap: 7px; }
 .maya-onboard .preview-nav a { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); background: #eee9f1; text-decoration: none; font-size: 12px; font-weight: 700; }

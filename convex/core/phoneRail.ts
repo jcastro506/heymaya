@@ -3,7 +3,7 @@
  * Held inside `messages.send`, so no caller can skip it. It only ever holds PROACTIVE texts: a reply to
  * something they just said always goes.
  *
- *   opted out (keyword, or Linq refused with 2024)  → nothing, until they text again
+ *   opted out (keyword, or Linq refused with 2024)  → until an explicit resume
  *   chat or line CRITICAL, or the line FLAGGED        → hold proactive until healthy
  *   chat or line AT_RISK                              → at most one proactive a day
  *
@@ -29,7 +29,7 @@ export const PHONE_RAIL = {
 
 /** Pure: null when the proactive text may go; otherwise the named reason it is held. */
 export function phoneRailHold(r: RailInput): string | null {
-  if (r.optedOutAt !== undefined) return "they opted out; nothing goes until they text again";
+  if (r.optedOutAt !== undefined) return "they opted out; wait for an explicit resume";
   const worst = [r.health, r.lineState?.reputation, r.lineState?.status === "FLAGGED" ? "CRITICAL" : null];
   if (worst.includes("OPTED_OUT")) return "chat is opted out";
   if (worst.includes("CRITICAL")) return "chat or line health is critical; holding proactive texts until it recovers";

@@ -1,3 +1,4 @@
+import { lanePosts } from "../scout/discovery";
 /**
  * The engagement round (2026-09-30). Growing means showing up on other people's posts, and no API
  * lets an app comment for you on someone else's post (a bot acting as them is how accounts get
@@ -95,14 +96,13 @@ async function gather(ctx: QueryCtx, creator: Doc<"creators">, now: number): Pro
   }
   // Lane-wide finds: what her daily keyword sweep saved for THEIR lane keywords (no extra reads), from
   // creators they don't already watch and that aren't them, minus repost and meme pages.
-  const keywords = new Set(((creator.dossier as { keywords?: string[] } | undefined)?.keywords ?? []).slice(0, ENGAGE.laneKeywords).map((k) => k.toLowerCase()));
   const skip = new Set([...allTracked.map((t) => `${t.platform}:${t.handle.toLowerCase()}`), ...Object.entries(creator.handles).filter(([, h]) => h).map(([p, h]) => `${p}:${String(h).toLowerCase()}`)]);
   const lane: RoundPost[] = [];
-  if (keywords.size) {
-    const recent = (await ctx.db.query("observations").withIndex("by_sampledAt", (q) => q.gte("sampledAt", now - ENGAGE.freshHours * 3_600_000)).order("desc").take(1500)) as Doc<"observations">[];
+  {
+    const recent=await lanePosts(ctx,creator._id,now,{days:ENGAGE.freshHours/24,topics:ENGAGE.laneKeywords});
     const latest = new Map<string, Doc<"observations">>();
     for (const o of recent) {
-      if (!o.source.startsWith("search.") || !o.keywords.some((k) => keywords.has(k.toLowerCase()))) continue;
+      if (!o.source.startsWith("search.")) continue;
       if (!o.authorHandle || skip.has(`${o.platform}:${o.authorHandle.toLowerCase()}`) || looksLikeAggregator(o.authorHandle)) continue;
       const key = `${o.platform}:${o.postId}`;
       if (!latest.has(key)) latest.set(key, o);
@@ -209,7 +209,7 @@ export const markSent = internalMutation({
  * cap, quiet hours, pause, and the back-off when they aren't replying, inside messages.send).
  */
 export const sendText = internalAction({
-  args: { creatorId: v.id("creators"), now: v.optional(v.number()), asked: v.optional(v.boolean()) },
+  args: { creatorId: v.id("creators"), now: v.optional(v.number()), asked: v.optional(v.boolean()), routineId: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ sent: boolean; reason: string }> => {
     const now = a.now ?? Date.now();
     // Only when they asked for it, as a routine (2026-10-09, docs/CREATOR_REACH_OUT.md): an unasked list of
@@ -228,7 +228,7 @@ export const sendText = internalAction({
     // Each post goes out as our short link, so she learns which ones they opened (engage/links).
     const tracked = f.items.map((i) => ({ code: newCode(), key: `${i.platform}:${i.postId}`, handle: i.handle, url: i.url, fromLane: i.fromLane }));
     const { body, links } = engageText(f.items, f.day, tracked.map((l) => goUrl(l.code)));
-    const sent = (await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `engage:${f.day}`, ts: now, proactive: true, kind: "routine", links, criticSkipped: true, awaitingAnswer: false })) as { sent: boolean; held?: string };
+    const sent = (await ctx.runMutation(internal.core.messages.send, { creatorId: a.creatorId, surface: "telegram", body, dedupeKey: `engage:${f.day}`, ts: now, proactive: true, kind: "routine", request: a.routineId ? { routineId: a.routineId } : undefined, links, criticSkipped: true, awaitingAnswer: false })) as { sent: boolean; held?: string };
     if (!sent.sent) return { sent: false, reason: sent.held ?? "already sent today" };
     await ctx.runMutation(internal.engage.round.markSent, { creatorId: a.creatorId as Id<"creators">, keys: tracked.map((l) => l.key), now, links: tracked });
     return { sent: true, reason: "sent" };

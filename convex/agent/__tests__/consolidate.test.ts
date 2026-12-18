@@ -44,7 +44,7 @@ describe("consolidate", () => {
     expect(c?.preferredSendHour).toBe(19);
   });
 
-  it("a time-bound note leaves what stays true when it expires (horizon sim: the move)", async () => {
+  it("an elapsed plan allows a follow-up without inventing an outcome", async () => {
     const t = convexTest(schema, modules);
     const now = Date.UTC(2026, 8, 3, 3, 0);
     const creatorId = await t.run((ctx) => seedCreator(ctx, "a", { timezone: "UTC", notes: [
@@ -55,9 +55,11 @@ describe("consolidate", () => {
     await t.mutation(internal.agent.consolidate.consolidateOne, { creatorId, now: now + 1 });
     const c = await t.run((ctx) => ctx.db.get(creatorId));
     const live = c!.notes.filter((n) => !n.tombstonedAt);
-    // The move leaves what they said stays true; the trip, with no "after", is kept as something that happened.
-    expect(live.map((n) => [n.text, n.kind])).toEqual([["lives in Denver now", "fact"], ["Happened (by 2026-09-03): trip in june", "fact"]]);
-    expect(live.every((n) => n.expiresHint === undefined)).toBe(true);
+    expect(live.map(n => n.text)).toEqual([
+      "Past plan (2026-09-03, outcome unconfirmed) — moving to Denver on Jan 8",
+      "Past plan (2026-09-03, outcome unconfirmed) — trip in june",
+    ]);
+    expect(live.every(n => n.expiresHint === now - 1 + 42 * 86_400_000)).toBe(true);
   });
 
   it("a race with no \"after\" isn't forgotten on race day (horizon sim: the goal lost the week after)", async () => {
@@ -71,9 +73,9 @@ describe("consolidate", () => {
     await t.mutation(internal.agent.consolidate.consolidateOne, { creatorId, now: race + 7 * 86_400_000 });
     const c = await t.run((ctx) => ctx.db.get(creatorId));
     const live = c!.notes.filter((n) => !n.tombstonedAt).map((n) => n.text);
-    expect(live).toContain("Happened (by 2026-10-11): running the chicago marathon on oct 11");
+    expect(live).toContain("Past plan (2026-10-11, outcome unconfirmed) — running the chicago marathon on oct 11");
     expect(live).toContain("the burnt toast bit"); // a bit never expires
     expect(live.some((x) => x.includes("sister films"))).toBe(false); // only a plan becomes a past one
-    expect(c!.notes.find((n) => n.text.startsWith("Happened"))?.id).toBe("race_after"); // so the idea brief carries it for six weeks
+    expect(c!.notes.find((n) => n.text.startsWith("Past plan"))?.id).toBe("race_after"); // so the idea brief carries it for six weeks
   });
 });

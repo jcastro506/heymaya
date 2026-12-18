@@ -82,9 +82,9 @@ describe("the schedule", () => {
 describe("credits", () => {
   it("the default run's estimate is explicit, and what it may spend is bounded by the ceiling", () => {
     const e = estimateCredits(DEFAULT_SUBJECTS, resolveOpts({}));
-    expect(e.perCreator).toEqual([100, 100, 100, 100, 100]);
-    expect(e.total).toBe(500);
-    expect(e.needed).toBe(500);
+    expect(e.perCreator).toEqual([82, 82, 82, 82, 82]);
+    expect(e.total).toBe(410);
+    expect(e.needed).toBe(410);
     expect(estimateCredits([{ tiktok: "a" }], resolveOpts({ watchCap: 0, transcriptCap: 0, admired: 0, days: 1 })).total).toBe(3 + 22);
   });
   it("start refuses, by name, on an unknown balance or one below what the run may spend", () => {

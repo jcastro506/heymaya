@@ -32,7 +32,9 @@ describe("the tiers", () => {
     expect(TIERS.duo.accounts).toBe(1); // TikTok only: one account on every plan
     expect(TIERS.partner.partnerships.opportunitiesPerMonth).toBeGreaterThan(0);
     expect(TIERS.duo.partnerships.opportunitiesPerMonth).toBe(0);
-    for (const f of ["app/landing/Landing.tsx", "app/app/settings/page.tsx"]) expect(readFileSync(new URL(`../../../${f}`, import.meta.url), "utf8"), `${f} reads prices from tiers.ts`).toMatch(/from "@\/convex\/billing\/tiers"/);
+    // The invitation-only landing has no checkout. Existing paid settings still use the billing table.
+    expect(readFileSync(new URL("../../../app/app/settings/page.tsx", import.meta.url), "utf8")).toMatch(/from "@\/convex\/billing\/tiers"/);
+    expect(readFileSync(new URL("../../../app/landing/Landing.tsx", import.meta.url), "utf8")).not.toMatch(/billing\/tiers|offeredTiers|trial clock/);
     const terms = readFileSync(new URL("../../../app/terms/page.tsx", import.meta.url), "utf8");
     // The terms render the payment line from tiers.ts, so they always list exactly what is offered.
     expect(terms).toMatch(/\{paymentLine\(\)\}/);
@@ -110,7 +112,7 @@ describe("the tiers", () => {
     const src = readFileSync(new URL("../../agent/investigate.ts", import.meta.url), "utf8");
     expect(src).toMatch(/input\.partnerships && input\.sourceMessageId \? TOOLS : TOOLS\.filter/);
     const conv = readFileSync(new URL("../../agent/converse.ts", import.meta.url), "utf8");
-    expect(conv).toMatch(/const partnerships = partnershipsOpen\(creator\)/);
+    expect(conv).toMatch(/const partnerships = !creator\.beta && partnershipsOpen\(creator\)/);
     expect(conv).toMatch(/partnershipTurn = partnerships &&/);
     expect(conv).not.toMatch(/^\$\{PARTNERSHIP_SKILL\}$/m);
   });
@@ -123,8 +125,8 @@ describe("the doors, on rows", () => {
     const b = await t.run((ctx) => seedCreator(ctx, "duo", { plan: { status: "active", founding: false, tier: "duo" } }));
     await t.run(async (ctx) => {
       const now = Date.now();
-      await ctx.db.insert("connections", { creatorId: a, provider: "zernio", status: "connected", zernioProfileId: "p_a", zernioAccounts: [{ accountId: "acc_a1", platform: "tiktok", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_a2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
-      await ctx.db.insert("connections", { creatorId: b, provider: "zernio", status: "connected", zernioProfileId: "p_b", zernioAccounts: [{ accountId: "acc_b1", platform: "tiktok", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_b2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
+      await ctx.db.insert("connections", { creatorId: a, provider: "zernio", status: "connected", zernioProfileId: "p_a", zernioAccounts: [{ accountId: "acc_a1", platform: "tiktok", username: "tt_solo", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_a2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
+      await ctx.db.insert("connections", { creatorId: b, provider: "zernio", status: "connected", zernioProfileId: "p_b", zernioAccounts: [{ accountId: "acc_b1", platform: "tiktok", username: "tt_duo", needsReconnect: false, canFetchAnalytics: true }, { accountId: "acc_b2", platform: "instagram", needsReconnect: false, canFetchAnalytics: true }], updatedAt: now });
     });
     expect(await t.query(internal.connections.sync.accountCap, { creatorId: a })).toBe(1);
     expect(await t.query(internal.connections.sync.accountCap, { creatorId: b })).toBe(1);

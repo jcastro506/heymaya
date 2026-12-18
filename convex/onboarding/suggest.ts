@@ -98,9 +98,8 @@ export function bandFor(followers: number): "10K-100K" | "100K-1M" | "1M-10M" | 
   return followers >= 10_000_000 ? "10M+" : followers >= 1_000_000 ? "1M-10M" : followers >= 100_000 ? "100K-1M" : "10K-100K";
 }
 
-export function countryFor(timezone: string): string {
-  return timezone.startsWith("Europe/London") ? "GB" : timezone.startsWith("Australia/") ? "AU" : "US";
-}
+export { regionFor as countryFor } from "../lib/discovery";
+import { regionFor as countryFor } from "../lib/discovery";
 
 /**
  * The bounded shortlist: connected platforms only, no private accounts, nobody already watched or
@@ -207,7 +206,7 @@ export const postsOf = (value: unknown): CandidatePost[] => {
 
 export const gather = internalQuery({
   args: { creatorId: v.id("creators") },
-  handler: async (ctx, a): Promise<{ handles: { tiktok?: string; instagram?: string }; timezone: string; niche: string | undefined; keywords: string[]; own: OwnPost[]; ownCount: number; exclude: string[] } | null> => {
+  handler: async (ctx, a): Promise<{ handles: { tiktok?: string; instagram?: string }; timezone: string; discoveryRegion?:string; niche: string | undefined; keywords: string[]; own: OwnPost[]; ownCount: number; exclude: string[] } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
     const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(60)) as Doc<"ownPosts">[];
@@ -215,7 +214,7 @@ export const gather = internalQuery({
     const tracked = (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).collect()) as Doc<"trackedAccounts">[];
     const mine = [c.handles.tiktok, c.handles.instagram].filter((h): h is string => Boolean(h)).map((h) => h.toLowerCase());
     const exclude = [...tracked.filter((t) => t.status !== "removed").map((t) => `${t.platform}:${t.handle.toLowerCase()}`), ...mine.flatMap((h) => [`tiktok:${h}`, `instagram:${h}`])];
-    return { handles: c.handles, timezone: c.timezone, niche: typeof c.niche === "string" ? c.niche : undefined, keywords: (c.dossier as { keywords?: string[] } | undefined)?.keywords ?? [], own, ownCount: posts.length, exclude };
+    return { handles: c.handles, timezone: c.timezone, discoveryRegion:c.discoveryRegion, niche: typeof c.niche === "string" ? c.niche : undefined, keywords: (c.dossier as { keywords?: string[] } | undefined)?.keywords ?? [], own, ownCount: posts.length, exclude };
   },
 });
 
@@ -258,9 +257,9 @@ export const suggestFor = internalAction({
     const pool: Pooled[] = [];
     const jobs: Array<Promise<void>> = [];
     if (platforms.includes("tiktok")) {
-      jobs.push(discover("discover.creators", { band: bandFor(ownFollowers.tiktok ?? 0), country: countryFor(gg.timezone) }).then((r) => { pool.push(...r); }));
+      jobs.push(discover("discover.creators", { band: bandFor(ownFollowers.tiktok ?? 0), country: countryFor(gg.timezone,gg.discoveryRegion) }).then((r) => { pool.push(...r); }));
       jobs.push(discover("account.following", { handle: gg.handles.tiktok }).then((r) => { pool.unshift(...r.map((x) => ({ ...x, following: true }))); }));
-      if (keywords[0]) jobs.push(read("search.keyword", { keyword: keywords[0], window: "this-month", sort: "most-liked" }).then((v) => {
+      if (keywords[0]) jobs.push(read("search.keyword", { keyword: keywords[0], region:countryFor(gg.timezone,gg.discoveryRegion), window: "this-month", sort: "most-liked" }).then((v) => {
         const arr = Array.isArray(v) ? v : ((v as { posts?: unknown[] } | null)?.posts ?? []);
         for (const p of arr as Array<{ authorHandle?: string | null }>) if (p.authorHandle) pool.push({ platform: "tiktok", handle: p.authorHandle.toLowerCase(), displayName: null, followerCount: null, avatarUrl: null, bio: null, isPrivate: false });
       }));

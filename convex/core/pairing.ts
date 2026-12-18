@@ -1,3 +1,4 @@
+import { betaPermission } from "./aiConsent";
 /**
  * Telegram pairing for `convex/maya` (§18.9.25 screen ③).
  *
@@ -20,6 +21,9 @@
  */
 
 import { cleanNamePart } from "../lib/personName";
+import { needsInvite } from "../onboarding/access";
+import { FIRST_INVITE } from "../onboarding/firstText";
+import { firstTip } from "../onboarding/starter";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { type MutationCtx } from "../_generated/server";
@@ -135,6 +139,7 @@ export const createPairingLink = mutation({
 
 /** The token the done screen mints, as one function the form and a rehearsal both call. */
 export async function mintPairing(ctx: MutationCtx, creator: Doc<"creators">): Promise<{ ok: true; token: string; deepLink: string; botUsername: string; expiresAt: number; kind: "telegram" | "imessage"; lineNumber?: string } | { ok: false; error: string }> {
+  if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
   const now0 = Date.now();
   // §23: a creator who gave a phone number pairs by texting the line; the token rides in the first text.
   if (creator.channel.kind === "imessage") {
@@ -168,8 +173,15 @@ export async function mintPairing(ctx: MutationCtx, creator: Doc<"creators">): P
  * exactly one creator, same rule as a chat: re-pairing moves it, never shares it.
  */
 export const claimPairingByPhone = internalMutation({
-  args: { token: v.optional(v.string()), phone: v.string(), service: v.optional(v.string()), now: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<{ paired: boolean; reason?: string; creatorId?: Id<"creators"> }> => {
+  args: {
+    token:v.optional(v.string()), phone:v.string(), service:v.optional(v.string()), now:v.optional(v.number()),
+    channelMessageId:v.optional(v.string()), ts:v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ paired: boolean; duplicate?:boolean; reason?: string; creatorId?: Id<"creators"> }> => {
+    // A repeated callback can race the action's initial check. Consume the
+    // event and invitation in one transaction before scheduling a greeting.
+    if (args.channelMessageId && await ctx.db.query("messages").withIndex("by_channel_message",
+      q=>q.eq("channelMessageId",args.channelMessageId)).first()) return {paired:false,duplicate:true,reason:"duplicate"};
     const now = args.now ?? Date.now();
     let creator: Doc<"creators"> | null = null;
     if (args.token) {
@@ -184,16 +196,43 @@ export const claimPairingByPhone = internalMutation({
       if (!creator) return { paired: false, reason: "I don't know that number" };
       if (creator.channel.kind !== "imessage") return { paired: false, reason: "this account is on Telegram" };
     }
+    if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     const others = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", args.phone)).collect()) as Doc<"creators">[];
+    const stopped = creator.channel.optedOutAt ?? others.find(o => o.channel.optedOutAt !== undefined)?.channel.optedOutAt;
     for (const other of others) {
       if (other._id === creator._id) continue;
-      console.warn(`[pairing] phone moved from creator ${other._id} to ${creator._id}`);
-      await ctx.db.patch(other._id, { phone: undefined, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
+      console.warn("[pairing] verified phone reassigned");
+      await ctx.db.patch(other._id, { phone: undefined, contactEpoch: (other.contactEpoch ?? 0) + 1, channel: { ...other.channel, paired: false, broken: true }, updatedAt: now });
     }
-    await ctx.db.patch(creator._id, { phone: args.phone, phoneVerifiedAt: now, channel: { paired: true, pairedAt: now, kind: "imessage" }, pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now });
+    const moved = creator.phone && creator.phone !== args.phone;
+    await ctx.db.patch(creator._id, {
+      phone: args.phone, phoneVerifiedAt: now, messageConsentAt: now,
+      contactEpoch: moved ? (creator.contactEpoch ?? 0) + 1 : creator.contactEpoch,
+      channel: { ...(moved ? {} : creator.channel), paired: true, pairedAt: now, broken: false,
+        kind: "imessage", line: creator.channel.line, optedOutAt: stopped },
+      pairingToken: undefined, pairingExpiresAt: undefined, updatedAt: now,
+    });
+    if (args.channelMessageId) {
+      const result = await ctx.runMutation(internal.core.imessage.receiveInbound, {
+        creatorId:creator._id, body:"Phone paired", kind:"pairing", channelMessageId:args.channelMessageId, ts:args.ts,
+      });
+      if (!result.recorded) throw Error("Pairing receipt could not be recorded");
+    }
+    if (stopped !== undefined || creator.messagingPausedAt !== undefined) return { paired: true, creatorId: creator._id };
     const firstRead = await ctx.db.query("messages").withIndex("by_creator_and_dedupe", (q) => q.eq("creatorId", creator._id).eq("dedupeKey", `first_read:${creator._id}`)).first();
     await ctx.db.patch(creator._id, { conversationalOnboardingAt: creator.conversationalOnboardingAt ?? now });
-    if (await openWithRead(ctx, creator, firstRead, "imessage")) {
+    if (creator.beta && !creator.handles.tiktok) {
+      // A direct answer to the signed pairing event. No wait for a writer,
+      // empty account import, watchlist, or scheduled second introduction.
+      const idea = creator.starterIdea ? await ctx.db.get(creator.starterIdea) : null;
+      const body = idea?.creatorId === creator._id && idea.status === "hearted" && idea.project?.stage === "planned"
+        ? "hey, it’s Maya 👋 " + firstTip(idea)
+        : creator.starterIdea ? "hey, it’s Maya 👋 what are you working on today?" : FIRST_INVITE;
+      await ctx.runMutation(internal.core.messages.send, {
+        creatorId: creator._id, surface: "imessage", body, dedupeKey: `hello:${creator._id}`,
+        proactive: false, kind: "hello", awaitingAnswer: false,
+      });
+    } else if (await openWithRead(ctx, creator, firstRead, "imessage")) {
       // Her read was waiting for them: it is the opening now, introduced once.
     } else if (firstRead) {
       // Her read already went out (they paired again): the intro goes, the read isn't repeated.
@@ -205,7 +244,7 @@ export const claimPairingByPhone = internalMutation({
       await ctx.scheduler.runAfter(HELLO_PACE.typingAfterMs, internal.core.imessage.typing, { creatorId: creator._id });
       await ctx.scheduler.runAfter(HELLO_PACE.baseMs + Math.floor(Math.random() * HELLO_PACE.jitterMs), internal.onboarding.hello.send, { creatorId: creator._id });
     }
-    await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
+    if (creator.handles.tiktok || (!creator.beta && !creator.starterIdea)) await ctx.runMutation(internal.core.jobs.enqueue, { kind: "first_read", idempotencyKey: `first_read:${creator._id}`, creatorId: creator._id, payloadJson: JSON.stringify({ phone: args.phone, service: args.service ?? null }) });
     await ctx.runMutation(internal.core.jobs.wakeDeliveries, { creatorId: creator._id });
     await ctx.scheduler.runAfter(0, internal.core.scheduler.drainJobs, { kinds: ["deliver_message"] });
     return { paired: true, creatorId: creator._id };
@@ -237,6 +276,7 @@ export const claimPairing = internalMutation({
       .first()) as Doc<"creators"> | null;
 
     if (!creator) return { paired: false, reason: "that link isn't valid" };
+    if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     if (!creator.pairingExpiresAt || creator.pairingExpiresAt <= now) {
       // Clear the dead token so a stale link can't linger as a live row.
       await ctx.db.patch(creator._id, {
@@ -261,12 +301,13 @@ export const claimPairing = internalMutation({
     for (const other of others) {
       if (other._id === creator._id) continue;
       console.warn(`[pairing] chat ${args.chatId} moved from creator ${other._id} to ${creator._id}`);
-      await ctx.db.patch(other._id, { telegramChatId: undefined, channel: { paired: false }, updatedAt: now });
+      await ctx.db.patch(other._id, { telegramChatId: undefined, contactEpoch: (other.contactEpoch ?? 0) + 1, channel: { ...other.channel, paired: false }, updatedAt: now });
     }
 
     await ctx.db.patch(creator._id, {
       telegramChatId: args.chatId,
-      channel: { paired: true, pairedAt: now },
+      contactEpoch: creator.telegramChatId && creator.telegramChatId !== args.chatId ? (creator.contactEpoch ?? 0) + 1 : creator.contactEpoch,
+      channel: { paired: true, pairedAt: now, optedOutAt: creator.channel.optedOutAt },
       // One-shot. Cleared on claim, not on expiry.
       pairingToken: undefined,
       pairingExpiresAt: undefined,

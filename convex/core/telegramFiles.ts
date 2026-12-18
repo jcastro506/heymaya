@@ -1,3 +1,4 @@
+import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
 /**
  * Inbound files (plan §12.6, §15.3). A creator sends a draft video, a screenshot
  * of their analytics, or a competitor's profile. On a media message `text` is
@@ -81,6 +82,7 @@ export const recordInboundFile = internalMutation({
       body: a.caption ?? "",
       fileId: a.storageId,
       fileMime: a.mime,
+      draftExpiresAt: a.mime?.toLowerCase().startsWith("video/") ? Date.now() + DRAFT_DAYS * DAY_MS : undefined,
       fileUniqueId: a.fileUniqueId,
       telegramUpdateId: a.updateId,
       telegramMessageId: a.telegramMessageId,

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { internalQuery, query, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
 import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
 import { creatorForIdentity } from "../core/identity";
 import { CLOSED, Opportunity } from "./contracts";
 import { partnershipsOpen } from "./store";
@@ -22,6 +23,7 @@ import { kitUrl } from "./kitPage";
 
 export const KIT_REFUSED = "Media kits are on the partnerships plan";
 const PHOTO_MAX_BYTES = 8 * 1024 * 1024;
+const PHOTO_WINDOW_MS = 10 * 60_000;
 
 const Share = z.object({ label: z.string().trim().min(1).max(60), share: z.number().min(0).max(1) });
 export const KitChange = z.discriminatedUnion("op", [
@@ -100,6 +102,7 @@ export async function applyKitChange(ctx: MutationCtx, creatorId: Id<"creators">
       break;
     case "photo":
       await dropUpload();
+      patch.photoUpload = undefined;
       patch.photo = { source: change.source, at: now };
       note = change.source === "none" ? "no photo on the kit" : "their profile picture is the kit photo";
       break;
@@ -109,8 +112,12 @@ export async function applyKitChange(ctx: MutationCtx, creatorId: Id<"creators">
       // A type that is known and isn't an image is refused; an unlabelled file (some message attachments) passed the vision check first.
       if (!photoTypeOk(meta.contentType)) throw new Error("The kit photo must be a JPEG, PNG, HEIC or WebP image");
       if (meta.size > PHOTO_MAX_BYTES) throw new Error("The kit photo must be 8 MB or smaller");
+      const prior = await ctx.db.query("mediaKits").withIndex("by_photo", q =>
+        q.eq("photo.storageId", change.storageId as Id<"_storage">)).first();
+      if (prior && prior.creatorId !== creatorId) throw new Error("Choose your own photo again");
       if (cur.photo?.storageId !== change.storageId) await dropUpload();
       patch.photo = { source: "upload", storageId: change.storageId as Id<"_storage">, at: now };
+      patch.photoUpload = undefined;
       patch.pendingAsk = undefined;
       note = "their photo is on the kit";
       break;
@@ -163,30 +170,55 @@ export const photoOffered = internalMutation({
 });
 
 const APP_OPS = new Set(["edit_one_line", "approve_one_line", "audience", "photo", "photo_upload"]);
+
+function requireOwner(c:Doc<"creators">, owner?:string) {
+  if ((c.beta || owner !== undefined) && owner !== String(c._id)) throw new Error("Open this account's kit again");
+}
+
+function matchesDigest(hex:string, digest:string):boolean {
+  if (hex === digest.toLowerCase()) return true;
+  // The storage system table also returns the standard base64 Digest format.
+  const bytes = hex.match(/../g)?.map(pair => Number.parseInt(pair, 16));
+  return !!bytes && btoa(String.fromCharCode(...bytes)) === digest;
+}
+
+async function updateFromApp(ctx:MutationCtx, c:Doc<"creators">, parsed:KitChangeT) {
+  if (!APP_OPS.has(parsed.op)) throw new Error("Not an app action");
+  if (parsed.op === "photo_upload") {
+    const pending = (await kitSettings(ctx,c._id))?.photoUpload;
+    const now = Date.now();
+    const id = ctx.db.system.normalizeId("_storage", parsed.storageId);
+    if (!id || !pending || pending.at > now || now - pending.at > PHOTO_WINDOW_MS) throw new Error("Choose the photo again");
+    const meta = await ctx.db.system.get(id);
+    if (!meta || meta._creationTime < pending.at || meta.size <= 0 || !meta.contentType ||
+        !photoTypeOk(meta.contentType) || !matchesDigest(pending.sha256, meta.sha256)) throw new Error("Choose the photo again");
+  }
+  if (parsed.op === "approve_one_line") {
+    const row = await kitSettings(ctx, c._id);
+    if (!row?.oneLine || row.oneLine.status !== "proposed") throw new Error("There is no proposed one line to approve");
+    return await applyKitChange(ctx, c._id, { op: "edit_one_line", text: row.oneLine.text });
+  }
+  return await applyKitChange(ctx, c._id, parsed);
+}
+
 /** The app's door: the same function, only the ops a person makes by hand. */
 export const update = mutation({
-  args: { change: v.any() },
+  args: { change: v.any(), owner:v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ ok: true; note: string }> => {
     const c = await creatorForIdentity(ctx);
     if (!c) throw new Error("Not signed in");
-    const parsed = KitChange.parse(a.change);
-    if (!APP_OPS.has(parsed.op)) throw new Error("Not an app action");
-    if (parsed.op === "approve_one_line") {
-      // In the app the tap IS their answer: approve directly, no inbound message needed.
-      const row = await kitSettings(ctx, c._id);
-      if (!row?.oneLine) throw new Error("There is no proposed one line to approve");
-      return await applyKitChange(ctx, c._id, { op: "edit_one_line", text: row.oneLine.text });
-    }
-    return await applyKitChange(ctx, c._id, parsed);
+    requireOwner(c,a.owner);
+    return await updateFromApp(ctx,c,KitChange.parse(a.change));
   },
 });
 
 /** The app's door with flat arguments (the Swift client sends plain fields); the same shared function. */
 export const appUpdate = mutation({
-  args: { op: v.string(), text: v.optional(v.string()), on: v.optional(v.boolean()), source: v.optional(v.string()), storageId: v.optional(v.id("_storage")) },
+  args: { owner:v.optional(v.string()), op: v.string(), text: v.optional(v.string()), on: v.optional(v.boolean()), source: v.optional(v.string()), storageId: v.optional(v.id("_storage")) },
   handler: async (ctx, a): Promise<{ ok: true; note: string }> => {
     const c = await creatorForIdentity(ctx);
     if (!c) throw new Error("Not signed in");
+    requireOwner(c,a.owner);
     const change = a.op === "edit_one_line" ? { op: a.op, text: a.text ?? "" }
       : a.op === "approve_one_line" ? { op: a.op }
       : a.op === "audience" ? { op: a.op, on: a.on === true }
@@ -194,23 +226,34 @@ export const appUpdate = mutation({
       : a.op === "photo_upload" ? { op: a.op, storageId: a.storageId ?? "" }
       : null;
     if (!change) throw new Error("Not an app action");
-    const parsed = KitChange.parse(change);
-    if (parsed.op === "approve_one_line") {
-      const row = await kitSettings(ctx, c._id);
-      if (!row?.oneLine) throw new Error("There is no proposed one line to approve");
-      return await applyKitChange(ctx, c._id, { op: "edit_one_line", text: row.oneLine.text });
-    }
-    return await applyKitChange(ctx, c._id, parsed);
+    return await updateFromApp(ctx,c,KitChange.parse(change));
   },
 });
 
 export const photoUploadUrl = mutation({
-  args: {},
-  handler: async (ctx): Promise<string> => {
+  args: { owner:v.optional(v.string()), sha256:v.optional(v.string()) },
+  handler: async (ctx,a): Promise<string> => {
     const c = await creatorForIdentity(ctx);
     if (!c) throw new Error("Not signed in");
+    requireOwner(c,a.owner);
     await openFor(ctx, c._id);
+    if (!a.sha256 || !/^[0-9a-f]{64}$/.test(a.sha256)) throw new Error("Choose your photo again");
+    const row = await kitSettings(ctx,c._id);
+    const now = Date.now();
+    const photoUpload = {sha256:a.sha256, at:now};
+    if (row) await ctx.db.patch(row._id,{photoUpload});
+    else await ctx.db.insert("mediaKits",{creatorId:c._id, photoUpload, updatedAt:now});
+    await ctx.scheduler.runAfter(PHOTO_WINDOW_MS,internal.partnerships.kitSettings.expireUpload,{creatorId:c._id});
     return await ctx.storage.generateUploadUrl();
+  },
+});
+
+export const expireUpload = internalMutation({
+  args:{creatorId:v.id("creators")},
+  handler:async (ctx,a):Promise<void> => {
+    const row = await kitSettings(ctx,a.creatorId);
+    if (row?.photoUpload && row.photoUpload.at <= Date.now() - PHOTO_WINDOW_MS)
+      await ctx.db.patch(row._id,{photoUpload:undefined});
   },
 });
 
@@ -234,7 +277,7 @@ export function samePost(a: string, b: string): boolean {
 }
 
 export async function upsertVariant(ctx: MutationCtx, creatorId: Id<"creators">, a: { opportunityId: Id<"partnershipOpportunities">; postUrls: string[]; idea: string }, now = Date.now()): Promise<{ url: string; brand: string }> {
-  await openFor(ctx, creatorId);
+  if ((await openFor(ctx, creatorId)).beta) throw new Error("Review your media kit in the app");
   const opp = (await ctx.db.get(a.opportunityId)) as Doc<"partnershipOpportunities"> | null;
   if (!opp || opp.creatorId !== creatorId) throw new Error("Opportunity unavailable");
   const data = Opportunity.parse(opp.data);
@@ -289,8 +332,9 @@ export const recordOpen = mutation({
     if (!r || r.openedAt) return { counted: false };
     const identity = await ctx.auth.getUserIdentity();
     const c = (await ctx.db.get(r.creatorId)) as Doc<"creators"> | null;
-    if (!c || (identity && identity.subject === c.clerkUserId)) return { counted: false };
+    if (!c || c.beta || !partnershipsOpen(c) || (identity && identity.subject === c.clerkUserId)) return { counted: false };
     const opp = (await ctx.db.get(r.opportunityId)) as Doc<"partnershipOpportunities"> | null;
+    if (!opp || opp.creatorId !== c._id) return { counted:false };
     const d = opp ? Opportunity.safeParse(opp.data) : null;
     if (!d?.success || !d.data.lastOutboundAt || Date.now() < d.data.lastOutboundAt + 60_000 || CLOSED.has(d.data.status)) return { counted: false };
     await ctx.db.patch(r._id, { openedAt: Date.now() });
@@ -317,7 +361,7 @@ export const myVariants = query({
   args: {},
   handler: async (ctx): Promise<Array<{ brand: string; url: string; opened: boolean; live: boolean }>> => {
     const c = await creatorForIdentity(ctx);
-    if (!c || !partnershipsOpen(c)) return [];
+    if (!c || c.beta || !partnershipsOpen(c)) return [];
     const rows = (await ctx.db.query("kitVariants").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"kitVariants">[];
     const out = [];
     for (const r of rows) {

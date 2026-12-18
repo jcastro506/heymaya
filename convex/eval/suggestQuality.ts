@@ -13,7 +13,6 @@ import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { startCreator } from "../onboarding/start";
 import { clip, postsOf, statsFor, type CandidatePost, type CandidateStats } from "../onboarding/suggest";
-import { profilesOf } from "../reads/profiles";
 
 type Platform = "tiktok";
 const platformV = v.literal("tiktok");
@@ -130,6 +129,8 @@ export const createSubject = internalMutation({
 export const firstPass = internalAction({
   args: { creatorId: v.id("creators") },
   handler: async (ctx, a): Promise<{ posts: number; baseline: number | null }> => {
+    if (!await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId: a.creatorId, quality: true }))
+      throw new Error("isolated quality fixture required");
     const g = await ctx.runQuery(internal.onboarding.suggest.gather, { creatorId: a.creatorId });
     if (!g) throw new Error("no such subject");
     const now = Date.now();
@@ -171,6 +172,8 @@ export const reports = internalQuery({
 export const audit = internalAction({
   args: { creatorId: v.id("creators"), label: v.string() },
   handler: async (ctx, a): Promise<{ label: string; cards: number; passed: number; setScore: number | null }> => {
+    if (!await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId: a.creatorId, quality: true }))
+      throw new Error("isolated quality fixture required");
     const g = await ctx.runQuery(internal.onboarding.suggest.gather, { creatorId: a.creatorId });
     if (!g) throw new Error("no such subject");
     const connected = (["tiktok"] as const).filter((p) => g.handles[p]);

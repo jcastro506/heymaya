@@ -1,10 +1,4 @@
-/**
- * Connected sims (2026-11-23). The sims never touched Zernio, and staging's delta feed stopped for seven weeks
- * unnoticed. One sim can now borrow a real creator's connected TikTok, read only, through the product's own code.
- * Categories: cross-tenant isolation (only the named source, only a sim) · adversarial input (a sim or a
- * creator without TikTok as the source) · sibling coherence (delta feeds every owner; the daily alert names
- * stale connections) · fail-closed (refusals are named, nothing half-made).
- */
+/** First-week simulations must not copy an owner's private grant or receive their feed. */
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
@@ -31,17 +25,16 @@ async function realConnected(t: ReturnType<typeof convexTest>, key = "me", accou
 const create = (t: ReturnType<typeof convexTest>, runId: string, handle: string, connectedFrom?: Id<"creators">) =>
   t.mutation(internal.eval.firstWeek.createOne, { runId, i: 0, handles: { tiktok: handle }, timezone: "UTC", watchCap: 0, transcriptCap: 0, ...(connectedFrom ? { connectedFrom } : {}) });
 
-describe("a connected sim borrows one real connection", () => {
-  afterEach(() => vi.unstubAllGlobals());
+describe("a connected sim reuses a public handle only", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-  it("signs up with the source's handle and gets its TikTok account, nothing else", async () => {
+  it("signs up with the source's handle and gets no private grant", async () => {
     const t = convexTest(schema, modules);
     const me = await realConnected(t);
     const r = await create(t, "fw-c1", "tt_me", me);
     expect(r.ok, r.error).toBe(true);
     const conn = await t.run((ctx) => ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", r.creatorId as Id<"creators">).eq("provider", "zernio")).first());
-    expect(conn?.zernioProfileId).toBe("prof_me");
-    expect(conn?.zernioAccounts?.map((x) => x.platform)).toEqual(["tiktok"]);
+    expect(conn).toBeNull();
     // The source is untouched.
     const mine = await t.run((ctx) => ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", me).eq("provider", "zernio")).first());
     expect(mine?.zernioAccounts).toHaveLength(2);
@@ -82,17 +75,27 @@ describe("a connected sim borrows one real connection", () => {
     expect(r.ok).toBe(false);
   });
 
-  it("the hourly delta writes a borrowed account's rows to both owners", async () => {
-    process.env.ZERNIO_API_KEY = "test_key_not_real";
+  it("the hourly delta reaches only the real owner, even with an old simulation grant", async () => {
+    vi.stubEnv("ZERNIO_API_KEY", "test_key_not_real");
     const t = convexTest(schema, modules);
     const me = await realConnected(t);
     const sim = (await create(t, "fw-c7", "tt_me", me)).creatorId as Id<"creators">;
     await t.mutation(internal.connections.sync.setCursor, { key: "zernio:analytics:delta", value: "c1" });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ _id: "z1", platform: "tiktok", platformPostUrl: "https://www.tiktok.com/@tt_me/video/7000000000000000001", content: "a post", platforms: [{ platform: "tiktok", accountId: "tt_me", platformPostId: "7000000000000000001", platformPostUrl: "https://www.tiktok.com/@tt_me/video/7000000000000000001", publishedAt: new Date().toISOString() }], analytics: { views: 1200, likes: 80, comments: 4, shares: 2 } }], nextCursor: "c2", hasMore: false }), { status: 200 })));
+    // Simulate the old implementation that stored a live provider grant under a synthetic creator.
+    await t.run(ctx => ctx.db.insert("connections", {
+      creatorId: sim, provider: "zernio", status: "connected", zernioProfileId: "prof_me", updatedAt: Date.now(),
+      zernioAccounts: [{ accountId: "tt_me", platform: "tiktok", username: "tt_me", needsReconnect: false, canFetchAnalytics: true }],
+    }));
+    const date = new Date(Date.now() - 1_000).toISOString();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{
+      postId: "z1", platform: "tiktok", accountId: "tt_me", profileId: "prof_me",
+      platformPostId: "7000000000000000001", platformPostUrl: "https://www.tiktok.com/@tt_me/video/7000000000000000001",
+      publishedAt: date, syncedAt: date, isDeleted: false, metrics: { views: 1200, likes: 80, comments: 4, shares: 2 },
+    }], nextCursor: "c2", hasMore: false }), { status: 200 })));
     const r = await t.action(internal.connections.sync.delta, {});
     expect(r.rows).toBe(1);
     const owners = await t.run(async (ctx) => (await ctx.db.query("ownPosts").collect()).map((p) => p.creatorId).sort());
-    expect(owners).toEqual([me, sim].sort());
+    expect(owners).toEqual([me]);
   });
 });
 

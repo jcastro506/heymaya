@@ -1,57 +1,87 @@
-/**
- * W1: where "Get the app" goes. Categories: fail-closed (a malformed or http link is never
- * used), adversarial input (campaign names and ids from a URL), sibling coherence (the label
- * matches the destination).
- */
 import { describe, expect, it } from "vitest";
-import { appLink, campaignToken, ctaLabel, joinDestination } from "../appLink";
+import { appLink, supportEmail } from "../appLink";
 
 const STORE = "https://apps.apple.com/us/app/maya/id6740000000";
+const BETA = "https://testflight.apple.com/join/aB12CD34";
 
-describe("appLink", () => {
-  it("prefers the App Store, then TestFlight, then nothing", () => {
-    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, NEXT_PUBLIC_TESTFLIGHT_URL: "https://testflight.apple.com/join/abc" })).toEqual({ kind: "store", url: STORE, appId: "6740000000" });
-    expect(appLink({ NEXT_PUBLIC_TESTFLIGHT_URL: "https://testflight.apple.com/join/abc" })).toEqual({ kind: "beta", url: "https://testflight.apple.com/join/abc" });
+describe("iPhone invitations", () => {
+  it("prefers a valid store listing, then a TestFlight group, then a private handoff", () => {
+    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, NEXT_PUBLIC_TESTFLIGHT_URL: BETA })).toEqual({
+      kind: "store",
+      url: STORE,
+      appId: "6740000000",
+    });
+    expect(appLink({ NEXT_PUBLIC_TESTFLIGHT_URL: BETA })).toEqual({ kind: "beta", url: BETA });
     expect(appLink({})).toEqual({ kind: "none" });
+    const stage = { VERCEL_GIT_COMMIT_REF: "staging" };
+    expect(appLink(stage)).toEqual({ kind: "paused" });
+    expect(appLink({ ...stage, NEXT_PUBLIC_TESTFLIGHT_URL: "invalid" })).toEqual({ kind: "paused" });
+    expect(appLink({ ...stage, MAYA_BETA_INSTALL_STATE: "private" })).toEqual({ kind: "none" });
+    expect(appLink({ ...stage, NEXT_PUBLIC_TESTFLIGHT_URL: BETA })).toEqual({ kind: "beta", url: BETA });
+    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, MAYA_BETA_INSTALL_STATE: "paused" })).toEqual({
+      kind: "paused",
+    });
   });
-
-  it("never uses a link that isn't https (fail-closed)", () => {
-    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: "javascript:alert(1)" })).toEqual({ kind: "none" });
-    expect(appLink({ NEXT_PUBLIC_TESTFLIGHT_URL: "http://testflight.apple.com/join/abc" })).toEqual({ kind: "none" });
+  it("rejects lookalike hosts, credential-bearing URLs and non-listings", () => {
+    for (const value of [
+      "http://testflight.apple.com/join/aB12CD34",
+      "javascript:alert(1)",
+      "https://example.org/",
+      "https://apps.apple.com.evil.example/app/id6740000000",
+      "https://appstore.example@apps.apple.com/app/id174",
+      "https://apps.apple.com/app/",
+      "https://testflight.apple.com/join/abc/extra",
+      "https://testflight.apple.com/join/%2f",
+      "https://testflight.apple.com/../join/aB12CD34",
+      "https://testflight.apple.com:443/join/aB12CD34",
+      "https://apps.apple.com/us/app/../app/id6740000000",
+      "https://apps.apple.com/@fake",
+      "https://testflight.apple.com.evil.invalid/join/aB12CD34",
+      "https://testflight.apple.com//join/aB12CD34",
+      "https://testflight.apple.com/join/aB12CD34/redirect",
+      "https://apps.apple.com/app/id1@example.invalid/",
+      "//apps.apple.com/app/id45",
+      "https://apps.apple.com\\@example.invalid/app/id45",
+    ]) {
+      expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: value, NEXT_PUBLIC_TESTFLIGHT_URL: value })).toEqual({
+        kind: "none",
+      });
+    }
   });
-
-  it("an explicit app id wins, and a non-numeric one is dropped", () => {
-    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, NEXT_PUBLIC_APP_STORE_ID: "id123" })).toMatchObject({ appId: "123" });
-    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: "https://apps.apple.com/app/maya", NEXT_PUBLIC_APP_STORE_ID: "x\"><script>" })).toMatchObject({ appId: null });
+  it("will not route an install to a second app or carry a query to Apple", () => {
+    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, NEXT_PUBLIC_APP_STORE_ID: "id" })).toEqual({ kind: "none" });
+    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, NEXT_PUBLIC_APP_STORE_ID: "id45" })).toEqual({ kind: "none" });
+    expect(
+      appLink({
+        NEXT_PUBLIC_APP_STORE_URL: STORE,
+        NEXT_PUBLIC_APP_STORE_ID: "not-a-number",
+        NEXT_PUBLIC_TESTFLIGHT_URL: BETA,
+      }),
+    ).toEqual({ kind: "beta", url: BETA });
+    expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE + "/?ct=user&ref=private#my-code" })).toEqual({
+      kind: "store",
+      url: STORE,
+      appId: "6740000000",
+    });
+    expect(appLink({ NEXT_PUBLIC_TESTFLIGHT_URL: BETA + "?utm_campaign=private#user" })).toEqual({
+      kind: "beta",
+      url: BETA,
+    });
   });
-});
-
-describe("joinDestination", () => {
-  it("carries the campaign token and provider token to the App Store", () => {
-    const url = new URL(joinDestination(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE }), "tiktok-bio", { NEXT_PUBLIC_APP_STORE_PROVIDER_TOKEN: "118" }));
-    expect(url.searchParams.get("ct")).toBe("tiktok-bio");
-    expect(url.searchParams.get("pt")).toBe("118");
-  });
-  it("sends the beta to TestFlight and, with neither, the landing", () => {
-    expect(joinDestination({ kind: "beta", url: "https://testflight.apple.com/join/abc" }, "x", {})).toBe("https://testflight.apple.com/join/abc");
-    expect(joinDestination({ kind: "none" }, "x", {})).toBe("/#get");
-  });
-});
-
-describe("campaignToken (adversarial)", () => {
-  it("keeps what App Store Connect accepts and drops the rest", () => {
-    expect(campaignToken("TikTok Bio!!")).toBe("tiktok-bio");
-    expect(campaignToken("<script>")).toBe("script");
-    expect(campaignToken("a".repeat(90))).toHaveLength(40);
-    expect(campaignToken("   ")).toBeNull();
-    expect(campaignToken(null)).toBeNull();
-  });
-});
-
-describe("ctaLabel (sibling coherence)", () => {
-  it("names the place the button goes", () => {
-    expect(ctaLabel({ kind: "store", url: STORE, appId: null })).toMatch(/App Store/);
-    expect(ctaLabel({ kind: "beta", url: "https://testflight.apple.com/join/abc" })).toMatch(/beta/);
-    expect(ctaLabel({ kind: "none" })).not.toMatch(/App Store/);
+  it("has no invented contact and only exposes one plain support address", () => {
+    expect(supportEmail({})).toBeNull();
+    expect(supportEmail({ MAYA_SUPPORT_EMAIL: "help@example.invalid" })).toBe("help@example.invalid");
+    for (const value of [
+      "a@b",
+      "../a@b.org",
+      "a@b.org?bcc=person@example.com",
+      "support@x.invalid\r\nBcc: unsafe",
+      "hello%0a@y.com",
+      "x@y.org,z@abc.net",
+      "u.@example.org",
+      "a@-sub.domain.invalid",
+      "a@bad-.domain.invalid",
+    ])
+      expect(supportEmail({ MAYA_SUPPORT_EMAIL: value })).toBeNull();
   });
 });

@@ -1,9 +1,14 @@
+import { paceOf, PACE_COPY } from "../core/attention";
+import { recentOrganic } from "../taste/evidence";
+import { pausedByThem } from "../core/paused";
 /**
  * Context assembly (plan §15.1). Stable prefix first, byte-identical for a creator
  * within a week; variable suffix after. A test asserts the prefix is identical
  * across two consecutive turns.
  */
 
+import { CREATIVE_RULES } from "./filmable";
+import { currentProjects, workSection } from "../core/projects";
 import { platformOn } from "../config/platforms";
 import { describe as describeRoutine } from "../core/routines";
 import { CACHE_BREAK } from "../integrations/openrouter/client";
@@ -47,7 +52,7 @@ export const gather = internalQuery({
   args: { creatorId: v.id("creators"), messageId: v.optional(v.id("messages")) },
   handler: async (ctx, args): Promise<{ creator: Doc<"creators">; directives: Doc<"directives">[]; recent: Doc<"messages">[]; target: Doc<"messages"> | null; personal: string; voice: string; history: string; lesson: { id: LessonId; text: string } | null } | null> => {
     let creator = (await ctx.db.get(args.creatorId)) as Doc<"creators"> | null;
-    if (!creator) return null;
+    if (!creator || creator.plan.status === "deleting") return null;
     creator = await separatedCreator(ctx, creator);
     const directives = (await ctx.db
       .query("directives")
@@ -59,7 +64,7 @@ export const gather = internalQuery({
       .order("desc")
       .take(RECENT_MESSAGES + 10)).filter((m) => !(m as Doc<"messages">).withdrawnAt).slice(0, RECENT_MESSAGES) as Doc<"messages">[];
     const target = args.messageId ? ((await ctx.db.get(args.messageId)) as Doc<"messages"> | null) : null;
-    if (target && target.creatorId !== creator._id) return null;
+    if (target && (target.creatorId !== creator._id || target.memoryExcludedAt!==undefined || target.withdrawnAt!==undefined)) return null;
     const personal = await personalFor(ctx, creator);
     // Their own sentences, on every turn. Describing a voice does not reproduce it.
     const voice = voiceSection(await voiceFor(ctx, creator._id));
@@ -77,20 +82,21 @@ export const gather = internalQuery({
     // N1: new ideas that only live in the app so far; she may mention them once, when it's light.
     // Re-engagement: they're back after a gap, so this turn opens with a welcome and what changed. It carries
     // the same ideas the note below would, so it replaces it (two instructions to mention them would fight).
-    const welcome = await welcomeBackFor(ctx, creator, target);
-    const newIdeas = welcome ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
-    const history = [historySection(h), growth, callbacks, personalHistory, partnershipHistory, appActions, welcome, newIdeas].filter(Boolean).join("\n\n");
+    const welcome = creator.beta ? "" : await welcomeBackFor(ctx, creator, target);
+    const work = workSection(await currentProjects(ctx, creator._id));
+    const newIdeas = creator.beta || welcome || work ? "" : unseenSection(await unseenIdeas(ctx, creator._id, Date.now()), Date.now());
+    const history = [historySection(h), growth, callbacks, personalHistory, partnershipHistory, appActions, work, work ? "" : welcome, newIdeas].filter(Boolean).join("\n\n");
     // Answering them while her first read still runs: every reply path (chat, opinions, moments, profiles,
     // care) builds from here, so all of them know, not only the main chat (2026-10-01). Proactive paths
     // and the read itself pass no message and never see it.
     const reading = args.messageId ? await stillReading(ctx, creator) : null;
     // What they've told her about themselves goes everywhere (ideas need "no face" most); what's still
     // worth asking only where she's answering them (onboarding/knowThem).
-    const knowThem = knowThemSection(await knownAbout(ctx, creator._id), Date.now(), Boolean(args.messageId));
+    const knowThem = knowThemSection(await knownAbout(ctx, creator._id), Date.now(), Boolean(args.messageId && !creator.beta));
     // First week: one thing they haven't found yet, offered to a reply that has room for it (onboarding/lessons).
-    const lesson = args.messageId && !welcome ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
+    const lesson = args.messageId && !creator.beta && !welcome && !work ? replyLesson({ usage: await lessonUsage(ctx, creator._id), said: creator.milestonesSaid ?? [], now: Date.now(), pairedAt: creator.channel.pairedAt }) : null;
     const historyNow = [history, knowThem, reading ? stillReadingSection(reading) : "", lessonSection(lesson)].filter(Boolean).join("\n\n");
-    return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
+    return { creator, directives, recent: recent.filter((m) => !m.memoryExcludedAt && !m.filmingSetting && !m.dedupeKey?.startsWith("filming:")).reverse(), target, personal, voice, history: historyNow, lesson: lesson as { id: LessonId; text: string } | null };
   },
 });
 
@@ -115,7 +121,8 @@ async function welcomeBackFor(ctx: QueryCtx, creator: Doc<"creators">, target: D
  */
 export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Promise<string> {
   const now = Date.now();
-  const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(6)) as Doc<"ownPosts">[];
+  const recent = await recentOrganic(ctx, creator, 80, now);
+  const posts = recent.slice(0, 6);
   // Three weeks ahead, not one (horizon sim, 2026-09-25): a race or a trip 10–20 days out is when content
   // about it gets planned; at seven days she could only mention it once it was nearly here.
   const events = (await ctx.db.query("calendarEvents").withIndex("by_creator_start", (q) => q.eq("creatorId", creator._id).gte("start", now).lte("start", now + CALENDAR_LOOKAHEAD_DAYS * 86_400_000)).take(12)) as Doc<"calendarEvents">[];
@@ -126,7 +133,7 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
   const day = (t: number) => new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, weekday: "short", month: "short", day: "numeric" }).format(t);
   const time = (t: number) => new Intl.DateTimeFormat("en-US", { timeZone: creator.timezone, hour: "numeric", minute: "2-digit" }).format(t).toLowerCase().replace(":00", "");
   // Sprint 4e: reach where connected and fresh, labelled; the view count stays as the public number.
-  const week = posts.map((p) => {
+  const week = posts.filter(p=>p.promotedAt===undefined).map((p) => {
     const c = p.connected;
     const freshReach = c && c.reach !== null && c.asOf !== null && now - c.asOf < 48 * 3_600_000 ? c.reach : null;
     const head = freshReach !== null ? `reached ${freshReach.toLocaleString()} (connected)${p.reachMultiple !== undefined ? ` (${p.reachMultiple}× their normal reach)` : ""} · ${p.metrics.views.toLocaleString()} views` : `${p.metrics.views.toLocaleString()} views${p.multiple !== undefined ? ` (${p.multiple}× their normal)` : ""}`;
@@ -144,7 +151,6 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
   // Her calendar sense (2026-09-07): what is free from now, and why those hours, on every turn.
   const avail = await availabilityFor(ctx, creator, now);
   // Their normal on each platform, side by side (the one definition, core/normal): "tiktok or instagram?" gets answered from these, not from generalities.
-  const recent = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", creator._id)).order("desc").take(80)) as Doc<"ownPosts">[];
   const normals = [...normalsByPlatform(recent, now).entries()].filter(([pl, n]) => n && platformOn(pl)).map(([, n]) => `TikTok ${n!.value.toLocaleString()} views (median of their last ${n!.n} settled posts)`);
   const normalsLine = normals.length ? `\n\n# Their normal on each platform\n${normals.join(" · ")}` : "";
   return `# Their recent posts (newest first; the numbers you may cite about them)\n${week.join("\n") || "- none read yet"}${normalsLine}\n\n# Their week's plan (film / edit / post blocks; the ids are for the block tools)\nNow on their clock: ${nowLocal} (${creator.timezone}).\n${plan.join("\n") || "- no plan yet this week; you can lay one out with week_replan, or they can ask for one"}\n\n# Their next few days (titles only; never private events)\n${life.join("\n") || "- nothing on the calendar, or no calendar connected"}\n\n${availabilitySection(avail.windows, avail.bestHours)}`;
@@ -155,7 +161,7 @@ export async function personalFor(ctx: QueryCtx, creator: Doc<"creators">): Prom
  * wherever they are, and on their real routines, never on the setting of a one-off. Every path reads it.
  */
 export const PLATFORM_HONESTY = `# What nobody outside can know
-How a platform's algorithm treats something (what it rewards, pushes, or buries) and why one post did better than another are not things you can see. Say them as "tends to", "from what i've seen" or "last i checked, it changes", never as fact, and name a cause only when their own numbers or what you watched back it. Never state a detail of a video you didn't watch, a count you weren't given, or what a platform does to duplicate content as if it were certain.
+Do not invent a ranking mechanism, penalty or account status. A phrase like "tends to" does not make a guess about the algorithm true. Public views reveal neither distribution nor retention. Say which evidence you have and what to check, or suggest one change to test.
 Why a post took off or flopped: say what you checked (its number against their normal, the sound, the comments, what you watched). If that doesn't settle it, give your two best guesses and ask the one question that tells them apart; never one cause said as fact.
 What viewers did (rewatched it, looped it, shared it, read the screen): never something you saw; say what the numbers or comments show, and anything past that is a guess you call a guess.
 What a creator (them or anyone) does or avoids: only from the posts you read, said as what those posts show ("none of the 12 you read are talking-head"), never "you avoid X" or "they never do X".
@@ -177,7 +183,7 @@ You work with TikTok only. Never suggest Instagram, Reels, cross-posting or repo
 export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"directives">[]; skill: string; personal?: string; voice?: string; history?: string }): string {
   const c = input.creator;
   const notes = (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint > Date.now()));
-  const dossier = c.dossier ? JSON.stringify(c.dossier) : `{"mode":"newCreator","note":"no dossier yet — the catalogue read has not finished"}`;
+  const dossier = c.dossier ? JSON.stringify(c.dossier) : !c.handles.tiktok ? "No account connected. Work with their words and footage. Never claim to be watching their posts or assume they have an audience." : `{"mode":"newCreator","note":"no dossier yet — the catalogue read has not finished"}`;
   // Stable for this person first, then what changes every turn (2026-10-01, prompt caching): the first
   // part is cached across turns and across every path (reply, scout, opinion), so it must not move.
   // The task (skill), their recent history and right-now facts (time, free windows, plan rows) go last.
@@ -188,14 +194,19 @@ export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"
     WHY_IT_WORKED,
     PLATFORM_HONESTY,
     PLATFORM_SCOPE,
+    "You're their TikTok assistant. For footage, offer advice only. You can watch the clips they send, suggest where to cut and help with wording. They make every change themselves in their own editor. You cannot edit, combine, trim, render, export, add audio or captions to a video, upload or post. Never claim or offer to do that work. If asked directly, say the limit briefly and give a useful suggestion. The app keeps edit notes. Editing is their project status.",
     planSection(c),
     textingSection(c),
     `# Current messaging settings (authoritative)\nQuiet hours: ${c.quietHours.start}–${c.quietHours.end} on their clock (${c.timezone}). If an older remembered rule differs, this current setting wins. Never infer or round these hours.`,
+    ...(c.creativePrefs ? ["# Their current filming limits override old instructions and inferred habits. One phone, no extra gear assumed. " +
+      (c.creativePrefs.camera ? ({ hands: "No face or talking. Hands, objects, on-screen text.", voice: "Voiceover only, keep their face out of frame.", face: "Comfortable speaking to camera." })[c.creativePrefs.camera] : "") +
+      (c.creativePrefs.minutes ? " Allow up to " + c.creativePrefs.minutes + " minutes to make it." : "")] : []),
     tasteSection(c),
     ...(input.voice ? [input.voice] : []),
-    `# House rules, verbatim (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,
+    `# House rules, verbatim. Explicit corrections supersede earlier habits and suggestions (${input.directives.length})\n${input.directives.map((d) => `- ${d.verbatim}`).join("\n") || "- none yet"}`,
     `# Things they told you (${notes.length})\n${notes.map((n) => `- ${n.text}`).join("\n") || "- nothing yet"}`,
     CONTINUITY,
+    ...(c.beta ? [CREATIVE_RULES] : []),
   ];
   const live = [
     `# Skill\n${input.skill}`,
@@ -241,12 +252,14 @@ export type CreatorId = Id<"creators">;
 /** The only money facts she may state: their status, the price line, the trial date. Live 2026-09-06 she invented "early access, completely free". */
 /** What they asked her to do regularly, and how often they want her to text first (core/routines, core/reachOut). */
 export function textingSection(c: Doc<"creators">): string {
-  const pace = { less: "less: your own finds every few days at most", normal: "normal: your own finds about once a day at most", more: "more: up to twice a day" }[c.textFirstPace ?? "normal"];
+  const choice = paceOf(c);
+  const pace = choice ? PACE_COPY[choice] : { less: "less: your own finds every few days at most", normal: "normal: your own finds about once a day at most", more: "more: up to twice a day" }[c.textFirstPace ?? "normal"];
   const list = (c.routines ?? []).map((r) => `- ${describeRoutine(r)} (id ${r.id})`).join("\n");
-  return `# Texting them first\nPace they chose: ${pace}. Most days you start one text or none; their routines below always run.\nSunday week plan: ${c.weekPlansOffAt ? "OFF (they said no plans; only when they ask)" : "on"}. A video they send with no question gets: ${c.videoReplies === "react" ? "just a short reaction (their choice)" : "your reaction, a caption and a sound"}.\nTheir routines: ${list ? `\n${list}` : "none. If they ask for something regular (\"every morning send me…\"), save it with routine_add."}\nWhen they ask you to stop or change something you do, change it with a tool (texting_pace, week_plans, pause_texts, routine_stop) in the same turn. Never promise a change you didn't make.`;
+  return `# Texting them first\nPace they chose: ${pace}. ${pausedByThem(c) ? "Paused including reminders. Reply only to their request. A STOP requires a text saying RESUME." : "Requested reminders and routines are separate and respect quiet hours. Silence means send less. Never offer a streak."}\nSunday week plan: ${c.weekPlansOffAt ? "OFF (they said no plans; only when they ask)" : "on"}. A video they send with no question gets: ${(c.videoReplies === "react" || (c.beta && c.videoReplies !== "full")) ? "just a short reaction" : "your reaction, a caption and a sound"}.\nTheir routines: ${list ? `\n${list}` : "none. If they ask for something regular (\"every morning send me…\"), save it with routine_add."}\nWhen they ask you to stop or change something you do, change it with a tool (texting_pace, week_plans, pause_texts, routine_stop) in the same turn. Never promise a change you didn't make.`;
 }
 
 export function planSection(c: Doc<"creators">): string {
+  if (c.beta) return "# Their plan\nInvitation-only pilot. No card, no fee and no automatic conversion to a paid plan. Never direct them to checkout. They can use Deals if they ask. Pitches are drafts only. Only the creator can send emails.";
   const p = c.plan as { status: string; founding?: boolean; trialEndsAt?: number };
   const trial = p.trialEndsAt ? ` Trial ends ${new Intl.DateTimeFormat("en-US", { timeZone: c.timezone, month: "short", day: "numeric" }).format(p.trialEndsAt)}.` : "";
   return `# Their plan (the only money facts you may state)\nStatus: ${p.status}${p.founding ? " (founding seat)" : ""}.${trial} Price: ${planLineFor(entitlementsFor(p).tier)}`;

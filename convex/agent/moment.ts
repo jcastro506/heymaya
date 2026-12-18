@@ -13,15 +13,14 @@ import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
-import { REGISTRY, WATCH_MODEL_TOP } from "./registry";
+import { REGISTRY } from "./registry";
 import { buildPrefix, producedStamp } from "./context";
+import { creativeLine, possible, shootFields, shootView, unsupportedCopy } from "./filmable";
 import { critique, tooLong } from "./critic";
 import { judgeLadder } from "./guarded";
 import { deliverNow } from "../core/scheduler";
 import { bare, clipWords } from "../lib/clip";
-import { watchMedia } from "../integrations/gemini/client";
-import { storedMedia } from "./opinion";
-import { faultFetch, faultFor } from "../eval/faults";
+import { storedMedia, watchBytes } from "./opinion";
 
 export const MOMENT_SKILL = `If the plan in the prefix shows a film block HAPPENING NOW, you are the producer on set: read what they sent against that block's hook and shot list, say what is working and the one thing to get before they wrap, and skip the general idea-finding. Mark nothing as filmed yourself; their clip is the sign.
 
@@ -41,12 +40,11 @@ export const kindOfMedia = internalAction({
   handler: async (ctx, a): Promise<"screenshot" | "draft" | "scene" | "unknown"> => {
     const m = await ctx.runQuery(internal.agent.moment.messageFile, { messageId: a.messageId });
     if (!m?.fileId) return "unknown";
-    const file = await storedMedia(ctx as never, m.fileId, m.fileMime ?? "image/jpeg");
+    const file = await storedMedia(ctx, m.creatorId, m.fileId, m.fileMime ?? "image/jpeg");
     if (!file) return "unknown";
-    const fault = await faultFor(ctx, m.creatorId, "gemini", { purpose: "media_kind" }); // outage drill; null in production
-    const r = await watchMedia({ model: WATCH_MODEL_TOP, apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", prompt: sceneKindOf, media: file instanceof ArrayBuffer ? { bytes: file, mimeType: m.fileMime ?? "image/jpeg" } : { fileUri: file.fileUri, mimeType: m.fileMime ?? "video/mp4" }, resolution: "low", maxOutputTokens: 5, ...(fault ? { fetchImpl: faultFetch(fault) } : {}) });
-    if (r.usage) await ctx.runMutation(internal.core.costs.record, { creatorId: m.creatorId, vendor: "gemini", resource: WATCH_MODEL_TOP, purpose: "media_kind", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
-    const w = r.ok ? r.text.trim().toLowerCase() : "";
+    const r = await watchBytes(ctx, m.creatorId, "media_kind", file, m.fileMime ?? "image/jpeg", sceneKindOf, 256,
+      { format: "text", resolution: "low" });
+    const w = (r.text ?? "").trim().toLowerCase().replace(/^["']/, "");
     return w.startsWith("screenshot") ? "screenshot" : w.startsWith("draft") ? "draft" : w.startsWith("scene") ? "scene" : "unknown";
   },
 });
@@ -61,11 +59,19 @@ export const messageFile = internalQuery({
 
 /** An idea she gave them in chat, saved to their ideas so it's in the app too (2026-10-13). Never the same hook twice. */
 export const writeChatIdea = internalMutation({
-  args: { creatorId: v.id("creators"), hook: v.string(), why: v.string(), link: v.optional(v.string()), messageId: v.optional(v.id("messages")) },
+  args: { creatorId: v.id("creators"), hook: v.string(), why: v.string(), shoot: v.optional(v.object(shootFields)), link: v.optional(v.string()), messageId: v.optional(v.id("messages")) },
   handler: async (ctx, a): Promise<{ ok: boolean; id?: Id<"ideas">; body: string }> => {
-    const hook = a.hook.replace(/\s+/g, " ").trim().slice(0, 120);
+    const c = await ctx.db.get(a.creatorId);
+    const source = a.messageId ? await ctx.db.get(a.messageId) : null;
+    if (!c || (a.messageId && (!source || source.creatorId !== c._id || source.direction !== "in" || source.memoryExcludedAt || source.withdrawnAt)))
+      return { ok: false, body: "Only save ideas for their owner." };
+    const hook = creativeLine(a.hook, 140);
+    if (c.beta && (!a.shoot || !creativeLine(a.why,180) || unsupportedCopy(hook + " " + a.why)))
+      return { ok: false, body: "Include a complete shoot and a short grounded reason without metrics." };
+    if (a.shoot && !possible(a.shoot, c.creativePrefs))
+      return { ok: false, body: "The shoot needs three different shots, an optional step and effort within their camera and time limits." };
     if (hook.length < 6) return { ok: false, body: "say the idea in a few words" };
-    const have = ((await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(200)) as Doc<"ideas">[])
+    const have = ((await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).order("desc").take(200)) as Doc<"ideas">[])
       .find((x) => String((x.version as { hook?: string } | undefined)?.hook ?? "").trim().toLowerCase() === hook.toLowerCase());
     if (have) return { ok: true, id: have._id, body: "already in their ideas" };
     const link = a.link && /^https:\/\/(www\.|vm\.)?(tiktok|instagram)\.com\//i.test(a.link) ? a.link : undefined;
@@ -75,8 +81,9 @@ export const writeChatIdea = internalMutation({
       evidenceLinks: link ? [link] : [],
       fit: "yes",
       fitWhy: a.why.replace(/\s+/g, " ").trim().slice(0, 160) || "from your chat with Maya",
-      version: { hook, why: a.why.slice(0, 200) },
-      messageText: hook,
+      version: { hook, why: a.why.slice(0, 200), ...(a.shoot?.camera === "hands" ? { onScreenText: hook } : {}) },
+      ...(a.shoot ? shootView(a.shoot) : {}),
+      messageText: a.shoot ? "" : hook,
       status: "sent",
       newForYou: false,
       produced: { skillVersion: "chat-idea/1", model: "chat", thresholdsVersion: "n/a" },
@@ -126,11 +133,11 @@ export const run = internalAction({
     let scene: string | null = null;
     if (a.hasMedia && target.fileId) {
       await ctx.runAction(internal.core.telegram.react, { creatorId: creator._id, messageId: target._id, emoji: "👀" }).catch(() => undefined); // §21.5: she's looking
-      const file = await storedMedia(ctx as never, target.fileId, target.fileMime ?? "image/jpeg");
+      const file = await storedMedia(ctx, creator._id, target.fileId, target.fileMime ?? "image/jpeg");
       if (file) {
-        const r = await watchMedia({ model: WATCH_MODEL_TOP, apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", prompt: SCENE_PROMPT, media: file instanceof ArrayBuffer ? { bytes: file, mimeType: target.fileMime ?? "image/jpeg" } : { fileUri: file.fileUri, mimeType: target.fileMime ?? "video/mp4" }, resolution: "default", maxOutputTokens: 400 });
-        if (r.usage) await ctx.runMutation(internal.core.costs.record, { creatorId: creator._id, vendor: "gemini", resource: WATCH_MODEL_TOP, purpose: "scene_read", costUsd: r.usage.costUsd, promptTokens: r.usage.promptTokens, completionTokens: r.usage.outputTokens, costSource: "endpoint_table" });
-        scene = r.ok ? r.text.trim().slice(0, 900) : null;
+        const r = await watchBytes(ctx, creator._id, "scene_read", file, target.fileMime ?? "image/jpeg", SCENE_PROMPT, 600,
+          { format: "text" });
+        scene = r.text?.trim().slice(0,900) ?? null;
       }
     }
     const theirWords = target.body.replace(/^\(voice\)\s*/, "").trim();

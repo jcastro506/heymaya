@@ -1,10 +1,10 @@
 /**
  * The idea taste test: the operator rates ideas blind, and those ratings become the golden set.
  * Blind means blind (no source, no reasoning, no judge score before rating); nothing is readable or
- * writable without the ops token; a batch imports once; the score is arithmetic on the labels.
+ * writable outside a signed-in operator session; a batch imports once; the score is arithmetic on the labels.
  */
 import { convexTest } from "convex-test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
@@ -14,29 +14,38 @@ const account = { handles: { tiktok: "adinawilliamsss" }, summary: "Jersey City 
 const item = (source: "maya" | "baseline", text: string, wouldSend = 2) => ({ source, account, text, evidence: source === "maya" ? ["https://www.tiktok.com/@x/video/1"] : [], fitWhy: source === "maya" ? "her walking taste tests beat her normal" : null, judge: { corny: 0, generic: 0, flattering: 0, toolSpeak: 0, specific: 3, wouldSend, note: "", model: "m" }, batch: "fw-test-1" });
 const items = [item("maya", "rate the three closest cafes to the PATH, one take each"), item("baseline", "Try a day-in-my-life vlog!", 1), item("maya", "the $4 vs $9 latte blind test on Newark Ave"), item("baseline", "Share your top 5 coffee tips", 3)];
 
-let before: string | undefined;
-beforeEach(() => { before = process.env.OPS_TOKEN; process.env.OPS_TOKEN = "tok"; });
-afterEach(() => { if (before === undefined) delete process.env.OPS_TOKEN; else process.env.OPS_TOKEN = before; });
+const operator = { subject: "user_editor", issuer: "https://identity.example.test" };
+beforeEach(() => {
+  vi.stubEnv("CLERK_JWT_ISSUER_DOMAIN", operator.issuer);
+  vi.stubEnv("MAYA_OPERATOR_SUBJECTS", "user_b, " + operator.subject);
+});
+afterEach(() => vi.unstubAllEnvs());
 
 describe("idea taste test", () => {
-  it("fails closed: no token, a wrong token, or no OPS_TOKEN on the deployment reads and writes nothing", async () => {
+  it("requires a signed-in allowlisted subject at the configured issuer for every read and write", async () => {
     const t = convexTest(schema, modules);
     await t.mutation(internal.eval.ideaTaste.importItems, { batch: "fw-test-1", items });
-    expect(await t.query(api.eval.ideaTaste.next, { token: "nope" })).toBeNull();
-    expect(await t.query(api.eval.ideaTaste.results, { token: "" })).toBeNull();
-    const first = (await t.query(api.eval.ideaTaste.next, { token: "tok" }))!.item!;
-    expect(await t.mutation(api.eval.ideaTaste.rate, { token: "nope", id: first.id as never, wouldFilm: true, flags: [] })).toEqual({ ok: false });
-    delete process.env.OPS_TOKEN;
-    expect(await t.query(api.eval.ideaTaste.next, { token: "tok" })).toBeNull();
+    const editor = t.withIdentity(operator);
+    const first = (await editor.query(api.eval.ideaTaste.next, {}))!.item!;
+    vi.stubEnv("OPS_TOKEN", "retired");
+    for (const reader of [t, t.withIdentity({...operator, subject: "user_edit"}),
+        t.withIdentity({...operator, issuer: "https://different.example.test"})]) {
+      expect(await reader.query(api.eval.ideaTaste.next, {})).toBeNull();
+      expect(await reader.query(api.eval.ideaTaste.results, {})).toBeNull();
+      expect(await reader.mutation(api.eval.ideaTaste.rate,
+        { id: first.id as never, wouldFilm: true, flags: [] })).toEqual({ ok: false });
+    }
+    vi.stubEnv("MAYA_OPERATOR_SUBJECTS", undefined);
+    expect(await editor.query(api.eval.ideaTaste.next, {})).toBeNull();
     expect(await t.run((ctx) => ctx.db.query("evalLabels").collect())).toHaveLength(0);
   });
 
   it("is blind: the next idea never says who wrote it, why, or what the judge thought", async () => {
     const t = convexTest(schema, modules);
     await t.mutation(internal.eval.ideaTaste.importItems, { batch: "fw-test-1", items });
-    const n = (await t.query(api.eval.ideaTaste.next, { token: "tok" }))!;
+    const n = (await t.withIdentity(operator).query(api.eval.ideaTaste.next, {}))!;
     expect(n).toMatchObject({ done: false, rated: 0, total: 4, flags: FLAGS });
-    expect(Object.keys(n.item!).sort()).toEqual(["account", "evidence", "id", "text"]);
+    expect(Object.keys(n.item!).sort()).toEqual(["account", "id", "text"]);
     expect(JSON.stringify(n)).not.toMatch(/baseline|maya"|fitWhy|wouldSend|beat her normal/);
   });
 
@@ -46,14 +55,15 @@ describe("idea taste test", () => {
     expect((await t.mutation(internal.eval.ideaTaste.importItems, { batch: "fw-test-1", items })).imported).toBe(0);
     const seen: string[] = [];
     for (let i = 0; i < 4; i++) {
-      const n = (await t.query(api.eval.ideaTaste.next, { token: "tok" }))!;
+      const n = (await t.withIdentity(operator).query(api.eval.ideaTaste.next, {}))!;
       seen.push(n.item!.text);
       const mine = items.find((x) => x.text === n.item!.text)!;
-      await t.mutation(api.eval.ideaTaste.rate, { token: "tok", id: n.item!.id as never, wouldFilm: mine.source === "maya", flags: mine.source === "maya" ? [] : ["generic", "made up flag"], note: "n" });
+      await t.withIdentity(operator).mutation(api.eval.ideaTaste.rate, { id: n.item!.id as never, wouldFilm: mine.source === "maya", flags: mine.source === "maya" ? [] : ["generic", "made up flag"], note: "n" });
     }
     expect(new Set(seen).size).toBe(4);
-    expect(await t.query(api.eval.ideaTaste.next, { token: "tok" })).toMatchObject({ done: true, rated: 4, item: null });
-    const r = (await t.query(api.eval.ideaTaste.results, { token: "tok" }))!;
+    expect(await t.withIdentity(operator).query(api.eval.ideaTaste.next, {})).toMatchObject({ done: true, rated: 4, item: null });
+    const r = (await t.withIdentity(operator).query(api.eval.ideaTaste.results, {}))!;
+    expect(r).not.toHaveProperty("rows");
     expect(r.maya).toMatchObject({ rated: 2, wouldFilmPct: 100, cleanPct: 100, judgeAgreesPct: 100 });
     expect(r.baseline).toMatchObject({ rated: 2, wouldFilmPct: 0, cleanPct: 0 });
     expect(r.baseline.flags.generic).toBe(100);
@@ -61,6 +71,20 @@ describe("idea taste test", () => {
     const labels = await t.run((ctx) => ctx.db.query("evalLabels").collect());
     expect(labels.every((l) => (l.flags ?? []).every((f) => (FLAGS as readonly string[]).includes(f)))).toBe(true);
     expect(await t.query(internal.eval.ideaTaste.exportLabels, {})).toHaveLength(4);
+  });
+
+  it("does not expose historical messages, scores, links or another reviewer’s notes", async () => {
+    const t = convexTest(schema, modules);
+    const editor = t.withIdentity(operator);
+    await t.run(ctx => ctx.db.insert("evalRuns", {suite:"idea_taste", skill:"idea", text:"private",
+      checks:[], pass:true, trace:{batch:"old", source:"maya"}, at:Date.now()}));
+    expect(await editor.query(api.eval.ideaTaste.next, {})).toMatchObject({total:0, item:null});
+    await t.mutation(internal.eval.ideaTaste.importItems, { batch:"fw-test-1", items });
+    const first = (await editor.query(api.eval.ideaTaste.next, {}))!.item!;
+    const input = {id:first.id as never,wouldFilm:true,flags:[],note:"reviewer secret"};
+    expect(await editor.mutation(api.eval.ideaTaste.rate, input)).toEqual({ok:true});
+    expect(await editor.mutation(api.eval.ideaTaste.rate, input)).toEqual({ok:false});
+    expect(JSON.stringify(await editor.query(api.eval.ideaTaste.results,{}))).not.toMatch(/reviewer secret|private|tiktok.com/);
   });
 
   it("scoreOf is plain arithmetic", () => {

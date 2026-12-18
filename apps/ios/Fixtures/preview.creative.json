@@ -1,0 +1,17 @@
+{
+  "revision": 1797372000000,
+  "minutes": 10,
+  "search": {
+    "revision": 0, "choice": "auto", "automatic": "US",
+    "choices": [
+      {"id":"AU","label":"Australia"},{"id":"CA","label":"Canada"},
+      {"id":"GB","label":"United Kingdom"},{"id":"US","label":"United States"}
+    ]
+  },
+  "camera": "hands",
+  "entries": [
+    {"id":"rule-a","kind":"rule","source":"stated","at":1797372000000,"text":"Keep the street and the number on my door out of frame."},
+    {"id":"note-a","kind":"note","source":"summary","at":1797142000000,"text":"Usually films after work."},
+    {"id":"record-a","kind":"record","source":"inferred","at":1797100000000,"text":"In one post you cut the question and kept the first line."}
+  ]
+}

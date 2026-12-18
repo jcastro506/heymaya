@@ -5,7 +5,7 @@
  *
  *   - about PIPELINE.inFlight brands in progress at once; up to PIPELINE.newPerWeek new ones a week, each with a
  *     verified contact and a drafted first pitch;
- *   - follow-ups drafted when they fall due (5 days after the pitch was opened in Gmail, then 7 more), and the
+ *   - follow-ups drafted when they fall due (5 days after they confirm sending the pitch, then 7 more), and the
  *     brand closed quietly after the second (delivery.closeNoResponse);
  *   - one text a week, written by code: the pitches ready to send, each a link that opens it in their Gmail.
  *
@@ -23,7 +23,7 @@ import { investigate } from "../agent/investigate";
 import { spreadDelays, HOURLY_SPREAD_MS } from "../core/fanout";
 import { CLOSED, Draft, MAX_FOLLOW_UPS, Opportunity, PARTNERSHIP_SKILL } from "./contracts";
 import { PITCH_PLAYBOOK } from "./pitch";
-import { partnershipsOpen } from "./store";
+import { partnershipsOpen, profile } from "./store";
 import { sendPageUrl } from "./drafts";
 import { dayKeyInZone } from "../core/cadence";
 import { clip } from "../lib/clip";
@@ -33,7 +33,7 @@ const D = 86_400_000;
 export const PIPELINE = {
   inFlight: 6,
   newPerWeek: 3,
-  /** After the pitch is opened in Gmail; then FOLLOW_UP_AGAIN_DAYS after each follow-up. */
+  /** After they report sending the pitch; then FOLLOW_UP_AGAIN_DAYS after each follow-up. */
   followUpDays: 5,
   followUpAgainDays: 7,
 } as const;
@@ -45,7 +45,7 @@ Steps, within the budget:
 2. New brands, up to the number given: start from partnership_leads. Skip anything in progress, closed, or excluded. For each that genuinely fits them: find a real contact (partnership_research: the brand's own site or official profile, never a guessed address), save it (partnership_update save, with the evidence), then draft the first pitch (partnership_draft).
 3. Stop. Your final answer is one line of JSON: {"done": "≤120 chars, what you did"}. Code tells them; you don't write to them.`;
 
-/** Pure: the opportunities whose follow-up is due: opened in Gmail, no reply since, under the cap, time come. */
+/** Pure: the opportunities whose follow-up is due: confirmed sent, no reply since, under the cap, time come. */
 export function dueFollowUps(opps: Array<{ id: string; brand: string; status: string; followUpAt?: number; followUpCount: number; lastOutboundAt?: number; lastInboundAt?: number }>, now: number): Array<{ id: string; brand: string }> {
   return opps.filter((o) => o.status === "contacted" && o.followUpAt !== undefined && o.followUpAt <= now && o.followUpCount < MAX_FOLLOW_UPS && o.lastOutboundAt !== undefined && (!o.lastInboundAt || o.lastInboundAt < o.lastOutboundAt)).map((o) => ({ id: o.id, brand: o.brand }));
 }
@@ -55,7 +55,7 @@ export function readyText(drafts: Array<{ brand: string; link: string; followUp:
   if (!drafts.length) return null;
   const fresh = drafts.filter((d) => !d.followUp), follow = drafts.filter((d) => d.followUp);
   const head = [fresh.length ? `${fresh.length} new pitch${fresh.length > 1 ? "es" : ""} ready${fresh.length ? `: ${fresh.map((d) => d.brand).join(", ")}` : ""}` : "", follow.length ? `${follow.length} follow-up${follow.length > 1 ? "s" : ""} ready (${follow.map((d) => d.brand).join(", ")})` : ""].filter(Boolean).join(", and ");
-  return [`${head}. each one opens in your gmail, written and addressed. read it over and hit send:`, drafts.map((d) => `${d.brand}: ${d.link}`).join("\n"), "tell me which ones you send, and when anyone replies."].join("\n---\n");
+  return [`${head}. review your drafts, then choose your mail app.`, drafts.map((d) => `${d.brand}: ${d.link}`).join("\n"), "tell me which ones you send, and when anyone replies."].join("\n---\n");
 }
 
 export const inputs = internalQuery({
@@ -63,14 +63,14 @@ export const inputs = internalQuery({
   handler: async (ctx, a): Promise<{ ok: false; reason: string } | { ok: true; consent: Id<"messages">; timezone: string; open: Array<{ id: string; brand: string; status: string }>; due: Array<{ id: string; brand: string }> }> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return { ok: false, reason: "creator not found" };
-    if (!c.dealPipeline) return { ok: false, reason: "pipeline not on" };
+    if (c.beta || !c.dealPipeline) return { ok: false, reason: "pipeline not on" };
     if (!partnershipsOpen(c)) return { ok: false, reason: "partnerships not on their plan" };
     const p = (await ctx.db.query("partnershipProfiles").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).unique()) as Doc<"partnershipProfiles"> | null;
     if ((p?.data as { paused?: boolean } | undefined)?.paused) return { ok: false, reason: "partnerships paused" };
     const rows = (await ctx.db.query("partnershipOpportunities").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).take(300)) as Doc<"partnershipOpportunities">[];
     const opps = rows.map((r) => ({ id: String(r._id), ...(Opportunity.safeParse(r.data).success ? Opportunity.parse(r.data) : null) })).filter((o): o is { id: string } & ReturnType<typeof Opportunity.parse> => Boolean((o as { brand?: string }).brand));
     const open = opps.filter((o) => !CLOSED.has(o.status));
-    return { ok: true, consent: c.dealPipeline.messageId, timezone: c.timezone, open: open.map((o) => ({ id: o.id, brand: o.brand, status: o.status })), due: dueFollowUps(open.map((o) => ({ id: o.id, brand: o.brand, status: o.status, followUpAt: o.followUpAt, followUpCount: o.followUpCount, lastOutboundAt: o.lastOutboundAt, lastInboundAt: o.lastInboundAt })), a.now) };
+    return { ok: true, consent: c.dealPipeline.messageId, timezone: c.timezone, open: open.map((o) => ({ id: o.id, brand: o.brand, status: o.status })), due: dueFollowUps(open.map((o) => ({ id: o.id, brand: o.brand, status: o.status, followUpAt: o.followUpAt, followUpCount: o.followUpCount, lastOutboundAt: Math.max(o.lastOutboundAt??0, o.reportedSentAt??0) || undefined, lastInboundAt: o.lastInboundAt })), a.now) };
   },
 });
 
@@ -148,34 +148,33 @@ export const setConsent = internalMutation({
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     const m = (await ctx.db.get(a.messageId)) as Doc<"messages"> | null;
     if (!c || !m || m.creatorId !== a.creatorId || m.direction !== "in") return { ok: false, body: "only in answer to their own message" };
+    if (c.beta) return { ok:false, body:"Weekly pitches are off. Use Deals to choose whether to check for opportunities." };
     if (a.on && !partnershipsOpen(c)) return { ok: false, body: "brand deals aren't on their plan" };
     await ctx.db.patch(a.creatorId, { dealPipeline: a.on ? { messageId: a.messageId, at: Date.now() } : undefined, updatedAt: Date.now() });
     return { ok: true, body: a.on ? `on: each week you find up to ${PIPELINE.newPerWeek} new brands, keep about ${PIPELINE.inFlight} going, and draft pitches and follow-ups they send from their Gmail. you never send.` : "off: no more weekly pitches; what's in progress stays in Deals" };
   },
 });
 
-/**
- * The send page's "Open in Gmail" (app/m/[code]): the pitch is on its way out, so the brand is contacted and the
- * follow-up clock starts. Opening a follow-up counts it. Idempotent per draft. They may still not send; the worst
- * case is a follow-up drafted for one they didn't, which they simply don't send.
- */
+/** A composer handoff proves neither submission nor a reply. It can only
+ * stamp the draft. A creator report or provider receipt moves the deal. */
 export const opened = mutation({
   args: { code: v.string() },
-  handler: async (ctx, a): Promise<{ ok: boolean }> => {
+  handler: async (ctx, a): Promise<{ ok: boolean; available?: boolean }> => {
     if (!/^[a-f0-9]{24}$/.test(a.code)) return { ok: false };
     const row = (await ctx.db.query("partnershipDrafts").withIndex("by_share_code", (q) => q.eq("shareCode", a.code)).unique()) as Doc<"partnershipDrafts"> | null;
     if (!row) return { ok: false };
     const d = Draft.safeParse(row.data);
-    // Opened once counts once. Status stays "draft": "approved" is what the Gmail sender acts on (delivery.ts), and
-    // she never sends; they do, from their own Gmail.
-    if (!d.success || d.data.channel !== "email" || d.data.status !== "draft" || d.data.openedAt) return { ok: false };
+    const c = await ctx.db.get(row.creatorId);
+    if (!c || c.beta || !partnershipsOpen(c) || (await profile(ctx,c._id)).data.paused) return {ok:false};
+    if (!d.success || d.data.channel !== "email" || d.data.status !== "draft") return { ok: false };
     const opp = (await ctx.db.get(row.opportunityId)) as Doc<"partnershipOpportunities"> | null;
     const o = opp ? Opportunity.safeParse(opp.data) : null;
-    if (!opp || !o?.success || CLOSED.has(o.data.status)) return { ok: false };
     const now = Date.now();
-    const followUp = o.data.status === "contacted" && o.data.lastOutboundAt !== undefined;
+    if (!opp || opp.creatorId!==row.creatorId || !o?.success || CLOSED.has(o.data.status) ||
+      (o.data.deadline!==undefined && o.data.deadline<=now) || d.data.createdAt>now || now-d.data.createdAt>=14*D) return {ok:false};
+    if (d.data.recipient!==o.data.contactEmail || o.data.route!=="email") return {ok:false};
+    if (d.data.openedAt!==undefined) return {ok:false, available:true};
     await ctx.db.patch(row._id, { data: Draft.parse({ ...d.data, openedAt: now }), updatedAt: now });
-    await ctx.db.patch(opp._id, { data: Opportunity.parse({ ...o.data, status: "contacted", lastOutboundAt: now, followUpBasis: "no_reply", followUpCount: followUp ? o.data.followUpCount + 1 : 0, followUpAt: now + (followUp ? PIPELINE.followUpAgainDays : PIPELINE.followUpDays) * D }), updatedAt: now });
-    return { ok: true };
+    return { ok:true, available:true };
   },
 });

@@ -229,18 +229,18 @@ export default function SettingsPage() {
 
       <section className="flex flex-col gap-2 text-sm">
         <h2 className="text-sm uppercase tracking-wide opacity-50">Your data</h2>
-        <p className="opacity-70">Everything she keeps about you, as one file. Take it any time.</p>
+        <p className="opacity-70">Get a JSON copy of your profile, ideas, saved advice, available messages and settings. Files and sign-in details are excluded.</p>
         <a className="underline self-start" href="/api/account/export">download my export</a>
         <details className="mt-2">
           <summary className="cursor-pointer opacity-70">Delete my account</summary>
           <div className="mt-2 flex flex-col gap-2">
-            <p className="opacity-70">This deletes everything: your posts as she read them, every idea, every message, calendar fields, notes, and the Telegram pairing. Not undoable. Download the export first if you want it.</p>
+            <p className="opacity-70">This stops messages, cancels any subscription and removes your Maya account, projects, messages and files. It can’t be undone. Payment records and the messages on your phone may remain. Download a copy first if you want one.</p>
             <div className="flex gap-2">
               <input className="input flex-1" placeholder="type DELETE" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} />
               <button className="btn" disabled={confirmText.trim().toUpperCase() !== "DELETE" || deleting} onClick={async () => {
                 setDeleting(true);
                 const r = await fetch("/api/account/delete", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: confirmText }) }).then((x) => x.json()).catch(() => ({ ok: false, reason: "network" }));
-                if (r.ok) window.location.href = "/?deleted=1";
+                if (r.ok) window.location.href = r.rowsGone ? "/?deleted=1" : "/?deletion-requested=1";
                 else { setDeleteNote(r.reason ?? "couldn't delete"); setDeleting(false); }
               }}>{deleting ? "deleting…" : "delete everything"}</button>
             </div>

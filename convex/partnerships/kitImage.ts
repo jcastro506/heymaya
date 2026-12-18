@@ -80,7 +80,7 @@ export const kitImageInputs = internalQuery({
 
 async function look(ctx: Parameters<typeof watchBytes>[0], creatorId: Id<"creators">, fileId: Id<"_storage">, mime: string, purpose: string, fake: string | null): Promise<Read | null> {
   if (fake) return parseJson<Read>(fake);
-  const bytes = await storedMedia(ctx, fileId, mime);
+  const bytes = await storedMedia(ctx, creatorId, fileId, mime);
   if (!bytes) return null;
   const r = await watchBytes(ctx, creatorId, purpose, bytes, mime, KIT_IMAGE_PROMPT, 500);
   return r.text ? parseJson<Read>(r.text) : null;

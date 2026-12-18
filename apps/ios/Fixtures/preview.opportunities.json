@@ -1,0 +1,100 @@
+{
+  "unlocked": true,
+  "tier": "partner",
+  "unlockTier": "partner",
+  "unlockPriceUsd": 0,
+  "teaser": {
+    "paidPostsInLane": 0,
+    "accountsPaid": 0,
+    "days": 30
+  },
+  "brandsInLane": [],
+  "opportunities": [],
+  "pilot": {
+    "owner": "preview",
+    "revision": 2,
+    "cadence": "off",
+    "topic": "outdoors",
+    "studio": "none",
+    "topics": [
+      {
+        "key": "video",
+        "title": "Product videos"
+      },
+      {
+        "key": "food",
+        "title": "Food & recipes"
+      },
+      {
+        "key": "outdoors",
+        "title": "Camping & outdoors"
+      },
+      {
+        "key": "home",
+        "title": "Home & tech"
+      },
+      {
+        "key": "fashion",
+        "title": "Fashion"
+      },
+      {
+        "key": "beauty",
+        "title": "Beauty"
+      },
+      {
+        "key": "fitness",
+        "title": "Fitness"
+      },
+      {
+        "key": "gaming",
+        "title": "Gaming"
+      }
+    ],
+    "feesOnly": false,
+    "feesLocked": false,
+    "canSchedule": true,
+    "enabled": true,
+    "dueAt": null,
+    "pendingUntil": null,
+    "completedAt": 1797336000001,
+    "paused": false,
+    "unavailable": 0,
+    "footer": null,
+    "cards": [
+      {
+        "key": "coody",
+        "brand": "Coody",
+        "route": "inquiry",
+        "kind": "Cold inquiry",
+        "state": "new",
+        "saved": false,
+        "fit": "You chose camping & outdoors. Film a campsite before sunset, the one setup step that usually slows you down and the finished space.",
+        "verified": "Coody publishes a contact for creator inquiries and asks for an audience description.",
+        "missing": "No confirmed brief, budget or eligibility. Their affiliate program is separate.",
+        "next": "Describe who your videos are for. Ask whether they’re commissioning videos before promising anything.",
+        "source": "coody.us",
+        "checkedAt": 1797336000001,
+        "expiresAt": 1797422400001,
+        "valid": true
+      },
+      {
+        "key": "soona",
+        "brand": "soona",
+        "route": "application",
+        "kind": "Paid video work",
+        "state": "new",
+        "saved": false,
+        "fit": "They evaluate sample videos, so you can start before you’ve built a following. Film a campsite before sunset, the one setup step that usually slows you down and the finished space.",
+        "verified": "US creators can apply to the talent network with 3–6 video samples. Approved creators can apply for paid campaigns.",
+        "missing": "Check US eligibility and your sample count. There’s no assigned job, guaranteed rate or confirmed acceptance.",
+        "next": "Start with one sample using something you own. If you have three strong examples, compare them with the guide.",
+        "source": "support.soona.co",
+        "checkedAt": 1797336000001,
+        "expiresAt": 1797422400001,
+        "valid": true
+      }
+    ],
+    "history": [],
+    "sightings": []
+  }
+}

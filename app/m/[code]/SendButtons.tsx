@@ -1,35 +1,112 @@
 "use client";
-import { useEffect } from "react";
+import { useState } from "react";
 import { recordPitchOpened } from "@/lib/pitchOpened";
 
-const q = (s: string) => encodeURIComponent(s);
+const blankGmail = "https://mail.google.com/mail/?view=cm&fs=1";
 
-/** Pure: Gmail's compose for this email, per device: the app on iPhone, Gmail via a mail link on Android, Gmail on the web elsewhere. */
-export function gmailLinks(to: string, subject: string, body: string) {
-  return {
-    ios: `googlegmail:///co?to=${q(to)}&subject=${q(subject)}&body=${q(body)}`,
-    android: `mailto:${to}?subject=${q(subject)}&body=${q(body)}`,
-    web: `https://mail.google.com/mail/?view=cm&fs=1&to=${q(to)}&su=${q(subject)}&body=${q(body)}`,
-  };
+/** No address, draft, token or subject ever becomes a webmail query string.
+ * The system mail handler can prefill the reviewed draft after a tap. */
+export function mailLink(to: string, subject: string, body: string): string | null {
+  if (
+    !/^[a-z0-9+._-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(to) ||
+    /[\r\n\u2028\u2029]/.test(subject) ||
+    !subject.trim() ||
+    !body.trim()
+  )
+    return null;
+  try {
+    const link =
+      "mailto:" +
+      encodeURIComponent(to).replace(/%40/g, "@") +
+      "?subject=" +
+      encodeURIComponent(subject) +
+      "&body=" +
+      encodeURIComponent(body);
+    return link.length <= 2000 ? link : null;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Opens the email in Gmail the moment the page loads (operator, 2026-10-12: "it should just open up with the full
- * email loaded in their Gmail"). On an iPhone without the Gmail app, it falls through to Gmail on the web. The one
- * button is there only if the phone asks first or blocks the jump.
- */
 export function OpenInGmail({ to, subject, body, code }: { to: string; subject: string; body: string; code: string }) {
-  const links = gmailLinks(to, subject, body);
-  const go = async () => {
-    await recordPitchOpened(code);
-    const ua = navigator.userAgent;
-    if (/iPhone|iPad|iPod/i.test(ua)) {
-      window.location.href = links.ios;
-      // No Gmail app: the page is still showing a moment later, so open Gmail on the web instead.
-      setTimeout(() => { if (!document.hidden) window.location.href = links.web; }, 1500);
-    } else if (/Android/i.test(ua)) window.location.href = links.android;
-    else window.location.href = links.web;
-  };
-  useEffect(() => { void go(); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on arrival: the whole point of the link
-  return <button type="button" className="send-primary" onClick={() => void go()}>Open in Gmail</button>;
+  const [title, setTitle] = useState(subject);
+  const [text, setText] = useState(body);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ready = !!text.trim() && !!title.trim() && !busy;
+
+  async function handoff() {
+    if (!ready) return;
+    const link = mailLink(to, title, text);
+    if (!link) {
+      setNote("This draft won’t fit in an email link. Copy it into your email app.");
+      return;
+    }
+    setBusy(true);
+    setNote("Checking the draft…");
+    try {
+      if (!(await recordPitchOpened(code))) {
+        setNote("Couldn't verify this draft. Check your connection or ask Maya for a fresh link.");
+        return;
+      }
+      setNote("If nothing opens, copy the text into your email app. You choose when to send.");
+      window.location.assign(link);
+    } catch {
+      setNote("Couldn't open a mail app. Copy the text into Gmail instead.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNote(label + " copied. You can paste it into your email app.");
+    } catch {
+      setNote("Select the text and copy it manually.");
+    }
+  }
+
+  return (
+    <>
+      <div className="send-card">
+        <div className="send-row">
+          <span>To</span>
+          <strong>{to}</strong>
+          <button type="button" className="send-copy" onClick={() => void copy(to, "Address")}>
+            Copy address
+          </button>
+        </div>
+        <label>
+          Subject
+          <input disabled={busy} maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <button type="button" className="send-copy" onClick={() => void copy(title, "Subject")}>
+          Copy subject
+        </button>
+        <label>
+          Message
+          <textarea disabled={busy} maxLength={12000} value={text} onChange={(e) => setText(e.target.value)} rows={10} />
+        </label>
+        <button type="button" className="send-copy send-copy-wide" onClick={() => void copy(text, "Message")}>
+          Copy message
+        </button>
+      </div>
+      <p className="send-foot">
+        Edits stay here until you copy or open the draft. Your mail app opens Gmail if it’s your default. Prefer Gmail in a
+        browser? Open a blank draft and paste the details.
+      </p>
+      <div className="send-buttons">
+        <button type="button" disabled={!ready} className="send-primary" onClick={() => void handoff()}>
+          Open email draft
+        </button>
+        <a className="send-secondary" href={blankGmail} target="_blank" rel="noreferrer">
+          Open blank Gmail
+        </a>
+      </div>
+      <p className="send-help" role="status">
+        {note}
+      </p>
+    </>
+  );
 }

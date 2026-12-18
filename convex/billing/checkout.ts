@@ -9,6 +9,7 @@ import { v } from "convex/values";
 import { action, internalQuery } from "../_generated/server";
 import { api, internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
+import { needsInvite } from "../onboarding/access";
 import { creatorForIdentity } from "../core/identity";
 import { getStripe, priceIdFor, TRIAL_DAYS } from "./stripe";
 import { planSwitchConfigId } from "./portal";
@@ -26,9 +27,9 @@ export function planChange(current: { tier?: string; status: string; subscriptio
 
 export const meForBilling = internalQuery({
   args: {},
-  handler: async (ctx): Promise<Pick<Doc<"creators">, "_id" | "email" | "plan"> | null> => {
+  handler: async (ctx): Promise<(Pick<Doc<"creators">, "_id" | "email" | "plan"> & { pilot: boolean }) | null> => {
     const c = await creatorForIdentity(ctx);
-    return c ? { _id: c._id, email: c.email, plan: c.plan } : null;
+    return c ? { pilot: Boolean(c.beta) || await needsInvite(ctx, c), _id: c._id, email: c.email, plan: c.plan } : null;
   },
 });
 
@@ -37,6 +38,7 @@ export const createCheckout = action({
   handler: async (ctx, a): Promise<{ ok: true; url: string } | { ok: false; reason: string }> => {
     const me = await ctx.runQuery(internal.billing.checkout.meForBilling, {});
     if (!me) return { ok: false, reason: "no account" };
+    if (me.pilot) return { ok: false, reason: "the pilot does not use checkout" };
     if (me.plan.stripeSubscriptionId && (me.plan.status === "active" || me.plan.status === "trialing")) return { ok: false, reason: "already subscribed" };
     const stripe = getStripe();
     let customerId = me.plan.stripeCustomerId;
@@ -76,6 +78,7 @@ export const openPortal = action({
   handler: async (ctx, a): Promise<{ ok: true; url: string } | { ok: false; reason: string }> => {
     const me = await ctx.runQuery(internal.billing.checkout.meForBilling, {});
     if (!me) return { ok: false, reason: "no account" };
+    if (me.pilot && !me.plan.stripeCustomerId) return { ok: false, reason: "the pilot does not use checkout" };
     if (!me.plan.stripeCustomerId) return { ok: false, reason: "no billing yet" };
     const appUrl = process.env.APP_URL ?? "http://localhost:3000";
     const stripe = getStripe();
@@ -96,6 +99,7 @@ export const changePlan = action({
   handler: async (ctx, a): Promise<{ ok: true; url: string } | { ok: false; reason: string }> => {
     const me = await ctx.runQuery(internal.billing.checkout.meForBilling, {});
     if (!me) return { ok: false, reason: "no account" };
+    if (me.pilot) return { ok: false, reason: "the pilot does not use checkout" };
     const step = planChange({ tier: me.plan.tier, status: me.plan.status, subscriptionId: me.plan.stripeSubscriptionId }, a.tier);
     if (step.kind === "same") return { ok: false, reason: "you're already on that plan" };
     const appUrl = process.env.APP_URL ?? "http://localhost:3000";

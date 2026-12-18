@@ -1,0 +1,43 @@
+// Private to the generated native test stack. Deny by default, including redirects.
+import { CLOUD, ISSUER, LINE, RUN, SENDER, SITE } from "./qaNativeConfig";
+
+function reject(): never { throw Error("Request refused outside the native rehearsal"); }
+
+export function assertRun(run: string) {
+  if (run !== RUN || process.env.CONVEX_CLOUD_URL !== CLOUD || process.env.CONVEX_SITE_URL !== SITE) reject();
+}
+
+export function assertLocal() {
+  const e = process.env;
+  assertRun(e.MAYA_NATIVE_RUN ?? "");
+  if (e.ENVIRONMENT_NAME !== "local" || e.MAYA_QA_ONLY !== "1" || e.EVAL_FAKES !== "1" ||
+      e.CLERK_JWT_ISSUER_DOMAIN !== ISSUER || e.MODEL_FAKE !== "1" || e.OPENROUTER_API_KEY !== "fixture" ||
+      e.SCRAPE_FIXTURES !== "spec" || e.LINQ_API_KEY !== "fake-linq" || e.LINQ_BASE_URL !== SITE + "/fake/linq" ||
+      e.LINQ_LINE_NUMBER !== LINE || !/^whsec_[A-Za-z0-9+/]{43}=$/.test(e.LINQ_WEBHOOK_SECRET ?? "") ||
+      e.CLAW_API_KEY || e.TELEGRAM_BOT_TOKEN || e.CLERK_SECRET_KEY || e.STRIPE_SECRET_KEY || e.GOOGLE_CLIENT_SECRET ||
+      e.ZERNIO_API_KEY || e.SCRAPE_CREATORS_API_KEY || e.GEMINI_API_KEY || e.PARTNERSHIP_EMAIL_SEND_ENABLED) reject();
+}
+
+export const nativeFetch: typeof fetch = async (target, init) => {
+  assertLocal();
+  if (typeof target !== "string" || init?.method !== "POST") reject();
+  const headers = new Headers(init.headers);
+  const chat = SITE + "/fake/linq/v3/chats/fchat" + SENDER.substring(1);
+  const body = init.body;
+  if (target === SITE + "/linq/webhook") {
+    if (typeof body !== "string" || !headers.has("webhook-signature") || headers.has("authorization")) reject();
+    const event = JSON.parse(body);
+    if (event.event_type !== "message.received" || event.data?.sender_handle?.handle !== SENDER ||
+        event.data?.chat?.id !== "fchat" + SENDER.substring(1) || event.data?.parts?.length !== 1 ||
+        event.data.parts[0].type !== "text" || !/^(STOP|my scratched blue mug|hey Maya! 👋 \(code [A-Z0-9]{6}\))$/.test(event.data.parts[0].value)) reject();
+  } else {
+    if (headers.get("authorization") !== "Bearer fake-linq") reject();
+    if (target === SITE + "/fake/linq/v3/messages") {
+      if (typeof body !== "string") reject();
+      const data = JSON.parse(body);
+      if (data.from || !Array.isArray(data.to) || data.to.length !== 1 || data.to[0] !== SENDER ||
+          data.message?.parts?.length !== 1 || data.message.parts[0].type !== "text") reject();
+    } else if (body != null || (target !== chat + "/typing" && target !== chat + "/share_contact_card")) reject();
+  }
+  return globalThis.fetch(target, { method: "POST", headers, body, redirect: "error" });
+};

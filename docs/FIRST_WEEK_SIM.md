@@ -75,39 +75,19 @@ and **not** `SCRAPE_FIXTURES` (fixtures cost 0 credits but read fake accounts).
 
 ## Cost and time
 
-**The default run's estimate: 839 credits** (8 creators: 100 each for the five single-platform
-subjects, 113 each for the three on both), **bounded by the 600-credit ceiling, so the default run
-needs 600.** `estimateCredits` in the module is the formula; `eval/firstWeek:estimate` prints it for any
-handles and knobs.
+The default TikTok run has five subjects. The December 17 estimator budgets 82 credits each or **410 credits** total. Use `eval/firstWeek:estimate` with the actual handles and options to recheck it. The model and storage charges are separate.
 
-**`start` refuses to begin, with a named reason, before creating anyone**, when a fresh
-`reads/read` `vendor.credits` balance is below what the run may spend (`min(estimate, maxCredits)`), or
-when the balance can't be read at all (it does not start blind). Credits are nearly exhausted right now:
-check `estimate`, then lower `maxCredits`, pass fewer `handles`, or top up. For example, 3 creators
-(one TikTok, one Instagram, one both) with `"days": 7` estimate 313 credits.
-
-**ScrapeCreators credits (the ceiling: 600 for the run, checked before every step, fleet-wide).**
-Catalogue reads and search pages are 1 credit; `post.info` (the watch pass, and any post she looks at
-closely) is 10. The catalogue read is capped for the simulation (`watchCap` 2 watched posts, not 40;
-`transcriptCap` 6, not 40) — that cap is the difference between ~60 and ~450 credits per signup.
-
-| Per creator (defaults) | Credits |
+| Per subject | Estimated credits |
 |---|---|
-| Account-type check (profile per platform) | 1–2 |
-| Catalogue: posts (popular + latest per platform) | 2–4 |
-| Transcripts (≤ 6) | ≤ 6 |
-| Watched posts (≤ 2 × `post.info`) | ≤ 20 |
-| Admired suggestions (profile/reels searches, shortlist reads) | ~15–20 |
-| The week: roster samples, lane sweep (cached a day, shared), scout lookups, replies | ~25–60 |
-| **Total** | **~70–110** |
+| Profile plus popular and recent catalogue pages | 3 |
+| Up to six transcripts | 6 |
+| Up to two video metadata lookups | 2 |
+| Shortlist and first sample | 13 |
+| Search and seven days of activity | 58 |
 
-So a full 8-creator week is **~550–900 credits**: the default run may reach the 600 ceiling before the
-Sunday review. When it does it stops itself, says `stopped: credit ceiling …` in the report, and still
-judges what happened. Each chain checks before its next step, so it can overshoot by one step per
-creator (worst case a scout pass, up to 40 credits each). For a guaranteed full week either run 5
-creators, or pass `"maxCredits": 1000` (at $0.00188 a credit that is ~$1.90). Reads made without a
-creator (the lane sweep) are counted from the ledger's time window, which includes anything else running
-on the deployment, so the ceiling is conservative.
+ScrapeCreators [charges one credit for standard TikTok metadata](https://docs.scrapecreators.com/v2/tiktok/video/). This path omits permanent downloads. The ledger uses the returned charge when available, including a reported zero. The table is an estimate for missing receipts. Reuse can reduce actual usage.
+
+Before creating test accounts the runner checks a fresh balance against the smaller of the estimate and the configured ceiling. Missing or insufficient balance stops the run. The default ceiling is 600 credits. It is checked **between** steps. Concurrent chains can each spend a final step before observing it. Unattributed deployment activity also counts, so use an isolated environment. For a strict cap reserve the outstanding work or enforce the cap at the vendor.
 
 **Model $**: a real onboarding costs ~$0.35 in model calls (the dossier, the first read, the critic);
 the week adds scout passes, replies and the review. The actor and the judge are billed as `fw_*` and

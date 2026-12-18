@@ -21,14 +21,28 @@ enum Actions {
     _ = try? await convex.mutation("ui:markIdeasSeen", with: ["ids": ids.map { $0 as ConvexEncodable? }]) as R
   }
 
+  /// Resolve just the current service number on tap. Never reuse a prior
+  /// account’s destination or let a late result open the system composer.
+  static func conversation() async -> URL? {
+    guard !Fixtures.enabled, OnboardingPreview.step == nil,
+          let session = MayaAuthProvider.confirmedSession else { return nil }
+    struct Reply: Decodable { let number: String? }
+    guard let r: Reply = try? await convex.mutation("share:conversation", with: [:]),
+          !Task.isCancelled, session == MayaAuthProvider.confirmedSession else { return nil }
+    return MessagesDraft.conversation(r.number)
+  }
+
   /// Ask Maya (§7.4): she'll know what they tapped for ten minutes; Messages opens with a draft.
-  static func askMaya(kind: String, id: String) async {
+  @discardableResult
+  static func askMaya(kind: String, id: String) async -> Bool {
     Haptics.tap()
-    guard !Fixtures.enabled else { return }
-    struct R: Decodable { let ok: Bool; let url: String? }
+    guard !Fixtures.enabled, OnboardingPreview.step == nil,
+          let session = MayaAuthProvider.confirmedSession else { return false }
+    struct R: Decodable { let ok: Bool; let url: String?; let draft: String? }
     guard let r: R = try? await convex.mutation("share:askMaya", with: ["kind": kind, "id": id]), r.ok,
-          let s = r.url, let url = URL(string: s) else { return }
-    await UIApplication.shared.open(url)
+          !Task.isCancelled, session == MayaAuthProvider.confirmedSession,
+          let url = MessagesDraft.question(r.url, draft: r.draft) else { return false }
+    return await UIApplication.shared.open(url)
   }
 
   /// B6: "I submitted it" on an application (the same record as telling her in Messages).
@@ -36,7 +50,6 @@ enum Actions {
     await ok("ui:markApplied", ["id": id])
   }
 
-  /// B6: their public media-kit page. On returns the link (the same one each time); off kills it.
   /// A one-time Gmail connect link (2026-10-21), the same one Maya texts. Opens in Safari, not the app.
   static func gmailConnectLink() async -> URL? {
     if Fixtures.enabled { return nil }
@@ -50,17 +63,21 @@ enum Actions {
     }
   }
 
-  static func mediaKitLink(on: Bool) async -> URL? {
-    struct R: Decodable { let url: String? }
-    if Fixtures.enabled { return on ? URL(string: "https://hey-maya.ai/k/fixturekit01") : nil }
+  /// A link is visible only once the live, authenticated kit includes it.
+  /// A missing response cannot count as confirmation of revocation.
+  static func mediaKitLink(on: Bool, owner: String) async -> Bool {
+    guard !Fixtures.enabled, !owner.isEmpty, !Task.isCancelled,
+          let session = MayaAuthProvider.confirmedSession else { return false }
     do {
-      let r: R = try await convex.mutation("partnerships/kitPage:kitLink", with: ["on": on])
+      let receipt: KitLinkReceipt = try await convex.mutation("partnerships/kitPage:kitLink",
+        with: ["on": on, "owner": owner])
+      guard !Task.isCancelled, MayaAuthProvider.confirmedSession == session,
+            receipt.confirms(on: on) else { return false }
       Haptics.success()
-      return r.url.flatMap(URL.init(string:))
+      return true
     } catch {
-      print("[Actions] kitLink: \(error)")
       Haptics.warning()
-      return nil
+      return false
     }
   }
 
@@ -85,29 +102,38 @@ enum Actions {
     await ok("ui:saveTrend", ["id": trendId])
   }
 
-  /// K1: a change to their media kit (the one line, the audience switch, the photo), the same function a text uses.
-  static func kitUpdate(_ args: [String: ConvexEncodable?]) async -> Bool {
-    await ok("partnerships/kitSettings:appUpdate", args)
-  }
-
-  /// K1: a photo of them for the kit, from their library. Uploaded to storage, then set; never edited.
-  static func uploadKitPhoto(_ jpeg: Data) async -> Bool {
-    if Fixtures.enabled {
+  /// Bind the edit to the account whose kit was on screen, including across sign-in changes.
+  static func kitUpdate(_ args: [String: ConvexEncodable?], owner: String) async -> Bool {
+    guard !Fixtures.enabled, !owner.isEmpty, !Task.isCancelled,
+          let session = MayaAuthProvider.confirmedSession else { return false }
+    var payload = args
+    payload["owner"] = owner
+    do {
+      let receipt: OkResult = try await convex.mutation("partnerships/kitSettings:appUpdate", with: payload)
+      guard receipt.ok, !Task.isCancelled, MayaAuthProvider.confirmedSession == session else { return false }
       Haptics.success()
       return true
-    }
-    do {
-      let target: String = try await convex.mutation("partnerships/kitSettings:photoUploadUrl", with: [:])
-      guard let url = URL(string: target) else { return false }
-      var request = URLRequest(url: url)
-      request.httpMethod = "POST"
-      request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
-      let (body, _) = try await URLSession.shared.upload(for: request, from: jpeg)
-      struct Uploaded: Decodable { let storageId: String }
-      let up = try JSONDecoder().decode(Uploaded.self, from: body)
-      return await ok("partnerships/kitSettings:appUpdate", ["op": "photo_upload", "storageId": up.storageId])
     } catch {
-      print("[Actions] kit photo: \(error)")
+      Haptics.warning()
+      return false
+    }
+  }
+
+  /// Use the same ephemeral, redirect-free transport as the share extension.
+  static func uploadKitPhoto(_ jpeg: Data, owner: String) async -> Bool {
+    guard !Fixtures.enabled, !owner.isEmpty, !Task.isCancelled,
+          let session = MayaAuthProvider.confirmedSession,
+          let digest = KitPhotoUpload.digest(jpeg) else { return false }
+    do {
+      let target: String = try await convex.mutation("partnerships/kitSettings:photoUploadUrl",
+        with: ["owner": owner, "sha256": digest])
+      guard !Task.isCancelled, MayaAuthProvider.confirmedSession == session,
+            let request = KitPhotoUpload.request(target, deployment: Env.convexURL) else { return false }
+      let (data, response) = try await ShareNetwork.session.upload(for: request, from: jpeg)
+      guard !Task.isCancelled, MayaAuthProvider.confirmedSession == session,
+            let id = KitPhotoUpload.storageID(data, response: response, request: request) else { return false }
+      return await kitUpdate(["op": "photo_upload", "storageId": id], owner: owner)
+    } catch {
       Haptics.warning()
       return false
     }

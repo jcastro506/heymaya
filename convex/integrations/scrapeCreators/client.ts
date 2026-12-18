@@ -142,7 +142,9 @@ export class ScrapeCreatorsClient {
 
         if (res.status === 429) {
           const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
-          if (options.noRetryOnRateLimit || attempt === this.maxAttempts) {
+          // Longer pauses belong to the shared cooldown. Sleeping inside a
+          // worker would outlast the lease and invite a duplicate charge.
+          if (options.noRetryOnRateLimit || attempt === this.maxAttempts || (retryAfter ?? 0)>5) {
             throw new ScrapeCreatorsRateLimitError(url, retryAfter);
           }
           // Honor server hint when present, else fall through to backoff.

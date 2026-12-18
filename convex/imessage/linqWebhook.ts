@@ -9,6 +9,7 @@
  *    signature is still 200 (a retry storm is worse than one lost event, and the row names it).
  */
 
+import { acceptMedia } from "../core/videoBatch";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { parseLinqEvent, verifyWebhook } from "../integrations/linq/client";
@@ -32,11 +33,12 @@ export const linqWebhookHttp = httpAction(async (ctx, request) => {
     case "message": {
       if (e.isGroup) return ok(); // She talks to one person at a time.
       const chat = { chatId: e.chatId || undefined, health: e.health ?? undefined };
+      if (await acceptMedia(ctx,{...e,...chat})) return ok();
       for (const [i, m] of e.media.entries()) {
         await ctx.scheduler.runAfter(0, internal.core.imessage.handleAttachment, { from: e.from, url: m.url, mimeType: m.mimeType, caption: i === 0 ? e.text || undefined : undefined, channelMessageId: `${e.messageId}:att${i}`, ts: e.sentAt, ...chat });
       }
       if (e.text.trim() && !e.media.length) {
-        await ctx.scheduler.runAfter(0, internal.core.imessage.handleText, { from: e.from, text: e.text, channelMessageId: e.messageId, service: e.service ?? undefined, ts: e.sentAt, ...chat });
+        await ctx.runMutation(internal.core.imessage.acceptText, { from: e.from, text: e.text, channelMessageId: e.messageId, service: e.service ?? undefined, ts: e.sentAt, ...chat });
       }
       return ok();
     }

@@ -1,21 +1,31 @@
+import { betaPermission } from "./core/aiConsent";
 /**
  * The thin UI's reads and its two write paths (plan §7 S4). Every tab is a reactive
  * query over the rows Maya writes; the web writes only settings and directives, and
  * every control here has a chat equivalent (§1). Clerk identity scopes everything.
  */
 
+import { revokeMemoryRule } from "./agent/personalHistory";
+import { refreshMemory } from "./agent/refreshMemory";
+import { experiment } from "./core/learning";
 import { v } from "convex/values";
+import { attentionPace, canReopen } from "./lib/contact";
+import { choosePace, paceOf, validHours } from "./core/attention";
+import { pausedByThem } from "./core/paused";
 import { setupAdvice } from "./account/setup";
+import { type ProjectResult, changeProject, ideaInventory, projectArgs, projectResult, projectView } from "./core/projects";
 import { applyIdeaAct } from "./core/ideaActs";
 import { isUnseen } from "./core/unseen";
 import { TIERS, entitlementsFor, offeredTiers, price, tierCopy } from "./billing/tiers";
 import { enabledPlatforms } from "./config/platforms";
 import { partnershipsOpen } from "./partnerships/store";
-import { readKitV2 } from "./partnerships/kitData";
-import { kitUrl } from "./partnerships/kitPage";
+import { pilotDeals } from "./partnerships/opportunityState";
+import { publicView, readKitV2, verifiedKitAccount } from "./partnerships/kitData";
+import { kitIsLive, kitUrl } from "./partnerships/kitPage";
 import { brandsPaying } from "./partnerships/signals";
 import { markApplied as markAppliedFor } from "./partnerships/delivery";
-import { connectedFrom, DIAGNOSIS_WORDS, numbersFor } from "./connections/numbers";
+import { connectionFor, granted, postForGrant, postsForGrant } from "./connections/access";
+import { connectedFrom, DIAGNOSIS_WORDS, freshConnected, numbersFor } from "./connections/numbers";
 import { appCards } from "./connections/audience";
 import { avatarKey, coverForUrl, coverKey, mediaUrl } from "./media";
 import { recordAction } from "./core/act";
@@ -24,6 +34,8 @@ import { mutation } from "./lib/functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { summarize, type Affinity } from "./taste/affinities";
+import { recentOrganic, visiblePost } from "./taste/evidence";
+import { pilotWeeklyReceipt } from "./review/weekly";
 import { computeRung, engagement } from "./review/rung";
 import { laneBenchmarkFor } from "./scout/benchmarks";
 import { clip } from "./lib/clip";
@@ -44,29 +56,50 @@ export const today = query({
     if (!c) return null;
     const now = Date.now();
     const dayAgo = now - 24 * 3600 * 1000;
-    const messages = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"messages">[];
-    const sentToday = messages.filter((m) => m.direction === "out" && m.ts >= dayAgo).map((m) => ({ id: m._id, kind: m.kind ?? "reply", body: m.body, links: m.links ?? [], ts: m.ts, delivered: Boolean(m.deliveredAt), error: m.deliveryError ?? null }));
-    const jobs = (await ctx.db.query("jobs").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"jobs">[];
+    // iPhone Today needs the current project. Never send a transcript to a
+    // pilot workspace or subscribe it to job and watchlist churn.
+    const messages = c.beta ? [] : (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(30)) as Doc<"messages">[];
+    const sentToday = messages.filter((m) => m.direction === "out" && !m.withdrawnAt && m.ts >= dayAgo).map((m) => ({ id: m._id, kind: m.kind ?? "reply", body: m.body, links: m.links ?? [], ts: m.ts, delivered: Boolean(m.deliveredAt), error: m.deliveryError ?? null }));
+    const jobs = c.beta ? [] : (await ctx.db.query("jobs").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"jobs">[];
     const running = jobs.filter((j) => j.status === "running" || j.status === "queued").map((j) => j.kind);
-    const tracked = (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[];
+    const tracked = c.beta ? [] : (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[];
     const active = tracked.filter((t) => t.status === "active");
     const lastSample = active.reduce((m, t) => Math.max(m, t.lastSampledAt ?? 0), 0);
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(7)) as Doc<"ownPosts">[];
+    const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q =>
+      q.eq("creatorId", c._id).lte("createTime", now)).order("desc").take(c.beta ? 28 : 7);
+    const visible = c.beta && rows.length ? await visiblePost(ctx, c) : null;
+    const posts = visible ? rows.map(visible).filter((p): p is Doc<"ownPosts"> =>
+      !!p && p.metricsAsOf >= p.createTime && p.metricsAsOf <= now).slice(0, 7) : rows;
     const blocks = await liveBlocks(ctx, c._id, (await ctx.db.query("calendarBlocks").withIndex("by_creator", (q) => q.eq("creatorId", c._id).gte("start", now)).take(10)) as Doc<"calendarBlocks">[]);
     const block = blocks.find((b) => b.status === "confirmed" || b.status === "moved") ?? blocks.find((b) => b.status === "proposed") ?? null;
     const statusLine = !c.channel.paired
       ? "Not connected to Messages yet. Tap Text Maya in setup to finish."
+      : c.beta ? ""
+      : !posts.length
+        ? "You can start a video before you have any posts."
       : !c.dossier
-        ? `Watching your posts now (${posts.length} so far).`
+        ? running.some(j => j === "ingest_catalogue" || j === "first_read") ? "Going through your posts." : "Choose one video to work on today."
         : `Watching ${active.length} account${active.length === 1 ? "" : "s"}.${lastSample ? ` Last look ${Math.round((now - lastSample) / 3_600_000)}h ago.` : ""}${running.length ? ` Working on ${running.length} thing${running.length === 1 ? "" : "s"}.` : ""}`;
     return {
       statusLine,
+      starter: Boolean(c.starterIdea),
+      linked: Boolean(c.handles.tiktok),
       paired: c.channel.paired,
+      canText: canReopen(c),
       dossier: Boolean(c.dossier),
       sentToday,
       nextBlock: block ? { kind: block.kind, start: block.start, end: block.end, title: block.title, status: block.status } : null,
       week: await Promise.all(posts.map(async (p) => ({ id: p._id, url: p.url, platform: p.platform, createTime: p.createTime, views: p.metrics.views, multiple: p.multiple ?? null, metricsAsOf: p.metricsAsOf, cover: await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)) }))),
     };
+  },
+});
+
+export const project = mutation({
+  args: projectArgs,
+  returns: projectResult,
+  handler: async (ctx, a): Promise<ProjectResult> => {
+    const c = await me(ctx);
+    return c ? changeProject(ctx, c, a, "app") : { ok: false, body: "Sign in again to continue." };
   },
 });
 
@@ -76,11 +109,11 @@ export const ideas = query({
   handler: async (ctx, a) => {
     const c = await me(ctx);
     if (!c) return null;
-    const rows = (await ctx.db.query("ideas").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(100)) as Doc<"ideas">[];
+    const rows = await ideaInventory(ctx, c._id, 100);
     const mapped = rows
       .filter((i) => !a.unpostedOnly || i.status !== "posted")
       .filter((i) => !a.savedOnly || i.savedAt)
-      .map((i) => ({ id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy, evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText, sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null }));
+      .map((i) => ({ ...projectView(i), id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy, evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText, sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null }));
     return await Promise.all(mapped.map(async (m) => ({ ...m, evidenceCovers: await Promise.all(m.evidenceLinks.map((l) => coverForUrl(ctx, l))) })));
   },
 });
@@ -153,21 +186,30 @@ export const settings = query({
       niche: c.niche,
       timezone: c.timezone,
       quietHours: c.quietHours,
+      beta: Boolean(c.beta),
+      ...(c.beta ? { aiSharing:{owner:c._id,enabled:betaPermission(c),revision:c.aiSharing?.revision??0} } : {}),
+      attentionPace: paceOf(c),
+      // The You tab can show explicit choices without loading the memory editor.
+      filming: c.creativePrefs?.camera || c.creativePrefs?.minutes
+        ? { camera: c.creativePrefs.camera, minutes: c.creativePrefs.minutes }
+        : null,
+      paused: pausedByThem(c),
+      optedOut: c.channel.optedOutAt !== undefined,
       tone: c.tone,
       paired: c.channel.paired,
       plan: c.plan.status,
       founding: c.plan.founding,
       tier: entitlementsFor(c.plan).tier,
       /** What to call their plan (the tier id is internal). */
-      tierLabel: tierCopy(entitlementsFor(c.plan).tier).label,
+      tierLabel: c.beta ? "Maya" : tierCopy(entitlementsFor(c.plan).tier).label,
       accountCap: entitlementsFor(c.plan).accounts,
       /** Always false (TikTok only). Kept: app builds before 2026-11-13 show Instagram when the key is missing. */
       instagramEnabled: false,
       platforms: enabledPlatforms(),
       trialEndsAt: c.plan.trialEndsAt ?? null,
       currentPeriodEnd: c.plan.currentPeriodEnd ?? null,
-      knows: d ? { summary: d.persona?.summary ?? null, register: d.persona?.register ?? null, works: (d.works ?? []).map((w) => w.claim), doesNot: (d.doesNot ?? []).map((w) => w.claim), keywords: d.keywords ?? [], mode: d.mode ?? c.mode } : null,
-      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt).map((n) => ({ id: n.id, text: n.text, kind: n.kind, at: n.at })),
+      knows: d && (d.persona || d.works || d.doesNot || d.keywords) ? { summary: d.persona?.summary ?? null, register: d.persona?.register ?? null, works: (d.works ?? []).map((w) => w.claim), doesNot: (d.doesNot ?? []).map((w) => w.claim), keywords: d.keywords ?? [], mode: d.mode ?? c.mode } : null,
+      notes: (c.notes ?? []).filter((n) => !n.tombstonedAt && (!n.expiresHint || n.expiresHint>Date.now())).map((n) => ({ id: n.id, text: n.text, kind: n.kind, at: n.at })),
       rules: directives.map((r) => ({ id: r._id, text: r.verbatim, at: r.createdAt })),
       taste: { note: c.taste?.text ?? null, updatedAt: c.taste?.updatedAt ?? null, ...summarize((c.affinities ?? []) as Affinity[], Date.now()), events: (await ctx.db.query("tasteEvents").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).take(1)).length > 0 },
     };
@@ -175,17 +217,24 @@ export const settings = query({
 });
 
 export const updateSettings = mutation({
-  args: { quietHours: v.optional(v.object({ start: v.string(), end: v.string() })), tone: v.optional(v.union(v.literal("coach"), v.literal("friend"), v.literal("blunt"))), timezone: v.optional(v.string()), niche: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ ok: boolean }> => {
+  args: { pace: v.optional(attentionPace), paused: v.optional(v.boolean()), quietHours: v.optional(v.object({ start: v.string(), end: v.string() })), tone: v.optional(v.union(v.literal("coach"), v.literal("friend"), v.literal("blunt"))), timezone: v.optional(v.string()), niche: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<{ ok: boolean; error?: string }> => {
     const c = await me(ctx);
-    if (!c) return { ok: false };
+    if (!c || c.plan.status === "deleting") return { ok: false, error: "Sign in again to change settings." };
+    if ((a.quietHours || a.timezone !== undefined) && !validHours(a.quietHours ?? c.quietHours, a.timezone ?? c.timezone))
+      return { ok: false, error: "Choose a valid time zone and different start and end times." };
+    if (a.paused !== undefined) {
+      const pause = await ctx.runMutation(internal.core.routines.setPaused, { creatorId: c._id, paused: a.paused });
+      if (!pause.ok) return { ok: false, error: pause.body };
+    }
+    if (a.pace) await choosePace(ctx, c, a.pace);
     const patch: Partial<Doc<"creators">> = { updatedAt: Date.now() };
     if (a.quietHours) patch.quietHours = a.quietHours;
     if (a.tone) patch.tone = a.tone;
     if (a.timezone) patch.timezone = a.timezone;
     if (a.niche !== undefined) patch.niche = a.niche.slice(0, 300);
     await ctx.db.patch(c._id, patch);
-    const changed = [a.quietHours && `quiet hours ${a.quietHours.start}–${a.quietHours.end}`, a.tone && `tone ${a.tone}`, a.timezone && `time zone ${a.timezone}`, a.niche !== undefined && "what they make"].filter(Boolean).join(", ");
+    const changed = [a.pace && "texting frequency", a.paused !== undefined && "texting pause", a.quietHours && `quiet hours ${a.quietHours.start}–${a.quietHours.end}`, a.tone && `tone ${a.tone}`, a.timezone && `time zone ${a.timezone}`, a.niche !== undefined && "what they make"].filter(Boolean).join(", ");
     if (changed) await recordAction(ctx, { creatorId: c._id, kind: "settings.update", summary: `changed ${changed}` });
     return { ok: true };
   },
@@ -196,10 +245,14 @@ export const correct = mutation({
   args: { text: v.string() },
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
-    if (!c || !a.text.trim()) return { ok: false };
-    await ctx.db.insert("directives", { creatorId: c._id, kind: "correction", verbatim: a.text.trim().slice(0, 500), active: true, source: "settings", createdAt: Date.now() });
-    await recordAction(ctx, { creatorId: c._id, kind: "correction.add", summary: `corrected you: "${a.text.trim().slice(0, 140)}"` });
-    if (c.dossier) await ctx.scheduler.runAfter(5 * 60_000, internal.onboarding.ingest.synthesize, { creatorId: c._id, reason: "correction" }); // batched: several corrections, one rewrite
+    const text=a.text.trim();
+    if (!c || c.plan.status==="deleting" || !text || text.length>500) return { ok: false };
+    const rules=await ctx.db.query("directives").withIndex("by_creator_and_active",q=>q.eq("creatorId",c._id).eq("active",true)).collect();
+    if (rules.some(r=>r.verbatim===text)) return {ok:true};
+    if (rules.length>=75) return {ok:false};
+    await ctx.db.insert("directives", { creatorId: c._id, kind: "correction", verbatim: text, active: true, source: "settings", createdAt: Date.now() });
+    await recordAction(ctx, { creatorId: c._id, kind: "correction.add", summary: "added an instruction" });
+    await refreshMemory(ctx,c,"personal",60_000);
     return { ok: true };
   },
 });
@@ -209,9 +262,8 @@ export const revokeRule = mutation({
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
     const row = (await ctx.db.get(a.id)) as Doc<"directives"> | null;
-    if (!c || !row || row.creatorId !== c._id) return { ok: false };
-    await ctx.db.patch(a.id, { active: false, supersededAt: Date.now() }); // history kept
-    await recordAction(ctx, { creatorId: c._id, kind: "rule.revoke", objectId: a.id, summary: `removed their rule "${clip(row.verbatim, 120)}"` });
+    if (!c || !row || !await revokeMemoryRule(ctx,c,row)) return { ok: false };
+    await recordAction(ctx, { creatorId: c._id, kind: "rule.revoke", objectId: a.id, summary: "removed an instruction" });
     return { ok: true };
   },
 });
@@ -275,21 +327,38 @@ export const results = query({
   args: {},
   handler: async (ctx) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || c.plan.status === "deleting") return null;
     const now = Date.now();
     const since = now - 7 * 86_400_000;
-    const all = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(80)) as Doc<"ownPosts">[];
-    const week = all.filter((p) => p.createTime >= since);
-    const history = all.filter((p) => p.createTime < since).slice(0, 40);
-    const planned = (c.dossier as { cadence?: { postsPerWeek?: number } } | undefined)?.cadence?.postsPerWeek ?? null;
+    const handle = c.handles.tiktok?.trim().replace(/^@/, "").toLowerCase();
+    const all = c.beta
+      ? (await recentOrganic(ctx, c, 80, now)).flatMap(p => {
+          const link = p.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([\w.-]+)\/(video|photo)\/(\d+)\/?(?:[?#]|$)/i);
+          if (!link || link[1].toLowerCase() !== handle || link[3] !== p.postId ||
+              (p.source !== "scrape" && !(p.source === "zernio" && p.connected?.accountId)) ||
+              !(p.metricsAsOf >= p.createTime && p.metricsAsOf <= now && p.metricsAsOf >= since)) return [];
+          const metricsAsOf = p.source === "zernio" ? Math.min(p.metricsAsOf, p.connected?.asOf ?? 0) : p.metricsAsOf;
+          return [{ ...p, metricsAsOf, url: p.url.split(/[?#]/)[0] }];
+        })
+      : await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", c._id)).order("desc").take(80);
+    // Age since publication is not the age at which the counts were measured.
+    const ageHours = (p: Doc<"ownPosts">) => ((c.beta ? p.metricsAsOf : now) - p.createTime) / 3_600_000;
+    const multiple = (p: Doc<"ownPosts">) => c.beta && ageHours(p) < 48 ? null : p.multiple ?? null;
+    const week = all.filter((p) => p.promotedAt===undefined && p.createTime >= since);
+    const history = all.filter(p => p.promotedAt === undefined && p.createTime < since && (!c.beta || ageHours(p) >= 48)).slice(0, 40);
+    const planned = c.beta ? null : (c.dossier as { cadence?: { postsPerWeek?: number } } | undefined)?.cadence?.postsPerWeek ?? null;
     const rung = computeRung({
-      week: week.map((p) => ({ views: p.metrics.views, multiple: p.multiple ?? null, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0, ageHours: (now - p.createTime) / 3_600_000 })),
+      week: week.map(p => ({ views: p.metrics.views, multiple: multiple(p), likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0, ageHours: ageHours(p) })),
       planned: planned && planned > 0 ? planned : null,
       history: history.map((p) => ({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 })),
     });
-    const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(80)) as Doc<"ownPostReads">[];
+    const reads = c.beta ? [] : await ctx.db.query("ownPostReads").withIndex("by_creator", q => q.eq("creatorId", c._id)).order("desc").take(80);
     const override = reads.find((r) => r.modelOverride)?.modelOverride ?? null;
-    const preds = (await ctx.db.query("predictions").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"predictions">[];
+    const predictions = ctx.db.query("predictions").withIndex("by_creator", q => q.eq("creatorId", c._id));
+    const visible = new Set(all.filter(p => ageHours(p) >= 48).map(p => p._id));
+    const preds = c.beta
+      ? (await predictions.order("desc").take(80)).filter(p => p.subject.ownPostId && visible.has(p.subject.ownPostId))
+      : await predictions.collect();
     const by = new Map<string, { expected: number; actuals: number[] }>();
     for (const p of preds) {
       if (p.outcomeMultiple === undefined) continue;
@@ -297,17 +366,19 @@ export const results = query({
       cur.actuals.push(p.outcomeMultiple);
       by.set(p.confidence, cur);
     }
-    const review = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(60)) as Doc<"messages">[];
-    const lastReview = review.find((m) => m.direction === "out" && m.kind === "review") ?? null;
+    const lastReview = c.beta ? await pilotWeeklyReceipt(ctx, c, now) :
+      (await ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId", c._id)).order("desc").take(60))
+        .find(m => m.direction === "out" && m.kind === "review") ?? null;
     const lane = await laneBenchmarkFor(ctx, c._id, now);
     return {
-      rung,
+      rung: c.beta && rung.rung === "L1" ? { ...rung, why: "The median view count is lower than usual." }
+        : c.beta && rung.rung === "L2" ? { ...rung, why: "The combined rate of comments, shares and saves is lower than usual." } : rung,
       lane: { usable: lane.usable, medianViews: lane.medianViews, p75Views: lane.p75Views, why: lane.why, computedAt: lane.computedAt },
       override,
-      week: week.map((p) => ({ id: p._id, url: p.url, platform: p.platform, createTime: p.createTime, views: p.metrics.views, multiple: p.multiple ?? null, engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), source: p.source, metricsAsOf: p.metricsAsOf, sampled: now - p.createTime >= 48 * 3_600_000 })),
+      week: week.map(p => ({ id: p._id, url: p.url, platform: p.platform, createTime: p.createTime, views: p.metrics.views, multiple: multiple(p), engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), source: p.source, metricsAsOf: p.metricsAsOf, sampled: ageHours(p) >= 48 })),
       trackRecord: Array.from(by.entries()).map(([confidence, x]) => { const s = [...x.actuals].sort((m, n) => m - n); return { confidence, expected: x.expected, medianActual: s[Math.floor(s.length / 2)], n: s.length }; }),
       openPredictions: preds.filter((p) => p.scoredAt === undefined).length,
-      experiments: [...(c.experiments ?? [])].sort((x, y) => y.proposedAt - x.proposedAt).slice(0, 6).map((e) => ({ id: e.id, text: e.text, proposedAt: e.proposedAt, result: e.result ?? null })),
+      experiments: c.beta ? [] : [...(c.experiments ?? [])].sort((x, y) => y.proposedAt - x.proposedAt).slice(0, 6).map((e) => ({ id: e.id, text: e.text, proposedAt: e.proposedAt, result: e.result ?? null })),
       lastReview: lastReview ? { body: lastReview.body, ts: lastReview.ts, links: lastReview.links ?? [] } : null,
     };
   },
@@ -349,9 +420,9 @@ export const plans = query({
     if (!c) return null;
     const mine = entitlementsFor(c.plan);
     return {
-      current: { tier: mine.tier, status: c.plan.status, trialEndsAt: c.plan.trialEndsAt ?? null, renewsAt: c.plan.currentPeriodEnd ?? null, subscribed: Boolean(c.plan.stripeSubscriptionId), partnershipsOpen: partnershipsOpen(c) }, // the same door Deals and her tools read
+      current: { beta: Boolean(c.beta), tier: mine.tier, status: c.plan.status, trialEndsAt: c.plan.trialEndsAt ?? null, renewsAt: c.plan.currentPeriodEnd ?? null, subscribed: Boolean(c.plan.stripeSubscriptionId), partnershipsOpen: partnershipsOpen(c) }, // the same door Deals and her tools read
       // Only the plans on offer now (TikTok only: Maya and Maya + Deals), in their current words.
-      tiers: offeredTiers().map((t) => ({ tier: t, label: tierCopy(t).label, blurb: tierCopy(t).blurb, monthly: price(TIERS[t].priceUsd), annual: price(TIERS[t].annualUsd), accounts: TIERS[t].accounts, partnerships: TIERS[t].partnerships.researchPerMonth > 0 })),
+      tiers: c.beta ? [] : offeredTiers().map((t) => ({ tier: t, label: tierCopy(t).label, blurb: tierCopy(t).blurb, monthly: price(TIERS[t].priceUsd), annual: price(TIERS[t].annualUsd), accounts: TIERS[t].accounts, partnerships: TIERS[t].partnerships.researchPerMonth > 0 })),
     };
   },
 });
@@ -361,7 +432,7 @@ export const application = query({
   args: { id: v.string() },
   handler: async (ctx, a) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || c.beta) return null;
     const id = ctx.db.normalizeId("partnershipOpportunities", a.id);
     const row = id ? ((await ctx.db.get(id)) as Doc<"partnershipOpportunities"> | null) : null;
     if (!row || row.creatorId !== c._id) return null;
@@ -387,7 +458,7 @@ export const markApplied = mutation({
   handler: async (ctx, a): Promise<{ ok: boolean }> => {
     const c = await me(ctx);
     const row = (await ctx.db.get(a.id)) as Doc<"partnershipOpportunities"> | null;
-    if (!c || !row || row.creatorId !== c._id) return { ok: false };
+    if (!c || c.beta || !row || row.creatorId !== c._id) return { ok: false };
     await markAppliedFor(ctx, c._id, a.id);
     await recordAction(ctx, { creatorId: c._id, kind: "application.submitted", objectId: a.id, summary: `submitted their application to ${(row.data as { brand?: string }).brand ?? row.brandDomain}` });
     return { ok: true };
@@ -431,7 +502,9 @@ export const kit = query({
     const c = await me(ctx);
     if (!c || !partnershipsOpen(c)) return null;
     const k = await readKitV2(ctx, c);
-    const variants = (await ctx.db.query("kitVariants").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(20)) as Doc<"kitVariants">[];
+    const preview = publicView(k);
+    const account = await verifiedKitAccount(ctx, c);
+    const variants = c.beta ? [] : await ctx.db.query("kitVariants").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(20);
     const links = [];
     for (const x of variants) {
       const o = (await ctx.db.get(x.opportunityId)) as Doc<"partnershipOpportunities"> | null;
@@ -439,7 +512,17 @@ export const kit = query({
       links.push({ brand: x.brand, url: kitUrl(x.slug), opened: Boolean(x.openedAt), live: !["declined", "closed", "suppressed", "completed"].includes(status) });
     }
     return {
-      link: c.kitLink ? kitUrl(c.kitLink.slug) : null,
+      owner: String(c._id),
+      verified: account !== null,
+      handle: c.handles.tiktok ?? null,
+      contactEmail: preview.contactEmail,
+      region: preview.region,
+      lane: preview.lane,
+      styles: preview.styles,
+      brandWork: preview.brandWork,
+      samples: preview.platforms.flatMap(p => p.best.map(({ caption, url, views }) => ({ caption, url, views }))),
+      link: c.kitLink && kitIsLive(c, account, preview) ? kitUrl(c.kitLink.slug) : null,
+      canRevoke: !!c.kitLink,
       photo: k.photo?.url ?? null,
       photoSource: k.photoSetting === "none" ? "none" : k.photo?.source ?? "missing",
       photoWeak: k.photoSetting === "auto" && k.photoCheck?.weak ? k.photoCheck.reason : null,
@@ -458,6 +541,11 @@ export const opportunities = query({
     const c = await me(ctx);
     if (!c) return null;
     const unlocked = partnershipsOpen(c);
+    if (c.beta) return {
+      unlocked, tier: entitlementsFor(c.plan).tier, unlockTier: "partner" as const, unlockPriceUsd: 0,
+      teaser: { paidPostsInLane: 0, accountsPaid: 0, days: 30 },
+      brandsInLane: [], opportunities: [], pilot: await pilotDeals(ctx, c),
+    };
     const since = Date.now() - 30 * 86_400_000;
     const tracked = ((await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"trackedAccounts">[]).filter((t) => t.status === "active");
     const paidPosts = new Set<string>();
@@ -508,10 +596,12 @@ type Fields = Record<string, number | null>;
 /** The numbers a post actually has, per basis, and nothing it doesn't. Pure. */
 function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: number, cover: string | null = null) {
   const n = numbersFor(p, siblings, now);
-  const c = connectedFrom(p);
-  const publicCounts: Fields = { views: p.metrics.views, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? null };
+  // Never present a private reading as a second, independently observed public count.
+  const reported = connectedFrom(p);
+  const c = freshConnected(reported,now) ? reported : null;
+  const publicCounts: Fields = p.source === "zernio" ? {views:null,likes:null,comments:null,shares:null,saves:null} : { views: p.metrics.views, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? null };
   const connected: Fields | null = c
-    ? { views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, reach: c.reach, impressions: c.impressions, follows: c.follows, avgWatchMs: c.avgWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate, profileViews: c.profileViews }
+    ? { views: c.views, likes: c.likes, comments: c.comments, shares: c.shares, saves: c.saves, reach: c.reach, impressions: c.impressions, follows: c.follows, avgWatchMs: c.avgWatchMs, skipRatePct: c.skipRatePct, durationSec: c.durationSec, completionRate: c.completionRate, retentionAt3s:p.contentType==="video" ? c.retentionAt3s ?? null : null, profileViews: c.profileViews }
     : null;
   // A1: TikTok's own splits, as labelled shares for the app (biggest first); null when TikTok reported none.
   const shareList = (m: Record<string, number> | null, words: Record<string, string>) => (m ? Object.entries(m).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: words[k] ?? k, share: v })) : null);
@@ -524,6 +614,8 @@ function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: n
     cover,
     caption: clip(p.caption, 300),
     publicCounts,
+    promoted:p.promotedAt!==undefined,
+    promotionRevision:p.promotionChangedAt??p.promotedAt??0,
     publicAsOf: p.metricsAsOf,
     connected,
     connectedAsOf: c?.asOf ?? null,
@@ -538,6 +630,24 @@ function postNumbersView(p: Doc<"ownPosts">, siblings: Doc<"ownPosts">[], now: n
   };
 }
 
+/** The detail, its comparison set and the overview must all see the same
+ * posts. Check identity before resolving a shared cover or computing a read. */
+async function appPosts(ctx: QueryCtx, c: Doc<"creators">) {
+  const conn = await connectionFor(ctx, c._id);
+  const grant = granted(conn, c);
+  const visible = c.beta ? await visiblePost(ctx, c, conn) : null;
+  return {
+    conn, grant,
+    one: (row: Doc<"ownPosts">) => visible ? visible(row) : postForGrant(row, grant, conn?.zernioCleanupPending),
+    recent: async () => {
+      const rows = await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", c._id))
+        .order("desc").take(40);
+      return visible ? rows.map(visible).filter((p): p is Doc<"ownPosts"> => !!p)
+        : postsForGrant(rows, grant, conn?.zernioCleanupPending);
+    },
+  };
+}
+
 /**
  * Analytics overview for the app: each platform's account (connected or public-only,
  * followers now and ~30 days ago from Zernio's daily snapshots) and the recent posts with
@@ -548,28 +658,29 @@ export const analytics = query({
   args: {},
   handler: async (ctx) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || (c.beta && c.plan.status === "deleting")) return null;
     const now = Date.now();
-    const posts = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(40)) as Doc<"ownPosts">[];
-    const conn = (await ctx.db.query("connections").withIndex("by_creator", (q) => q.eq("creatorId", c._id).eq("provider", "zernio")).first()) as Doc<"connections"> | null;
+    const { conn, grant, recent } = await appPosts(ctx, c);
+    const posts = await recent();
     const snaps = (await ctx.db.query("followerSnapshots").withIndex("by_creator_day", (q) => q.eq("creatorId", c._id)).order("desc").take(400)) as Doc<"followerSnapshots">[];
-    const platforms = enabledPlatforms().filter((pl) => c.handles[pl] || posts.some((p) => p.platform === pl));
+    const platforms = enabledPlatforms().filter(pl => c.handles[pl] || grant?.platform===pl || posts.some(p => p.platform === pl));
     const monthAgo = now - 30 * 86_400_000;
     return {
+      experiment: experiment(posts.filter(p => p.promotedAt === undefined &&
+        (p.source !== "zernio" || freshConnected(p.connected ?? null,now))),now),
       accounts: platforms.map((pl) => {
-        const acct = (conn?.zernioAccounts ?? []).find((a) => a.platform === pl);
-        const mine = snaps.filter((s) => s.platform === pl).sort((x, y) => y.at - x.at);
-        const latest = mine[0] ?? null;
-        const past = mine.find((s) => s.at <= monthAgo) ?? null;
-        const connected = Boolean(acct && !acct.needsReconnect && acct.canFetchAnalytics);
-        // A1: follower growth, from this account's rows only.
-        const own = <T extends { accountId: string; platform: string }>(xs: T[]) => xs.filter((x) => x.platform === pl && (!acct || x.accountId === acct.accountId));
-        const cards = appCards(pl, connected, { snaps: own(mine) }, now);
+        const connected = grant?.platform === pl;
+        const id = grant?.accountId ?? (c.handles[pl] ? `public:${pl}:${c.handles[pl]}` : null);
+        const mine = snaps.filter(s => s.platform === pl && s.accountId === id && s.at <= now)
+          .sort((x,y) => y.day.localeCompare(x.day));
+        const latest = mine[0]?.at >= now - 7*86_400_000 ? mine[0] : null;
+        const past = latest ? mine.find(s => s.at <= monthAgo && s.at >= monthAgo - 7*86_400_000) ?? null : null;
+        const cards = appCards(pl,connected,{snaps:mine},now);
         return {
           platform: pl,
-          handle: c.handles[pl] ?? acct?.username ?? null,
+          handle: grant?.username ?? c.handles[pl] ?? null,
           connected,
-          needsReconnect: Boolean(acct?.needsReconnect),
+          needsReconnect: conn?.status === "needs_reconnect",
           followers: latest?.followers ?? null,
           followersAsOf: latest?.at ?? null,
           followers30dAgo: past?.followers ?? null,
@@ -583,7 +694,7 @@ export const analytics = query({
       }),
       posts: await Promise.all(posts.slice(0, 30).map(async (p) => {
         const v = postNumbersView(p, posts, now, await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
-        return { id: v.id, url: v.url, platform: v.platform, createTime: v.createTime, contentType: v.contentType, cover: v.cover, headline: v.headline, multiple: v.multiple, diagnosis: v.derived?.diagnosis ?? null };
+        return { id: v.id, promoted:v.promoted, url: v.url, platform: v.platform, createTime: v.createTime, contentType: v.contentType, cover: v.cover, headline: v.headline, multiple: v.multiple, diagnosis: v.derived?.diagnosis ?? null };
       })),
     };
   },
@@ -597,8 +708,11 @@ export const post = query({
     if (!c) return null;
     const p = (await ctx.db.get(a.id)) as Doc<"ownPosts"> | null;
     if (!p || p.creatorId !== c._id) return null; // another creator's post is not found, not forbidden
-    const siblings = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(40)) as Doc<"ownPosts">[];
-    return postNumbersView(p, siblings, Date.now(), await mediaUrl(ctx, p.platform, "cover", coverKey(p.platform, p.url, p.postId)));
+    const { one, recent } = await appPosts(ctx, c);
+    const visible = one(p);
+    if (!visible) return null;
+    const cover = await mediaUrl(ctx, visible.platform, "cover", coverKey(visible.platform, visible.url, visible.postId));
+    return postNumbersView(visible, await recent(), Date.now(), cover);
   },
 });
 
@@ -606,11 +720,15 @@ export const post = query({
 export const ownsObject = internalQuery({
   args: { creatorId: v.id("creators"), kind: v.union(v.literal("idea"), v.literal("post")), id: v.string() },
   handler: async (ctx, a): Promise<boolean> => {
-    const table = a.kind === "idea" ? "ideas" : "ownPosts";
-    const id = ctx.db.normalizeId(table, a.id);
-    if (!id) return false;
-    const row = (await ctx.db.get(id)) as { creatorId?: Id<"creators"> } | null;
-    return row?.creatorId === a.creatorId;
+    if (a.kind === "idea") {
+      const id = ctx.db.normalizeId("ideas", a.id);
+      return !!id && (await ctx.db.get(id))?.creatorId === a.creatorId;
+    }
+    const id = ctx.db.normalizeId("ownPosts", a.id);
+    const post = id ? await ctx.db.get(id) : null;
+    if (post?.creatorId !== a.creatorId) return false;
+    const c = await ctx.db.get(a.creatorId);
+    return !!c && (!c.beta || !!(await visiblePost(ctx, c))(post));
   },
 });
 
@@ -624,7 +742,7 @@ export const idea = query({
     const i = id ? ((await ctx.db.get(id)) as Doc<"ideas"> | null) : null;
     if (!i || i.creatorId !== c._id) return null;
     return {
-      id: i._id, status: i.status, saved: Boolean(i.savedAt), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy,
+      ...projectView(i), id: i._id, status: i.status, saved: Boolean(i.savedAt), unseen: isUnseen(i, Date.now()), reaction: i.reaction ?? null, newForYou: Boolean(i.newForYou), features: i.features ?? null, fitWhy: i.fitWhy,
       evidenceLinks: i.evidenceLinks, version: i.version as { hook?: string; onScreenText?: string; lengthSec?: number; sound?: string } | null, messageText: i.messageText,
       sentAt: i.sentAt ?? null, postedAt: i.postedAt ?? null, matchedPostId: i.matchedPostId ?? null,
       evidenceCovers: await Promise.all(i.evidenceLinks.map((l) => coverForUrl(ctx, l))),

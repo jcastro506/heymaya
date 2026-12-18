@@ -39,6 +39,22 @@ describe("thin UI scoping", () => {
     expect(await t.query(api.ui.ideas, {})).toBeNull(); // no identity at all
   });
 
+  it("summarizes only this creator’s explicit filming limits, including a cleared choice", async () => {
+    const { t, a, b } = await twoCreators();
+    await t.run(async (ctx) => {
+      await ctx.db.patch(a, { creativePrefs: { camera: "hands", minutes: 10, updatedAt: 1 } });
+      await ctx.db.patch(b, { creativePrefs: { camera: "voice", updatedAt: 2 } });
+    });
+    const asA = t.withIdentity({ subject: "user_a" });
+    const asB = t.withIdentity({ subject: "user_b" });
+    expect((await asA.query(api.ui.settings, {}))?.filming).toEqual({ camera: "hands", minutes: 10 });
+    expect((await asB.query(api.ui.settings, {}))?.filming).toEqual({ camera: "voice" });
+    await t.run((ctx) => ctx.db.patch(a, { creativePrefs: { updatedAt: 3 } }));
+    expect((await asA.query(api.ui.settings, {}))?.filming).toBeNull();
+    expect((await asB.query(api.ui.settings, {}))?.filming).toEqual({ camera: "voice" });
+    expect(await t.query(api.ui.settings, {})).toBeNull();
+  });
+
   it("revoking a rule you don't own is refused and leaves it active", async () => {
     const { t, b } = await twoCreators();
     const rule = await t.run(async (ctx) => (await ctx.db.query("directives").withIndex("by_creator_and_active", (q) => q.eq("creatorId", b).eq("active", true)).first())!);

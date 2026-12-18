@@ -16,23 +16,30 @@ let convex: ConvexClientWithAuth<String> = {
 @main
 struct MayaApp: App {
   init() {
-    Clerk.configure(publishableKey: Env.clerkPublishableKey)
+    if !Fixtures.enabled { Clerk.configure(publishableKey: Env.clerkPublishableKey, options: .init(telemetryEnabled: false)) }
+    let sharing = ShareStore.shared
+    if sharing.purgeLegacy() { WidgetCenter.shared.reloadAllTimelines() }
     #if DEBUG
-    // Testing only (Debug builds): `-MayaShareToken <token>` stores a dev share token the way
-    // sign-in does, so the share extension and widgets can be exercised against a test persona
-    // without an account. Release builds don't contain this.
-    if let token = UserDefaults.standard.string(forKey: "MayaShareToken"), token.count == 64 {
-      ShareLink.token = token
+    // A five-minute rehearsal accepts one practice share without a credential or network.
+    let preview = Fixtures.enabled && ProcessInfo.processInfo.arguments.contains("-MayaShareFixture")
+    if preview {
+      sharing.clear()
       WidgetCenter.shared.reloadAllTimelines()
     }
+    sharing.setPreview(preview)
     #endif
   }
 
   var body: some Scene {
     WindowGroup {
-      RootView()
-        .environment(Clerk.shared)
-        .tint(Palette.purple)
+      Group {
+        if Fixtures.enabled {
+          RootView()
+        } else {
+          RootView().environment(Clerk.shared)
+        }
+      }
+      .tint(Palette.purple)
     }
   }
 }

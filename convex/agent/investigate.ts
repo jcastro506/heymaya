@@ -12,7 +12,7 @@ import type { Id } from "../_generated/dataModel";
 import type { OpenRouterMessage } from "../integrations/openrouter/client";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "./registry";
-import { DEFAULT_BUDGET, partnerOnlyTool, REPLY_ONLY_TOOLS, runTool, TOOLS, type ToolBudget, type ToolCallRecord } from "./tools";
+import { DEFAULT_BUDGET, partnerOnlyTool, runTool, TOOLS, type ToolBudget, type ToolCallRecord } from "./tools";
 
 export interface InvestigateResult { content: string; trace: ToolCallRecord[]; ended: "answer" | "budget" | "model_error" | "no_answer"; turns: number }
 
@@ -22,6 +22,20 @@ export const INVESTIGATE_RULES = `You may look things up before you answer. Each
 async function keepForBench(ctx: ActionCtx, creatorId: Id<"creators">, trace: ToolCallRecord[]): Promise<void> {
   if (!trace.length) return;
   await ctx.runMutation(internal.eval.expertBench.saveTrace, { creatorId, trace: trace.map((t) => ({ tool: t.tool, ok: t.ok, result: t.result ?? "" })) }).catch(() => undefined);
+}
+
+// Analysis of imported media, a read, or a scheduled job is never authority to change an account.
+const READ_TOOLS = new Set([
+  "account_posts", "audience", "calendar_free", "calendar_upcoming", "discover_creators", "finish_notes", "idea_get", "ideas_list",
+  "lane_benchmark", "lane_brands", "mission_control_link", "own_comments", "own_post_numbers", "own_rhymes", "platform_fact",
+  "post_comments", "post_diagnosis", "post_info", "post_transcript", "profile", "recall", "search_hashtag", "search_keyword",
+  "sound_info", "sound_videos", "suggestions", "trending_tiktok", "trends_now", "web_read", "web_search", "week_plan",
+]);
+export function allowedTool(name: string, purpose: string, hasMessage: boolean) {
+  if (READ_TOOLS.has(name)) return true;
+  if (!hasMessage) return false;
+  if (purpose === "deals_pipeline") return ["partnership_read", "partnership_research", "partnership_update", "partnership_draft"].includes(name);
+  return purpose === "converse";
 }
 
 export async function investigate(ctx: ActionCtx, input: { creatorId: Id<"creators">; sourceMessageId?: Id<"messages">; purpose: string; prefix: string; user: string; budget?: ToolBudget; temperature?: number; maxTokens?: number; /** §26: partnership tools ride only when the caller says the plan allows them. */ partnerships?: boolean }): Promise<InvestigateResult> {
@@ -37,7 +51,7 @@ export async function investigate(ctx: ActionCtx, input: { creatorId: Id<"creato
   // K1: the kit tools ride with the partnership belt; below the partnerships plan neither exists.
   const belt = input.partnerships && input.sourceMessageId ? TOOLS : TOOLS.filter(t => !partnerOnlyTool(t.function.name));
   // Their settings (routines, pace) only in answer to their own message.
-  const availableTools = input.sourceMessageId ? belt : belt.filter((t) => !REPLY_ONLY_TOOLS.has(t.function.name));
+  const availableTools = belt.filter(t => allowedTool(t.function.name, input.purpose, Boolean(input.sourceMessageId)));
   for (let turn = 1; turn <= maxTurns; turn++) {
     const spent = trace.reduce((s, t) => s + (t.credits ?? 0), 0);
     const exhausted = trace.length >= budget.calls || Date.now() > budget.deadlineAt;
@@ -52,7 +66,11 @@ export async function investigate(ctx: ActionCtx, input: { creatorId: Id<"creato
         } catch {
           args = {};
         }
-        const out = await runTool(ctx, input.creatorId, { name: c.name, args }, budget, trace, input.sourceMessageId);
+        // Check again at execution. A model can return a name absent from the supplied menu.
+        const allowed = availableTools.some(t => t.function.name === c.name) && args && typeof args === "object" && !Array.isArray(args);
+        const out = allowed ? await runTool(ctx, input.creatorId, { name: c.name, args }, budget, trace, input.sourceMessageId)
+          : "refused: unavailable in this request";
+        if (!allowed) trace.push({ tool:c.name, ok:false, why:"unavailable", params:{}, ms:0, result:out });
         const left = Math.max(0, budget.calls - trace.length);
         const creditsLeft = Math.max(0, budget.credits - trace.reduce((s, t) => s + (t.credits ?? 0), 0));
         messages.push({ role: "tool", tool_call_id: c.id, name: c.name, content: `${out}\n\n(budget left: ${left} calls, ${creditsLeft} credits)` });

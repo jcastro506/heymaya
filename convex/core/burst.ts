@@ -24,6 +24,23 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "./llm";
 import { REGISTRY } from "../agent/registry";
 import { classifyInbound } from "../agent/inbound";
+import { firstAnswer } from "../onboarding/firstText";
+
+/**
+ * An explicit request for silence ends this exchange. It is distinct from STOP or
+ * "hold on", both of which have their own handling. Require a direct request or
+ * a familiar sign-off so quoted captions, safety disclosures and real tasks keep
+ * their normal routes. "Don't reply to comments" isn't a request for silence here.
+ */
+export function asksForSilence(text: string): boolean {
+  if (text.length > 180) return false;
+  const line = text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim()
+    .replace(/[.!\s🙏💛❤️🫶]+$/u, "");
+  const request = /(?:^|[ ,.:;!—-]+)(?:(?:please|pls|plz) )?(?:(?:do not|don't|dont) (?:reply|respond|answer|text(?: me)? back|message(?: me)? back)|no (?:reply|response|answer)(?: (?:needed|required|necessary))?|(?:no need|you (?:don't|dont|do not) (?:need|have)) to (?:reply|respond|answer|text(?: me)? back))(?: (?:to )?this(?: one| message| text)?)?(?:[ ,]+(?:please|pls|plz|thanks|thank you))?$/u.exec(line);
+  if (!request) return false;
+  const before = line.slice(0, request.index).replace(/[.!,;:—-]+/g, " ").replace(/\s+/g, " ").trim();
+  return !before || /^(?:(?:ok(?:ay)?|thanks(?: maya)?|thank you|got it|bye|all good|that's all|good ?night|night|gn|sorted|logging off|(?:i'm |im )?(?:going|heading|off) to (?:bed|sleep))\s*){1,4}$/u.test(before);
+}
 
 /** Inbound kinds that make up a burst. Taps, reactions and pairing are signals, never part of one. */
 export const BURST_KINDS: ReadonlySet<string> = new Set(["inbound", "file", "share"]);
@@ -43,9 +60,10 @@ export const HUSH_MS = 6 * 3_600_000;
 /** The one line she says to a hush. */
 export const HUSH_REPLY = "Got it, I'll wait for you.";
 
-type Row = Pick<Doc<"messages">, "_id" | "direction" | "kind" | "ts"> & { withdrawnAt?: number };
+type Row = Pick<Doc<"messages">, "_id" | "direction" | "kind" | "ts"> & { withdrawnAt?: number; memoryExcludedAt?: number; contactEpoch?: number };
 
-const inBurst = (m: Row) => m.direction === "in" && BURST_KINDS.has(m.kind ?? "inbound");
+const silentEnd = (m: Row) => m.direction === "in" && m.kind === "no_reply" && m.withdrawnAt === undefined;
+const inBurst = (m: Row) => m.direction === "in" && m.withdrawnAt === undefined && m.memoryExcludedAt === undefined && BURST_KINDS.has(m.kind ?? "inbound");
 
 /** Pure: their messages since her last outbound, up to and including the target (oldest first). */
 export function burstOf<T extends Row>(rowsAsc: T[], targetId: Id<"messages">): T[] {
@@ -54,10 +72,10 @@ export function burstOf<T extends Row>(rowsAsc: T[], targetId: Id<"messages">): 
   let start = end;
   while (start > 0) {
     const prev = rowsAsc[start - 1];
-    if (prev.direction === "out" && !prev.withdrawnAt) break;
+    if ((prev.direction === "out" && !prev.withdrawnAt) || silentEnd(prev)) break;
     start--;
   }
-  return rowsAsc.slice(start, end + 1).filter(inBurst);
+  return rowsAsc.slice(start, end + 1).filter(m => inBurst(m) && (m.contactEpoch??0)===(rowsAsc[end].contactEpoch??0));
 }
 
 export type TurnDecision = { act: "run" } | { act: "wait"; ms: number } | { act: "skip"; reason: string };
@@ -67,6 +85,8 @@ export type TurnDecision = { act: "run" } | { act: "wait"; ms: number } | { act:
  * A command ("stop", "delete my account") always runs on its own.
  */
 export function turnDecision(i: { target: Row; newer: Row[]; burstStartTs: number; now: number; command: boolean }): TurnDecision {
+  if (silentEnd(i.target) || (!i.command && inBurst(i.target) && i.newer.some(silentEnd)))
+    return { act: "skip", reason: "they asked for no reply" };
   if (!inBurst(i.target)) return { act: "run" };
   const fresh = i.now - i.burstStartTs < MAX_HOLD_MS;
   if (!i.command && fresh && i.newer.some(inBurst)) return { act: "skip", reason: "a newer message answers the burst" };
@@ -79,7 +99,8 @@ export function turnDecision(i: { target: Row; newer: Row[]; burstStartTs: numbe
 
 /** Pure: a reply to `answering` is stale if they've written again since, inside a fresh burst. */
 export function superseded(i: { answering: Row; newer: Row[]; burstStartTs: number; now: number }): boolean {
-  return i.now - i.burstStartTs < MAX_HOLD_MS && i.newer.some(inBurst);
+  return silentEnd(i.answering) || i.newer.some(silentEnd)
+    || (i.now - i.burstStartTs < MAX_HOLD_MS && i.newer.some(inBurst));
 }
 
 async function around(ctx: QueryCtx | MutationCtx, messageId: Id<"messages">): Promise<{ target: Doc<"messages">; burst: Doc<"messages">[]; newer: Doc<"messages">[] } | null> {
@@ -87,7 +108,54 @@ async function around(ctx: QueryCtx | MutationCtx, messageId: Id<"messages">): P
   if (!target) return null;
   const before = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", target.creatorId).lte("ts", target.ts)).order("desc").take(30)) as Doc<"messages">[];
   const newer = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", target.creatorId).gt("ts", target.ts)).take(30)) as Doc<"messages">[];
-  return { target, burst: burstOf(before.reverse(), target._id), newer };
+  const asc=before.reverse();
+  // Two vendor events can carry the same millisecond. Break ties by storage order.
+  const position = asc.findIndex(m=>m._id===target._id);
+  const tied = position<0 ? [] : asc.slice(position+1);
+  return { target, burst: burstOf(asc, target._id), newer:[...tied,...newer] };
+}
+
+/** The latest displayed choices on this phone, bounded by the original one-day
+ * expiry. Inspect storage order as well as provider time. An older webhook with
+ * a newer arrival time must not authorize a choice they could not have seen.
+ * The same checks apply just before a queued button is allowed to run. */
+export const PHONE_MENU_TTL_MS = 24 * 60 * 60_000;
+const independentTap = (id: string) => /^idea:[^:]+:(?:shotlist|save|notme|frames|blocknow)$/.test(id);
+
+export async function phoneMenu(
+  ctx: QueryCtx | MutationCtx,
+  creatorId: Id<"creators">,
+  now: number,
+  sentAt: number,
+  selection?: Doc<"messages">,
+): Promise<Doc<"messages"> | null> {
+  const owner = await ctx.db.get(creatorId);
+  if (!owner || owner.plan.status === "deleting" || !owner.channel.paired ||
+      owner.channel.kind !== "imessage" || owner.channel.optedOutAt !== undefined) return null;
+  const recent = await ctx.db.query("messages").withIndex("by_creator", q => q.eq("creatorId", creatorId))
+    .order("desc").take(32);
+  let start = 0;
+  if (selection) {
+    const index = recent.findIndex(row => row._id === selection._id);
+    if (index < 0 || selection.withdrawnAt !== undefined || selection.memoryExcludedAt !== undefined ||
+        (selection.contactEpoch ?? 0) !== (owner.contactEpoch ?? 0)) return null;
+    // A newer correction, STOP or change of subject supersedes a pending
+    // confirmation. Distinct idea tasks can be requested in quick succession.
+    if (!independentTap(selection.body) && recent.slice(0, index).some(row => row.direction === "in")) return null;
+    start = index + 1;
+  }
+  const before = recent.slice(start).filter(row => row.surface === "imessage");
+  const prompt = before.find(row => row.direction === "out");
+  if (!prompt?.buttons?.length || prompt.deliveredAt === undefined || prompt.withdrawnAt !== undefined ||
+      prompt.failedReceiptAt !== undefined || prompt.deliveryError !== undefined || prompt.heldReason !== undefined ||
+      (prompt.contactEpoch ?? 0) !== (owner.contactEpoch ?? 0) || prompt.ts < (owner.channel.pairedAt ?? 0) ||
+      prompt.deliveredAt < now - PHONE_MENU_TTL_MS || prompt.deliveredAt > now ||
+      !Number.isFinite(sentAt) || sentAt < prompt.deliveredAt) return null;
+  const inBetween = before.slice(0, before.indexOf(prompt));
+  if (inBetween.length && (!prompt.buttons.every(b => independentTap(b.id)) ||
+      !inBetween.every(m => m.kind === "button" && prompt.buttons?.some(b => b.id === m.body)))) return null;
+  if (selection && !prompt.buttons.some(b => b.id === selection.body)) return null;
+  return prompt;
 }
 
 /** For the turn's dispatcher: run, wait, or skip. */
@@ -96,7 +164,17 @@ export const decide = internalQuery({
   handler: async (ctx, a): Promise<TurnDecision> => {
     const r = await around(ctx, a.messageId);
     if (!r) return { act: "run" };
+    if (r.target.surface === "imessage" && r.target.kind === "button") {
+      const live = await phoneMenu(ctx, r.target.creatorId, a.now, r.target.ts, r.target);
+      if (!live) return { act: "skip", reason: "the phone choice is no longer current" };
+      // Leave room for an immediate correction before an action such as booking.
+      const settle = Math.round(1_500 * settleScale());
+      const age = Math.max(0, a.now - r.target._creationTime);
+      if (!independentTap(r.target.body) && settle > age) return { act: "wait", ms: Math.ceil(settle - age) };
+    }
     const command = r.target.kind === "inbound" && classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command";
+    const until = Math.max(0,...r.burst.map(m=>m.draftIncomingUntil??0));
+    if (!command && until>a.now && !r.newer.some(inBurst)) return {act:"wait",ms:Math.min(4000,until-a.now)};
     return turnDecision({ target: r.target, newer: r.newer, burstStartTs: r.burst[0]?.ts ?? r.target.ts, now: a.now, command });
   },
 });
@@ -105,7 +183,22 @@ export const decide = internalQuery({
 export async function replySuperseded(ctx: MutationCtx, answering: Id<"messages">, now: number): Promise<boolean> {
   const r = await around(ctx, answering);
   if (!r || r.target.direction !== "in") return false;
+  if (r.target.memoryExcludedAt!==undefined || r.target.withdrawnAt!==undefined) return true;
   return superseded({ answering: r.target, newer: r.newer, burstStartTs: r.burst[0]?.ts ?? r.target.ts, now });
+}
+
+/** A queued reply can outlive its input. A new text between bubbles should stop
+ * the tail, without interfering with an independent file, menu or command task. */
+export async function interruptedReply(ctx: MutationCtx, row: Doc<"messages">): Promise<boolean> {
+  if (!row.answering || row.kind !== "reply" || row.proactive || row.surface !== "imessage") return false;
+  const r = await around(ctx, row.answering);
+  if (!r || r.target.creatorId !== row.creatorId || r.target.direction !== "in"
+    || r.target.memoryExcludedAt !== undefined || r.target.withdrawnAt !== undefined) return true;
+  if (r.target.kind !== "inbound") return false;
+  if (classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command") return false;
+  // Storage order handles equal vendor timestamps. A long burst already present
+  // at admission still follows MAX_HOLD_MS. Only new arrivals interrupt delivery.
+  return r.newer.some(m => (inBurst(m) || silentEnd(m)) && m._creationTime > row._creationTime);
 }
 
 /** The whole burst a turn answers: oldest first, with what each one was. */
@@ -114,7 +207,7 @@ export const burstFor = internalQuery({
   handler: async (ctx, a): Promise<Array<{ id: Id<"messages">; kind: string; body: string; fileMime: string | null; hasFile: boolean; ts: number }>> => {
     const r = await around(ctx, a.messageId);
     if (!r) return [];
-    return r.burst.map((m) => ({ id: m._id, kind: m.kind ?? "inbound", body: m.body, fileMime: m.fileMime ?? null, hasFile: Boolean(m.fileId), ts: m.ts }));
+    return r.burst.map((m) => ({ id: m._id, kind: m.kind ?? "inbound", body: m.body, fileMime: m.fileMime ?? null, hasFile: Boolean(m.fileId || m.draftIssue || m.draftIncomingUntil), ts: m.ts }));
   },
 });
 
@@ -190,6 +283,11 @@ export const checkHush = internalAction({
   args: { creatorId: v.id("creators"), messageId: v.id("messages"), text: v.string() },
   handler: async (ctx, a): Promise<{ hush: boolean }> => {
     try {
+      // A complete literal filming subject cannot be a request to pause.
+      // Skip the secondary model for that closed grammar only. A refusal,
+      // qualifier we don't recognize or additional sentence still gets checked.
+      const point = firstAnswer(a.text);
+      if (point && "scene" in point) return { hush: false };
       const busy = await ctx.runQuery(internal.core.burst.busyWith, { creatorId: a.creatorId, now: Date.now() });
       if (!mightBeHush(a.text, busy)) return { hush: false };
       const r = await callModel(ctx, { creatorId: a.creatorId, purpose: "hush_check", model: REGISTRY.screener.primary, messages: [{ role: "system", content: HUSH_PROMPT }, { role: "user", content: a.text.slice(0, 200) }], temperature: 0, maxTokens: 3, apiKey: process.env.OPENROUTER_API_KEY ?? "" });
