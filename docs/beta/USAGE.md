@@ -2,6 +2,12 @@
 
 Sign in at `/ops` with a Clerk account allowed by [operator access](OPERATIONS.md). Check the environment in the header. The [console](../../app/ops/page.tsx) reads aggregate results on request. No message review, account export or analytics service is needed.
 
+## Check Messages before new invitations
+
+In **Messages**, choose **Check phone line**. This reads Linq’s directory for the configured lines and sends no text. The page shows the most restrictive signal, a timestamp and known reasons. It omits phone numbers, message content and free-form provider text. Opening the page only reads the saved result.
+
+Each successful [check](../../convex/ops.ts) is shared for 15 minutes. Concurrent checks share a single request. After a failed request, wait one minute and try again. A failed check leaves prior warnings visible. If the result is incomplete, old, or anything other than healthy, hold invitations. Confirm delivery on an authorized phone before expanding. [Opening the pilot](OPERATIONS.md#closed-pilot) is a separate decision.
+
 ## Check pilot progress
 
 Choose **Check pilot progress**. Redeemed invitations count seats. **Settings → Help improve Maya** is a separate, voluntary 35-day study. The first 24 hours start when someone joins the study. Earlier activity is unknown. Withdrawal and account deletion remove their contribution from future snapshots.
@@ -34,5 +40,5 @@ The [weekly cache check](../../convex/ops.ts) stops after four indexed pages of 
 Run the following from the repository root with synthetic records and mocked providers.
 
 ```sh
-node_modules/.bin/vitest run --maxWorkers=1 --minWorkers=1 app/ops convex/__tests__/ops.test.ts convex/account/__tests__/usage.test.ts tests/beta/journeys/study.test.ts tests/beta/economics/routes.test.ts convex/scout/__tests__/discovery.test.ts convex/scout/__tests__/watchRecovery.test.ts
+node_modules/.bin/vitest run --maxWorkers=1 --minWorkers=1 app/ops convex/__tests__/ops.test.ts convex/__tests__/opsPhone.test.ts convex/account/__tests__/usage.test.ts tests/beta/journeys/study.test.ts tests/beta/economics/routes.test.ts convex/scout/__tests__/discovery.test.ts convex/scout/__tests__/watchRecovery.test.ts
 ```

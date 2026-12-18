@@ -155,13 +155,32 @@ export async function upsertContactCard(identity: LinqIdentity, card: { phoneNum
   return patched.ok ? { ok: true, updated: true } : { ok: false, reason: patched.reason };
 }
 
-/** Every line on the account, with its sending status and reputation. */
-export async function listPhoneNumbers(identity: LinqIdentity, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; lines: Array<{ phoneNumber: string; status: string | null; reputation: string | null }> } | LinqError> {
+// Only these codes may cross into the operator dashboard. Never pass provider
+// notes, identifiers or arbitrary strings through as a reputation explanation.
+export const lineReasons = ["low_engagement", "overall_conversation_health", "volume_spike",
+  "new_conversation_rate", "opt_out_handling", "flagged", "other"] as const;
+export type LineReason = typeof lineReasons[number];
+export function safeReasons(raw: unknown): LineReason[] {
+  return Array.isArray(raw) ? lineReasons.filter(key => raw.includes(key)) : [];
+}
+type Line = {phoneNumber: string; status: string | null; reputation: string | null; watch: boolean; reasons: LineReason[]};
+
+/** Operational status and reputation are independent. An ACTIVE line can still need attention. */
+export async function listPhoneNumbers(identity: LinqIdentity, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; lines: Line[] } | LinqError> {
   const r = await call(identity, "GET", "/v3/phone_numbers", undefined, fetchImpl);
   if (!r.ok) return r;
   const j = (r.json ?? {}) as { phone_numbers?: Array<Record<string, unknown>>; data?: Array<Record<string, unknown>> };
   const rows = j.phone_numbers ?? j.data ?? [];
-  return { ok: true, lines: rows.map((x) => ({ phoneNumber: String(x.phone_number ?? x.number ?? ""), status: typeof x.status === "string" ? x.status : null, reputation: typeof x.reputation === "string" ? x.reputation : ((x.reputation as { status?: string } | undefined)?.status ?? null) })) };
+  if (!Array.isArray(rows)) return {ok:false, code:null, kind:"unknown", retryable:false, reason:"Unrecognized line list"};
+  return {ok:true, lines:rows.flatMap(x => {
+    if (!x || typeof (x.phone_number ?? x.number) !== "string") return [];
+    const status = x.line_status ?? x.status;
+    const rep = x.reputation as {state?: unknown; status?: unknown; reason_codes?: unknown} | null;
+    return [{ phoneNumber:String(x.phone_number ?? x.number),
+      status:status === "ACTIVE" || status === "FLAGGED" ? status : null,
+      reputation:lineReputation(rep?.state, rep?.status ?? x.reputation),
+      watch:rep?.state === "WATCH", reasons:safeReasons(rep?.reason_codes) }];
+  })};
 }
 
 /** The webhook subscription: our URL, pinned to a payload version, the events we handle. Returns the signing secret ONCE. */
@@ -226,11 +245,19 @@ export type LinqEvent =
   | { type: "failed"; eventId: string; messageId: string; chatId: string; code: number | null; reason: string }
   | { type: "reaction"; eventId: string; chatId: string; messageId: string; from: string; reactionType: LinqReaction | "unknown"; emoji: string | null; added: boolean }
   | { type: "typing"; eventId: string; chatId: string }
-  | { type: "line"; eventId: string; phoneNumber: string; status: string | null; reputation: string | null; previousStatus: string | null; previousReputation: string | null }
+  | { type: "line"; eventId: string; phoneNumber: string; status: string | null; reputation: string | null; previousStatus: string | null; previousReputation: string | null; watch: boolean; reasons: LineReason[] }
   | { type: "ignored"; eventId: string | null; why: string };
 
 const svc = (s: unknown): LinqService | null => (s === "iMessage" || s === "RCS" || s === "SMS" ? s : null);
 const ms = (s: unknown): number => { const t = typeof s === "string" ? Date.parse(s) : NaN; return Number.isFinite(t) ? t : Date.now(); };
+
+/** Linq's line state takes precedence. WATCH has the same send limits as HEALTHY. */
+function lineReputation(state: unknown, legacy: unknown): string | null {
+  if (state === "HEALTHY" || state === "WATCH") return "HEALTHY";
+  if (state === "NEEDS_ATTENTION") return "AT_RISK";
+  if (state === "DELIVERY_LIMITED") return "CRITICAL";
+  return legacy === "HEALTHY" || legacy === "AT_RISK" || legacy === "CRITICAL" ? legacy : null;
+}
 
 /** Pure: a `2026-02-03` envelope → ours. Anything else is `ignored` with the reason. */
 export function parseLinqEvent(json: unknown): LinqEvent {
@@ -268,8 +295,19 @@ export function parseLinqEvent(json: unknown): LinqEvent {
     }
     case "chat.typing_indicator.started":
       return { type: "typing", eventId, chatId };
-    case "phone_number.status_updated":
-      return { type: "line", eventId, phoneNumber: String(d.phone_number ?? ""), status: (d.new_status as string) ?? null, reputation: (d.new_reputation as string) ?? null, previousStatus: (d.previous_status as string) ?? null, previousReputation: (d.previous_reputation as string) ?? null };
+    case "phone_number.status_updated": {
+      const phoneNumber = typeof d.phone_number === "string" ? d.phone_number.trim() : "";
+      const serviceStatus = (s: unknown) => s === "ACTIVE" || s === "FLAGGED" ? s : null;
+      const status = serviceStatus(d.new_status);
+      const reputation = lineReputation(d.new_state, d.new_reputation);
+      if (!phoneNumber || (!status && !reputation)) return { type: "ignored", eventId, why: "missing line or line health change" };
+      return {
+        type: "line", eventId, phoneNumber, status, reputation,
+        watch: d.new_state === "WATCH", reasons: safeReasons(d.reason_codes),
+        previousStatus: serviceStatus(d.previous_status),
+        previousReputation: lineReputation(d.previous_state, d.previous_reputation),
+      };
+    }
     default:
       return { type: "ignored", eventId, why: `unhandled event type ${e.event_type}` };
   }

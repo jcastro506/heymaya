@@ -5,7 +5,7 @@ import { UserButton, useAuth } from "@clerk/nextjs";
 import { useAction, useConvex, useConvexAuth, useQuery } from "convex/react";
 import Link from "next/link";
 import { api } from "@/convex/_generated/api";
-import type { PilotReport, Report } from "@/convex/ops";
+import type { PhoneStatus, PilotReport, Report } from "@/convex/ops";
 import type { Period } from "@/convex/core/opsReport";
 import type { Mark } from "@/convex/lib/usage";
 import { OnboardingProgress } from "./OnboardingProgress";
@@ -35,12 +35,13 @@ export default function Operations() {
       <header><span>Maya · {status.source}</span><Link href="/ops/taste">Review test ideas</Link><UserButton/></header>
       <h1>Service health</h1>
       <p>Only aggregate results appear here. Cost reporting days begin at midnight UTC.</p>
+      {status.phone && <PhoneHealth key={"phone-"+sessionId} phone={status.phone}/>}
       <Ledger key={sessionId}/>
       <Pilot key={"study-"+sessionId}/>
       <section>
         <h2>Background work</h2>
         <p>{warnings.length ? warnings.map(b => b.vendor + (b.open ? " paused" : " " + b.verdict)).join(" · ") :
-          status.breakers.length ? "No current vendor warnings." : "No vendor health checks recorded."}</p>
+          status.breakers.length ? "No open vendor circuit breakers." : "No vendor health checks recorded."}</p>
         <p>{trouble.length ? trouble.length + " tasks have recent failures." :
           status.jobs.some(j => j.runs) ? "No failures in recorded task history." : "No task history available."}</p>
         <details><summary>Recent runs by task</summary><div className="ops-table">
@@ -52,6 +53,50 @@ export default function Operations() {
       </section>
     </div>
   </main>;
+}
+
+const phoneCopy: Record<PhoneStatus["level"],string> = {
+  unconfigured:"A carrier check is unavailable in this environment.",
+  unknown:"Line health is unconfirmed. Check before inviting creators.",
+  limited:"Delivery may be blocked. Pause invitations and outbound texts.",
+  attention:"The carrier recommends slowing down. Hold new invitations.",
+  watch:"The carrier is watching a change in activity. Keep new invitations on hold.",
+  healthy:"The last carrier check was healthy. Verify a real reply before expanding.",
+};
+const reasonCopy: Record<PhoneStatus["reasons"][number],string> = {
+  low_engagement:"Low engagement", overall_conversation_health:"Conversation health", volume_spike:"Volume spike",
+  new_conversation_rate:"New conversation rate", opt_out_handling:"Opt-out handling", flagged:"Line flagged", other:"Other signal",
+};
+
+function PhoneHealth({phone}:{phone:PhoneStatus}) {
+  const check = useAction(api.ops.checkPhone);
+  const [pending,setPending] = useState(false);
+  const [note,setNote] = useState("");
+  async function refresh() {
+    if (pending) return;
+    setPending(true);
+    setNote("");
+    try {
+      const result = await check({});
+      setNote(result === "updated" ? "Checked." : result === "cached"
+        ? "A recent check is shared across the team. Try again later."
+        : "Couldn’t refresh. Verify the line before inviting anyone.");
+    } catch {
+      setNote("Couldn’t refresh. Try again later.");
+    } finally { setPending(false); }
+  }
+  const warning = phone.level==="limited" || phone.level==="attention";
+  return <section aria-labelledby="messages-title">
+    <h2 id="messages-title">Messages</h2>
+    <p className="ops-notice" role={warning?"alert":undefined}>{phoneCopy[phone.level]}</p>
+    {phone.reasons.length>0 && <p>{phone.reasons.map(r=>reasonCopy[r]).join(" · ")}</p>}
+    {phone.observedAt!==null && <p>Last observation · {new Date(phone.observedAt).toISOString().slice(0,16).replace("T"," ")} UTC</p>}
+    {phone.failed && <p>The last check was incomplete. Earlier warnings stay visible.</p>}
+    {phone.level!=="unconfigured" && <div className="ops-buttons">
+      <button disabled={pending} onClick={()=>void refresh()}>{pending?"Checking…":"Check phone line"}</button>
+      <span role="status">{note || "One check per 15 minutes. Sends no texts."}</span>
+    </div>}
+  </section>;
 }
 
 function Ledger() {

@@ -53,7 +53,11 @@ export const linqWebhookHttp = httpAction(async (ctx, request) => {
       await ctx.scheduler.runAfter(0, internal.imessage.linqEvents.failed, { channelMessageId: e.messageId, reason: `${e.reason}${e.code ? ` (${e.code})` : ""}`, code: e.code ?? undefined, chatId: e.chatId });
       return ok();
     case "line":
-      await ctx.scheduler.runAfter(0, internal.imessage.linqEvents.line, { phoneNumber: e.phoneNumber, status: e.status ?? undefined, reputation: e.reputation ?? undefined, previousStatus: e.previousStatus ?? undefined, previousReputation: e.previousReputation ?? undefined });
+      await ctx.scheduler.runAfter(0, internal.imessage.linqEvents.line, {
+        phoneNumber: e.phoneNumber, status: e.status ?? undefined, reputation: e.reputation ?? undefined,
+        previousStatus: e.previousStatus ?? undefined, previousReputation: e.previousReputation ?? undefined,
+        watch: e.watch, reasons: e.reasons,
+      });
       return ok();
     case "typing":
       return ok(); // Noted, not acted on: she doesn't wait on them typing.
