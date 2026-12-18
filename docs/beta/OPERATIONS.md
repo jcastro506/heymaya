@@ -2,6 +2,16 @@
 
 Working decisions for the next build. This document describes the target controls. See [progress](PROGRESS.md) for implemented checks, [source reuse](CACHE.md) for shared reads and [the release gates](PLAN.md) for what still needs proof. Estimates and sample results belong with a dated price sheet. No billing or provider account change follows from this plan.
 
+## Closed pilot
+
+**Enrollment remains paused.** As of 18 December 2026, Apple processed [build 2111](APPLE_HANDOFF.md) for the existing internal TestFlight group only. A physical install, live phone round trip and external beta review are still outstanding.
+
+**Check the sending line before the first test and each expansion.** Read both fields in Linq for the line configured on staging. Service status `ACTIVE` can coexist with a [phone reputation](https://docs.linqapp.com/channel/imessage/guides/phone-numbers/phone-reputation/) of `NEEDS_ATTENTION`. Hold new admissions in that case. Check delivery failures and opt-outs, then confirm recovery in Linq before proceeding. A status-only update leaves the [previous reputation](../../convex/imessage/linqEvents.ts) in place.
+
+The [webhook parser](../../convex/integrations/linq/client.ts) maps `NEEDS_ATTENTION` to `AT_RISK` and `DELIVERY_LIMITED` to `CRITICAL`. The [sending checks](../../convex/core/phoneRail.ts) cap proactive texts at one per creator per local day at risk and hold them entirely for critical health or a flagged line. The operator controls enrollment separately.
+
+After the [physical checks and external review](APPLE_HANDOFF.md#before-inviting-creators), start with **5 consenting adults**. Expand to **15 total** after at least 48 hours without a trust or blocking issue. Consider **50 total** after reviewing seven days of real use, delivery, opt-outs and spend. Stop expansion for a trust incident or repeated blocking failure. See the [pilot gates](PLAN.md).
+
 ## What runs where
 
 One app and one phone conversation share the creator’s projects, instructions, permissions, preferences and history. Each feature has a single server decision about entitlement, admission, freshness and contact. Compute a fact once. Spend on judgment only when the answer could change.
@@ -97,12 +107,12 @@ Version 1 opens in **Settings → Help improve Maya** and on the waiting or retr
 
 ### Reading the first steps
 
-The no-TikTok route for a new adult creator went from five screens and 8–9 deliberate actions to one screen and three actions. This is a walkthrough of the successful route after authentication. Count entering or changing a field once, accepting defaults without editing as zero, and each toggle or button once. Exclude typing individual characters, scrolling, authentication challenges, retries and the separate **Send** in Messages.
+The [invitation flow](../../apps/ios/Maya/Features/Onboarding/PilotHandoff.swift) for a new adult creator without TikTok went from five screens and 8–9 deliberate actions to one screen and four actions. This counts the successful route after sign-in when admissions are open. Count entering a field once and each toggle or button once. Exclude scrolling, retries and the separate **Send** in Messages.
 
 | Route | Steps through requesting the draft |
 | --- | --- |
 | Prior beta | Confirm a suggested name or enter one and continue (1–2), enter the invitation, confirm age and join (3), choose a first video (1), enter a subject and save (2), tap Text Maya (1). |
-| Current beta | Enter the invitation, confirm age and tap Open Messages (3). |
+| Current beta | Enter the invitation code, confirm **I’m 18 or older**, select **Allow AI assistance** and tap **Open Messages** (4). |
 
 This comparison measures the interface. Neither the app opening Messages nor a canceled draft is tracked in the study. A token can be reused and never sent. Most creators can pair before opting in, so the volunteers who joined unpaired cannot represent the whole signup population.
 

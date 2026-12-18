@@ -2,7 +2,9 @@
  * fragments, arbitrary labels, billing identities or unbounded fleet scans. */
 import {v} from "convex/values";
 import {internal} from "./_generated/api";
-import {action, internalQuery, query, type ActionCtx} from "./_generated/server";
+import {action, internalQuery, query, type ActionCtx, type QueryCtx} from "./_generated/server";
+import {internalMutation} from "./lib/functions";
+import {listPhoneNumbers, resolveLinqIdentity, safeReasons, type LineReason} from "./integrations/linq/client";
 import {accumulator, bounds, budgetUsd, compactCost, type Observation} from "./core/opsReport";
 import {readRecent} from "./core/timedJobs";
 import {isOperator} from "./lib/operator";
@@ -17,6 +19,110 @@ const MAX_PAGES = 300;
 const VENDORS = new Set(["scrapecreators", "gemini", "google", "openrouter", "groq", "claw", "linq",
   "telegram", "zernio", "tavily", "stripe", "clerk", "convex"]);
 
+// Messages readiness is independent of request failures. One operator check
+// covers the whole deployment. Loading /ops or opening the app never calls Linq.
+const CHECK_KEY = "ops:linq:refresh";
+const CHECK_TTL = 15 * 60_000;
+const RETRY_TTL = 60_000;
+const apiBase = "https://api.linqapp.com/api/partner";
+const lines = () => {
+  const all = [...new Set((process.env.LINQ_LINE_NUMBER ?? "").split(",").map(v=>v.trim()))];
+  const id = resolveLinqIdentity();
+  return id?.baseUrl === apiBase && all.length <= 50 && all.every(x=>/^\+[1-9]\d{7,14}$/.test(x)) ? all : [];
+};
+const readSync = (ctx: Pick<QueryCtx,"db">, key: string) =>
+  ctx.db.query("syncState").withIndex("by_key", q=>q.eq("key",key)).unique();
+
+type PhoneLevel = "unconfigured" | "unknown" | "limited" | "attention" | "watch" | "healthy";
+export type PhoneStatus = {level:PhoneLevel; observedAt:number|null; reasons:LineReason[]; failed:boolean};
+async function readPhone(ctx: QueryCtx): Promise<PhoneStatus> {
+  const numbers = lines();
+  if (!numbers.length) return {level:"unconfigured",observedAt:null,reasons:[],failed:false};
+  const poll = await readSync(ctx,CHECK_KEY);
+  const rows = await Promise.all(numbers.map(n=>readSync(ctx,"linq:line:"+n)));
+  const flags = new Set<PhoneLevel>();
+  const reasons = new Set<LineReason>();
+  for (const row of rows) {
+    if (!row) { flags.add("unknown"); continue; }
+    try {
+      const data = JSON.parse(row.value);
+      if (data.status==="FLAGGED" || data.reputation==="CRITICAL") flags.add("limited");
+      else if (data.reputation==="AT_RISK") flags.add("attention");
+      else if (data.status!=="ACTIVE" || data.reputation!=="HEALTHY") flags.add("unknown");
+      else if (data.watch===true) flags.add("watch");
+      for (const reason of safeReasons(data.reasons)) reasons.add(reason);
+    } catch { flags.add("unknown"); }
+  }
+  const failed = poll?.value==="failed";
+  if (failed) flags.add("unknown");
+  const level = (["limited","attention","unknown","watch"] as const).find(v=>flags.has(v)) ?? "healthy";
+  const oldest = Math.min(...rows.map(r=>r?.updatedAt ?? 0));
+  return {level,observedAt:oldest||null,reasons:[...reasons],failed};
+}
+
+export const claimPhone = internalMutation({
+  args: {},
+  handler: async (ctx):Promise<number|null> => {
+    const now = Date.now();
+    const row = await readSync(ctx,CHECK_KEY);
+    if (row && now-row.updatedAt < (row.value==="ok" ? CHECK_TTL : RETRY_TTL)) return null;
+    const data = {key:CHECK_KEY, value:"checking", updatedAt:now};
+    if (row) await ctx.db.patch(row._id,data);
+    else await ctx.db.insert("syncState",data);
+    return now;
+  },
+});
+
+export const finishPhone = internalMutation({
+  args: { started:v.number(), results:v.array(v.object({
+    number:v.string(), status:v.union(v.literal("ACTIVE"),v.literal("FLAGGED")),
+    reputation:v.union(v.literal("HEALTHY"),v.literal("AT_RISK"),v.literal("CRITICAL")),
+    watch:v.boolean(), reasons:v.array(v.string()),
+  })) },
+  handler: async (ctx,{started,results}):Promise<boolean> => {
+    const poll = await readSync(ctx,CHECK_KEY);
+    if (poll?.value!=="checking" || poll.updatedAt!==started) return false;
+    const configured = lines();
+    const complete = configured.length>0 && results.length===configured.length &&
+      configured.every(n=>results.some(r=>r.number===n));
+    for (const {number,status,reputation,watch,reasons} of results) {
+      if (!configured.includes(number)) continue;
+      const key = "linq:line:"+number;
+      const row = await readSync(ctx,key);
+      // A webhook delivered during this check has priority over the older directory snapshot.
+      if (row && row.updatedAt>=started) continue;
+      const value = JSON.stringify({status,reputation,watch,reasons:safeReasons(reasons)});
+      if (row) await ctx.db.patch(row._id,{value,updatedAt:started});
+      else await ctx.db.insert("syncState",{key,value,updatedAt:started});
+    }
+    await ctx.db.patch(poll._id,{value:complete?"ok":"failed",updatedAt:Date.now()});
+    return complete;
+  },
+});
+
+type PhoneCheck = "updated"|"cached"|"unavailable"|null;
+export const checkPhone = action({
+  args: {},
+  handler: async (ctx):Promise<PhoneCheck> => {
+    if (!await isOperator(ctx)) return null;
+    const identity = resolveLinqIdentity(), configured = lines();
+    if (!identity || !configured.length || identity.baseUrl!==apiBase) return "unavailable";
+    const started:number|null = await ctx.runMutation(internal.ops.claimPhone,{});
+    if (started===null) return "cached";
+    const result = await listPhoneNumbers(identity,(url,options)=>fetch(url,{...options,redirect:"error",
+      signal:AbortSignal.timeout(8_000)})).catch(()=>null);
+    const results = result?.ok ? configured.flatMap(number=>{
+      const found = result.lines.filter(line=>line.phoneNumber===number);
+      if (found.length!==1) return [];
+      const {status,reputation,watch,reasons} = found[0];
+      if ((status!=="ACTIVE" && status!=="FLAGGED") ||
+          (reputation!=="HEALTHY" && reputation!=="CRITICAL" && reputation!=="AT_RISK")) return [];
+      return [{number,status,reputation,watch,reasons} as const];
+    }) : [];
+    return await ctx.runMutation(internal.ops.finishPhone,{started,results}) ? "updated" : "unavailable";
+  },
+});
+
 export const status = query({
   args: {},
   handler: async ctx => {
@@ -26,7 +132,7 @@ export const status = query({
     const breakers = (await ctx.db.query("vendorBreaker").take(100)).filter(row => VENDORS.has(row.vendor))
       .map(row => ({vendor: row.vendor, verdict: row.verdict, open: !!row.open}));
     const jobs = (await readRecent(ctx)).map(({job, runs, failed, p100ms}) => ({job, runs, failed, longestMs: p100ms}));
-    return {source, breakers, jobs};
+    return {source, breakers, jobs, phone:await readPhone(ctx)};
   },
 });
 

@@ -1,8 +1,6 @@
 # Maya for iOS
 
-Native SwiftUI app (docs/CREATOR_COMPANION_APP_SPEC.md §0 D1). It reads the same Convex
-queries the web Mission Control used (`convex/ui.ts`) and signs in with the same Clerk
-instance, so a creator's data is already there.
+Native SwiftUI companion for projects, opportunities and settings. Creators talk to Maya in Messages. The app uses Clerk for sign-in and Convex for shared project state.
 
 ## Run it
 
@@ -12,8 +10,7 @@ xcodegen          # generates Maya.xcodeproj from project.yml (the project file 
 open Maya.xcodeproj
 ```
 
-Pick an iPhone simulator and press Run. Debug builds talk to the creator dev deployment
-(`impressive-roadrunner-997`) and the Clerk development instance (`Config/Debug.xcconfig`).
+Pick an iPhone simulator and press Run. Debug uses creator development. Release uses closed staging for the app, Share and widget. Both builds use Clerk’s test instance. Check the [staging configuration](../../docs/beta/STAGING.md) before testing.
 
 > Build output goes to Xcode's DerivedData, outside Desktop. Building *inside* an
 > iCloud-synced Desktop folder fails code signing with "resource fork, Finder information,
@@ -21,21 +18,15 @@ Pick an iPhone simulator and press Run. Debug builds talk to the creator dev dep
 
 ## Tests
 
-`MayaTests/ContractTests` decodes real outputs of every app-facing query, captured with
-`npx convex run ui:<name> --identity '{"subject":"eval:vanessaalopezz",…}'`. Re-capture a
-fixture whenever its query changes; a failing decode means the app would break.
+`MayaTests/ContractTests` decodes saved outputs of app-facing queries. Refresh fixtures with a synthetic development identity whenever a query changes. A failed decode can break the app.
 
 ## TestFlight (operator)
 
-1. Create `Config/Local.xcconfig` with `MAYA_DEVELOPMENT_TEAM = <your Apple team id>`.
-2. Create the app record in App Store Connect with bundle id `ai.heymaya.maya`.
-3. In Xcode: Product → Archive → Distribute → TestFlight.
+As of 18 December 2026, **0.1.0 (2111)** passed validation and Apple processing via the standard App Store Connect upload. Only **Team Maya** is assigned, with two existing internal testers and zero individual assignments. Enrollment remains closed. Physical installation is unconfirmed and no external review was submitted.
 
-## Clerk dashboard (operator, once)
+For future archives, use the existing **HeyMaya** record (`ai.heymaya.maya`) and private `Config/Local.xcconfig` for `MAYA_DEVELOPMENT_TEAM`. Follow the [archive checks](../../docs/beta/IOS_RELEASE.md) and [TestFlight handoff](../../docs/beta/APPLE_HANDOFF.md). Check automatic internal distribution before uploading.
 
-- **Native applications:** register the iOS app (team id + `ai.heymaya.maya`).
-- **Sign in with Apple:** enable it as a social connection (it's missing from the sign-in sheet until then).
-- **Convex integration:** make sure it's enabled, so the session token Convex receives is accepted.
+On a physical iPhone, verify Clerk sign-in and paused access first. If login fails, check Clerk’s native app registration, callback and Convex integration. Before pairing, check [line health](../../docs/beta/OPERATIONS.md#closed-pilot). With authorized test access, the four actions after sign-in share one screen. Enter the code, confirm age, allow AI assistance and tap **Open Messages**. The creator separately taps **Send** in Messages. Confirm a reply and the return to Today.
 
 ## Test the creator journey
 

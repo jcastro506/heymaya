@@ -77,6 +77,28 @@ describe("Linq client (pure)", () => {
     expect(parseLinqEvent({ event_type: "poll.sent", event_id: "e5", data: {} }).type).toBe("ignored");
     expect(parseLinqEvent({ nope: true }).type).toBe("ignored");
   });
+
+  it("ignores empty line updates and only passes usable changes to the scheduler", () => {
+    const event = (data: Record<string, unknown>) => parseLinqEvent({ event_type: "phone_number.status_updated", event_id: "line", data });
+    expect(event({ new_status: "ACTIVE" }).type).toBe("ignored");
+    expect(event({ phone_number: PHONE, new_status: " ", previous_reputation: "HEALTHY" }).type).toBe("ignored");
+    expect(event({ phone_number: PHONE, new_status: 42, new_reputation: "AT_RISK", previous_reputation: "HEALTHY" }))
+      .toMatchObject({ type: "line", phoneNumber: PHONE, status: null, reputation: "AT_RISK", previousReputation: "HEALTHY" });
+    expect(event({ phone_number: PHONE, new_status: "ACTIVE", new_reputation: {} }))
+      .toMatchObject({ type: "line", status: "ACTIVE", reputation: null });
+  });
+
+  it("prefers Linq line states and falls back to legacy reputation for older events", () => {
+    const event = (data: Record<string, unknown>) => parseLinqEvent({ event_type: "phone_number.status_updated", event_id: "line", data: { phone_number: PHONE, ...data } });
+    expect(event({ new_state: "NEEDS_ATTENTION", previous_state: "WATCH", new_reputation: "HEALTHY" }))
+      .toMatchObject({ type: "line", reputation: "AT_RISK", previousReputation: "HEALTHY" });
+    expect(event({ new_state: "DELIVERY_LIMITED", previous_state: "HEALTHY" }))
+      .toMatchObject({ type: "line", reputation: "CRITICAL", previousReputation: "HEALTHY" });
+    expect(event({ new_state: "WATCH", reason_codes: ["volume_spike", "secret"] }))
+      .toMatchObject({ type: "line", watch: true, reasons: ["volume_spike"], reputation: "HEALTHY" });
+    expect(event({ new_state: "UNKNOWN", new_reputation: "CRITICAL" }))
+      .toMatchObject({ type: "line", reputation: "CRITICAL" });
+  });
 });
 
 describe("the phone rail (pure): Linq's chat health", () => {
@@ -259,6 +281,44 @@ describe("Linq on the rows, with the vendor's HTTP faked at fetch", () => {
     expect(r.bad).toBe(true);
     const health = await t.run((ctx) => ctx.db.query("vendorHealth").collect());
     expect(health.some((h) => h.vendor === "linq" && !h.ok)).toBe(true);
+  });
+
+  it("a signed status-only update keeps the line's at-risk daily cap and operator warning", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const t = convexTest(schema, modules);
+    const phoneNumber = "+15550001111";
+    const creatorId = await paired(t, "a", PHONE, { line: phoneNumber });
+    await t.run(ctx => ctx.db.patch(creatorId, { textFirstPace: "more" }));
+    await t.mutation(internal.core.imessage.recordLine, { phoneNumber, status: "FLAGGED", reputation: "AT_RISK" });
+    const body = JSON.stringify({ event_type: "phone_number.status_updated", event_id: "line-1", data: { phone_number: phoneNumber, new_status: "ACTIVE", previous_status: "FLAGGED" } });
+    const ts = Math.floor(Date.now() / 1000);
+    const headers = { "webhook-id": "line-1", "webhook-timestamp": String(ts), "webhook-signature": await signWebhook(SECRET, "line-1", ts, body) };
+    expect((await t.fetch("/linq/webhook", { method: "POST", headers, body })).status).toBe(200);
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+
+    const send = (dedupeKey: string) => t.mutation(internal.core.messages.send, { creatorId, surface: "imessage", body: "idea", dedupeKey, proactive: true, kind: "scout" });
+    expect((await send("first")).sent).toBe(true);
+    // The creator replied and normally allows two check-ins, so only the line cap should hold this one.
+    await t.run(ctx => ctx.db.insert("messages", { creatorId, direction: "in", surface: "imessage", body: "thanks", ts: Date.now() }));
+    expect((await send("second")).held).toMatch(/phone rail: .*at risk/);
+    const check = await t.run(ctx => ctx.db.query("vendorHealth").unique());
+    expect(check).toMatchObject({ ok: false, detail: { status: "ACTIVE", reputation: "AT_RISK", was: { status: "FLAGGED", reputation: "AT_RISK" } } });
+    await t.mutation(internal.imessage.linqEvents.line, { phoneNumber, reputation: "HEALTHY" });
+    expect((await send("after-recovery")).sent).toBe(true);
+  });
+
+  it("a reputation-only recovery leaves a flagged line blocked until its status clears", async () => {
+    const t = convexTest(schema, modules);
+    const phoneNumber = "+15550001111";
+    const creatorId = await paired(t, "a", PHONE, { line: phoneNumber });
+    const line = internal.imessage.linqEvents.line;
+    await t.mutation(line, { phoneNumber, status: "FLAGGED", reputation: "CRITICAL" });
+    expect(await t.mutation(line, { phoneNumber, reputation: "HEALTHY" })).toEqual({ bad: true });
+    const send = (dedupeKey: string) => t.mutation(internal.core.messages.send, { creatorId, surface: "imessage", body: "idea", dedupeKey, proactive: true, kind: "scout" });
+    expect((await send("held")).held).toMatch(/phone rail: .*critical/);
+    expect(await t.mutation(line, { phoneNumber, status: "ACTIVE" })).toEqual({ bad: false });
+    expect((await send("recovered")).sent).toBe(true);
   });
 
   it("the silence ladder, on rows: after one unanswered idea the next waits; their reply resets it", async () => {

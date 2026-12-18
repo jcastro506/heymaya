@@ -4,6 +4,7 @@
  */
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
+import { safeReasons } from "../integrations/linq/client";
 import { pauseCreator } from "../core/paused";
 import { internalMutation } from "../lib/functions";
 import type { Doc } from "../_generated/dataModel";
@@ -66,15 +67,31 @@ export const failed = internalMutation({
  * (core/alerts.ts, customer-chat guard included). Linq: page on FLAGGED, slow on AT_RISK/CRITICAL.
  */
 export const line = internalMutation({
-  args: { phoneNumber: v.string(), status: v.optional(v.string()), reputation: v.optional(v.string()), previousStatus: v.optional(v.string()), previousReputation: v.optional(v.string()) },
+  args: {
+    phoneNumber: v.string(), status: v.optional(v.string()), reputation: v.optional(v.string()),
+    previousStatus: v.optional(v.string()), previousReputation: v.optional(v.string()),
+    watch: v.optional(v.boolean()), reasons: v.optional(v.array(v.string())),
+  },
   handler: async (ctx, a): Promise<{ bad: boolean }> => {
     const key = `linq:line:${a.phoneNumber}`;
-    const value = JSON.stringify({ status: a.status ?? null, reputation: a.reputation ?? null });
     const row = await ctx.db.query("syncState").withIndex("by_key", (q) => q.eq("key", key)).unique();
-    if (row) await ctx.db.patch(row._id, { value, updatedAt: Date.now() });
-    else await ctx.db.insert("syncState", { key, value, updatedAt: Date.now() });
-    const bad = a.status === "FLAGGED" || a.reputation === "CRITICAL" || a.reputation === "AT_RISK";
-    await ctx.db.insert("vendorHealth", { vendor: "linq", check: `line ${a.phoneNumber}`, ok: !bad, detail: { status: a.status ?? null, reputation: a.reputation ?? null, was: { status: a.previousStatus ?? null, reputation: a.previousReputation ?? null } }, at: Date.now() });
+    // As in core/imessage.recordLine, a partial update cannot clear the other signal.
+    const prev = row ? JSON.parse(row.value) as {
+      status: string | null; reputation: string | null; watch?: boolean; reasons?: string[];
+    } : { status: null, reputation: null };
+    const next = {
+      status: a.status ?? prev.status,
+      reputation: a.reputation ?? prev.reputation,
+      watch: (a.reputation ? a.watch : prev.watch) === true,
+      reasons: safeReasons(a.reputation ? a.reasons : prev.reasons),
+    };
+    const value = JSON.stringify(next);
+    const now = Date.now();
+    if (row) await ctx.db.patch(row._id, { value, updatedAt: now });
+    else await ctx.db.insert("syncState", { key, value, updatedAt: now });
+    const bad = next.status === "FLAGGED" || next.reputation === "CRITICAL" || next.reputation === "AT_RISK";
+    const was = { status: a.previousStatus ?? prev.status, reputation: a.previousReputation ?? prev.reputation };
+    await ctx.db.insert("vendorHealth", { vendor: "linq", check: `line ${a.phoneNumber}`, ok: !bad, detail: { ...next, was }, at: now });
     return { bad };
   },
 });
