@@ -9,6 +9,7 @@
 import type { ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
+import { claimsVideoWork } from "../core/envelope";
 import { REGISTRY } from "./registry";
 import { internal } from "../_generated/api";
 import { claimsIn, numbersIn, unbacked } from "../core/numbers";
@@ -101,6 +102,7 @@ export async function critique(
   ctx: ActionCtx,
   input: { creatorId: Id<"creators">; kind: string; text: string; evidence: unknown; voice: unknown; directives: string[]; causesEvidenced?: boolean },
 ): Promise<CritiqueResult> {
+  if (claimsVideoWork(input.text)) return {pass:false,problems:["false_action"],note:"Maya can only offer written feedback on footage. Make the cut a concrete suggestion for the creator. Never promise or claim an edit, video export or post."};
   if (inventedRanking(input.text)) return {pass:false,problems:["unsupported_claim"],note:"Do not infer account restrictions or explain a ranking mechanism. State the observed change and what they can check."};
   if (reusesVoiceExample(input.text)) return { pass: false, problems: ["slop"], note: "copied the voice example instead of answering this message" };
   // A "why did it do that" read is SUPPOSED to name a cause; when code has already checked each cause

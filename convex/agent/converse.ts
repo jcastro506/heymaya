@@ -8,7 +8,7 @@
 import { carriesLesson, lessonFits, lessonKey, momentLesson, withLesson } from "../onboarding/lessons";
 import { dayKeyInZone } from "../core/cadence";
 import { platformOn, TIKTOK_ONLY_LINE } from "../config/platforms";
-import { closesReply, phoneReply } from "../core/envelope";
+import { closesReply, phoneReply, VIDEO_ADVICE_ONLY } from "../core/envelope";
 import { carried } from "../core/editor";
 import { obviousCadence } from "./classify";
 import { v } from "convex/values";
@@ -18,7 +18,7 @@ import { callModel } from "../core/llm";
 import { REGISTRY } from "./registry";
 import { buildPrefix, buildSuffix, producedStamp } from "./context";
 import { deliverNow } from "../core/scheduler";
-import { classifyInbound, looksMultiPart, type Route } from "./inbound";
+import { asksToChangeVideo, classifyInbound, looksMultiPart, type Route } from "./inbound";
 import { classifyText } from "./classify";
 import { investigate } from "./investigate";
 import { internalQuery } from "../_generated/server";
@@ -781,6 +781,15 @@ export const run = internalAction({
           skipThrough:p.skipThrough,paid:p.paid,reuseOnly:true,
         });
       }
+    }
+    if (!args.rerouted && !args.handledNote && target.kind==="inbound" && !target.fileId && !target.fileMime &&
+        !burst.some(item=>item.hasFile) && asksToChangeVideo(burstText)) {
+      await ctx.runMutation(internal.core.messages.send,{
+        creatorId:creator._id,surface:creator.channel.kind??"imessage",kind:"reply",proactive:false,answering:target._id,
+        body:VIDEO_ADVICE_ONLY+" Send a clip here and I’ll suggest a place to start.",dedupeKey:"video-advice:"+target._id,
+      });
+      await deliverNow(ctx as never);
+      return {ok:true,reason:"video advice only"};
     }
     // §1 chat is complete: the same rows the Settings controls write, from a sentence.
     if (intent.intent === "manage") {

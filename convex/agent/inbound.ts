@@ -78,3 +78,15 @@ export function classifyInbound(input: { text: string; kind: string; mime?: stri
   }
   return { route: "text" };
 }
+
+/** Answer only a stand-alone capability or direct file request here.
+ * "Where would you trim this?" and requests about text need the full turn.
+ * A new upload or a direct follow-up uses the grounded clip path instead. */
+export function asksToChangeVideo(raw:string):boolean {
+  if(raw.length>180)return false;
+  const text=raw.toLowerCase().replace(/’/g,"'").replace(/\s+/g," ").trim()
+    .replace(/^(?:(?:hey |hi )?maya|hey|hi|ok|okay)[,!. ]+/,"").replace(/[?.!]+$/,"");
+  if(/^(?:are (?:you|u)|is maya) (?:also )?(?:a |an? ai )?video editor$/.test(text) ||
+     /^(?:do you (?:offer|do)|can you do) video editing(?: too)?$/.test(text))return true;
+  return /^(?:(?:(?:can|could|will|do|would) (?:you|u|maya)|i (?:want|need) you to|please|pls|just|actually|also|directly) )*(?:(?:edit|trim|cut|stitch|combine|merge|render|export|upload|post|publish|crop|splice|shorten) (?:(?:a|my|the|this|that|these|those|some|our|two|three|four|all|of) ){0,4}(?:clips?|videos?|tiktoks?|footage|movies?|mp4|rough cut|final cut|video files?)|(?:make|do) (?:a |the |my )?(?:video edit|final cut)|(?:send|give) me (?:back )?(?:the |an? |my )?(?:edited|finished|final) (?:clip|video|mp4|cut|file))(?:(?: back| together| for me| yourself| too| directly| in the app| here| on tiktok| to tiktok| and send (?:it |them )?back| please| pls)){0,4}$/.test(text);
+}

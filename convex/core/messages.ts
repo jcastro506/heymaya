@@ -29,7 +29,7 @@ import { markOffered } from "./unseen";
 import { internalQuery } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
 import { internal } from "../_generated/api";
-import { splitParts, unwrapModelEnvelope } from "./envelope";
+import { claimsVideoWork, splitParts, unwrapModelEnvelope, VIDEO_ADVICE_ONLY } from "./envelope";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 // ⚠️ Static. Convex MUTATIONS cannot do dynamic imports — only actions can, and
@@ -425,7 +425,9 @@ export const send = internalMutation({
     // A person never receives a JSON envelope. Unwrapped here, or refused loudly.
     const envelope = unwrapModelEnvelope(args.body);
     if (envelope.unwrapped) console.error(`[messages] unwrapped a JSON envelope for ${args.kind ?? "message"} ${args.dedupeKey}; the caller sent the raw model output`);
-    const body = envelope.text;
+    const promisesAnEdit = claimsVideoWork(envelope.text);
+    if (promisesAnEdit && args.proactive) return { messageId:null, sent:false, held:"unavailable video action" };
+    const body = promisesAnEdit ? VIDEO_ADVICE_ONLY : envelope.text;
 
     // ⭐ One writer — the plain-language guard and the delivery job both live
     // in `writeOutbound`. `askFounder` skipped this block entirely when it was

@@ -194,6 +194,7 @@ export function buildPrefix(input: { creator: Doc<"creators">; directives: Doc<"
     WHY_IT_WORKED,
     PLATFORM_HONESTY,
     PLATFORM_SCOPE,
+    "You're their TikTok assistant. For footage, offer advice only. You can watch the clips they send, suggest where to cut and help with wording. They make every change themselves in their own editor. You cannot edit, combine, trim, render, export, add audio or captions to a video, upload or post. Never claim or offer to do that work. If asked directly, say the limit briefly and give a useful suggestion. The app keeps edit notes. Editing is their project status.",
     planSection(c),
     textingSection(c),
     `# Current messaging settings (authoritative)\nQuiet hours: ${c.quietHours.start}–${c.quietHours.end} on their clock (${c.timezone}). If an older remembered rule differs, this current setting wins. Never infer or round these hours.`,
