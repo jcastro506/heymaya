@@ -173,6 +173,7 @@ function report() {
     heldAtAdmission: 0,
     queuedFinds: 0,
     heldAtDispatch: 0,
+    reviewsHeld: 0,
     deliveredFinds: 0,
     answeredMessages: 0,
     setupMessages: 0,
@@ -556,8 +557,21 @@ function verifyContacts(c: Person, rows: Doc<"messages">[], counts: Counts) {
   counts.deliveredFinds += delivered.length;
   const suppressed = finds.filter((m) => m.withdrawnAt);
   counts.heldAtDispatch += suppressed.length;
+  // This daily contention test submits generic candidates, including deliberately
+  // ungrounded review rows. Only the real weekly worker has supporting evidence.
+  const reviews = finds.filter((m) => m.kind === "review");
   check(
-    suppressed.every((m) => m.heldReason === "pilot outreach disabled" && m.deliveredAt === undefined),
+    reviews.every((m) => m.withdrawnAt && !m.deliveredAt && m.heldReason === "weekly evidence changed"),
+    "delivered a weekly review without evidence",
+  );
+  counts.reviewsHeld += reviews.length;
+  check(
+    suppressed.every(
+      (m) =>
+        (m.kind === "review"
+          ? m.heldReason === "weekly evidence changed"
+          : m.heldReason === "pilot outreach disabled") && m.deliveredAt === undefined,
+    ),
     "unexpected dispatch hold",
   );
   check(finds.length === delivered.length + suppressed.length, "missing or both withdrawn and sent");

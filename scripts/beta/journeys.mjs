@@ -129,7 +129,7 @@ process.stdout.write(
   JSON.stringify(
     {
       mode: "offline",
-      revision: 3,
+      revision: 4,
       seeds,
       totals,
       openingTests: initial.numPassedTests,

@@ -33,6 +33,8 @@ import { mutation } from "./lib/functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { summarize, type Affinity } from "./taste/affinities";
+import { recentOrganic } from "./taste/evidence";
+import { pilotWeeklyReceipt } from "./review/weekly";
 import { computeRung, engagement } from "./review/rung";
 import { laneBenchmarkFor } from "./scout/benchmarks";
 import { clip } from "./lib/clip";
@@ -315,21 +317,38 @@ export const results = query({
   args: {},
   handler: async (ctx) => {
     const c = await me(ctx);
-    if (!c) return null;
+    if (!c || c.plan.status === "deleting") return null;
     const now = Date.now();
     const since = now - 7 * 86_400_000;
-    const all = (await ctx.db.query("ownPosts").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(80)) as Doc<"ownPosts">[];
+    const handle = c.handles.tiktok?.trim().replace(/^@/, "").toLowerCase();
+    const all = c.beta
+      ? (await recentOrganic(ctx, c, 80, now)).flatMap(p => {
+          const link = p.url.match(/^https:\/\/(?:www\.|m\.)?tiktok\.com\/@([\w.-]+)\/(video|photo)\/(\d+)\/?(?:[?#]|$)/i);
+          if (!link || link[1].toLowerCase() !== handle || link[3] !== p.postId ||
+              (p.source !== "scrape" && !(p.source === "zernio" && p.connected?.accountId)) ||
+              !(p.metricsAsOf >= p.createTime && p.metricsAsOf <= now && p.metricsAsOf >= since)) return [];
+          const metricsAsOf = p.source === "zernio" ? Math.min(p.metricsAsOf, p.connected?.asOf ?? 0) : p.metricsAsOf;
+          return [{ ...p, metricsAsOf, url: p.url.split(/[?#]/)[0] }];
+        })
+      : await ctx.db.query("ownPosts").withIndex("by_creator", q => q.eq("creatorId", c._id)).order("desc").take(80);
+    // Age since publication is not the age at which the counts were measured.
+    const ageHours = (p: Doc<"ownPosts">) => ((c.beta ? p.metricsAsOf : now) - p.createTime) / 3_600_000;
+    const multiple = (p: Doc<"ownPosts">) => c.beta && ageHours(p) < 48 ? null : p.multiple ?? null;
     const week = all.filter((p) => p.promotedAt===undefined && p.createTime >= since);
-    const history = all.filter((p) => p.promotedAt===undefined && p.createTime < since).slice(0, 40);
-    const planned = (c.dossier as { cadence?: { postsPerWeek?: number } } | undefined)?.cadence?.postsPerWeek ?? null;
+    const history = all.filter(p => p.promotedAt === undefined && p.createTime < since && (!c.beta || ageHours(p) >= 48)).slice(0, 40);
+    const planned = c.beta ? null : (c.dossier as { cadence?: { postsPerWeek?: number } } | undefined)?.cadence?.postsPerWeek ?? null;
     const rung = computeRung({
-      week: week.map((p) => ({ views: p.metrics.views, multiple: p.multiple ?? null, likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0, ageHours: (now - p.createTime) / 3_600_000 })),
+      week: week.map(p => ({ views: p.metrics.views, multiple: multiple(p), likes: p.metrics.likes, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0, ageHours: ageHours(p) })),
       planned: planned && planned > 0 ? planned : null,
       history: history.map((p) => ({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 })),
     });
-    const reads = (await ctx.db.query("ownPostReads").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).order("desc").take(80)) as Doc<"ownPostReads">[];
+    const reads = c.beta ? [] : await ctx.db.query("ownPostReads").withIndex("by_creator", q => q.eq("creatorId", c._id)).order("desc").take(80);
     const override = reads.find((r) => r.modelOverride)?.modelOverride ?? null;
-    const preds = (await ctx.db.query("predictions").withIndex("by_creator", (q) => q.eq("creatorId", c._id)).collect()) as Doc<"predictions">[];
+    const predictions = ctx.db.query("predictions").withIndex("by_creator", q => q.eq("creatorId", c._id));
+    const visible = new Set(all.filter(p => ageHours(p) >= 48).map(p => p._id));
+    const preds = c.beta
+      ? (await predictions.order("desc").take(80)).filter(p => p.subject.ownPostId && visible.has(p.subject.ownPostId))
+      : await predictions.collect();
     const by = new Map<string, { expected: number; actuals: number[] }>();
     for (const p of preds) {
       if (p.outcomeMultiple === undefined) continue;
@@ -337,17 +356,19 @@ export const results = query({
       cur.actuals.push(p.outcomeMultiple);
       by.set(p.confidence, cur);
     }
-    const review = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", c._id)).order("desc").take(60)) as Doc<"messages">[];
-    const lastReview = review.find((m) => m.direction === "out" && m.kind === "review") ?? null;
+    const lastReview = c.beta ? await pilotWeeklyReceipt(ctx, c, now) :
+      (await ctx.db.query("messages").withIndex("by_creator_and_ts", q => q.eq("creatorId", c._id)).order("desc").take(60))
+        .find(m => m.direction === "out" && m.kind === "review") ?? null;
     const lane = await laneBenchmarkFor(ctx, c._id, now);
     return {
-      rung,
+      rung: c.beta && rung.rung === "L1" ? { ...rung, why: "The median view count is lower than usual." }
+        : c.beta && rung.rung === "L2" ? { ...rung, why: "The combined rate of comments, shares and saves is lower than usual." } : rung,
       lane: { usable: lane.usable, medianViews: lane.medianViews, p75Views: lane.p75Views, why: lane.why, computedAt: lane.computedAt },
       override,
-      week: week.map((p) => ({ id: p._id, url: p.url, platform: p.platform, createTime: p.createTime, views: p.metrics.views, multiple: p.multiple ?? null, engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), source: p.source, metricsAsOf: p.metricsAsOf, sampled: now - p.createTime >= 48 * 3_600_000 })),
+      week: week.map(p => ({ id: p._id, url: p.url, platform: p.platform, createTime: p.createTime, views: p.metrics.views, multiple: multiple(p), engagementPerView: engagement({ views: p.metrics.views, comments: p.metrics.comments, shares: p.metrics.shares, saves: p.metrics.saves ?? 0 }), source: p.source, metricsAsOf: p.metricsAsOf, sampled: ageHours(p) >= 48 })),
       trackRecord: Array.from(by.entries()).map(([confidence, x]) => { const s = [...x.actuals].sort((m, n) => m - n); return { confidence, expected: x.expected, medianActual: s[Math.floor(s.length / 2)], n: s.length }; }),
       openPredictions: preds.filter((p) => p.scoredAt === undefined).length,
-      experiments: [...(c.experiments ?? [])].sort((x, y) => y.proposedAt - x.proposedAt).slice(0, 6).map((e) => ({ id: e.id, text: e.text, proposedAt: e.proposedAt, result: e.result ?? null })),
+      experiments: c.beta ? [] : [...(c.experiments ?? [])].sort((x, y) => y.proposedAt - x.proposedAt).slice(0, 6).map((e) => ({ id: e.id, text: e.text, proposedAt: e.proposedAt, result: e.result ?? null })),
       lastReview: lastReview ? { body: lastReview.body, ts: lastReview.ts, links: lastReview.links ?? [] } : null,
     };
   },

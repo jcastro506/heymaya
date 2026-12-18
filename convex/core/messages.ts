@@ -42,6 +42,7 @@ import { THRESHOLDS } from "../config/thresholds";
 import { clip } from "../lib/clip";
 import { phoneRailHold } from "./phoneRail";
 import { inQuietHours } from "../scout/gate";
+import { pilotWeeklyHold } from "../review/weekly";
 import { hushed, interruptedReply, replySuperseded } from "./burst";
 
 /** A proactive text may go in quiet hours only into a conversation this live (they wrote this recently). */
@@ -491,6 +492,7 @@ export const beforePart = internalMutation({
       : a.chatId && c.telegramChatId !== a.chatId ? "chat pairing changed"
       : c.beta && m.kind === "hello" && !m.proactive && await staleFirstText(ctx, c, m, now) ? "opening has passed"
       : await interruptedReply(ctx, m) ? "a newer message interrupted this reply"
+      : c.beta && m.kind === "review" ? (await pilotWeeklyHold(ctx, c, m, now)) ?? (await startRule(ctx, c, m, now, m))
       : m.proactive ? await startRule(ctx, c, m, now, m) : null;
     if (reason) {
       // Preserve the evidence of a previous ambiguous transport failure. When the

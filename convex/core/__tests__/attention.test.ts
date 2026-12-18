@@ -82,7 +82,7 @@ describe("one attention decision on every surface", () => {
 
   it("reserves one start under contention, rechecks before dispatch and releases a held slot", async () => {
     const { t, me, send, creatorId } = await setup();
-    const batch = await Promise.all([send("review", "a"), send("scout", "b"), send("comment", "c")]);
+    const batch = await Promise.all([send("trend", "a"), send("scout", "b"), send("comment", "c")]);
     expect(batch.filter(x => x.sent)).toHaveLength(1);
     const messageId = batch.find(x => x.sent)!.messageId!;
     expect(await t.mutation(messages.beforePart, { messageId, partial: false, phone })).toBeNull();
@@ -92,6 +92,16 @@ describe("one attention decision on every surface", () => {
     await me.mutation(api.ui.updateSettings, { pace: "best" });
     expect((await send("comment", "again")).sent).toBe(true);
     expect((await t.run(ctx => ctx.db.get(creatorId)))?.attentionStarts).toHaveLength(1);
+  });
+
+  it("a weekly review cannot use an ordinary reservation to bypass evidence checks", async () => {
+    const { t, send } = await setup();
+    const claim = await send("review", "stale-review");
+    expect(claim.sent).toBe(true);
+    const messageId = claim.messageId!;
+    expect(await t.mutation(messages.beforePart, { messageId, partial: false, phone })).toBe("weekly evidence changed");
+    expect(await t.run(ctx => ctx.db.get(messageId))).toMatchObject({ withdrawnAt: NOW, awaitingAnswer: false });
+    expect((await send("scout", "after-review-hold")).sent).toBe(true);
   });
 
   it("respects STOP through attachments, reactions, re-pair, retries, ordinary questions and explicit resume", async () => {
