@@ -33,6 +33,14 @@ The mixed month has 500 light, 400 typical and 100 heavy users. The heavier mont
 
 A mixed month has 59,000 questions and 11,000 private clips in 4,500 requests. Maya watches and suggests changes. The model includes no video rendering or publishing. It includes discovery, newly posted videos, first plans, scheduled follow-ups and a 5% retry provision. It assumes modest watchlist overlap, no reuse discount for video watches, and no prompt caching discount. Private footage is never pooled across creators. See [workload inputs](../../scripts/beta/economics/inputs.mjs) and [calculations](../../scripts/beta/economics/model.mjs).
 
+## Separate a free phone test from the business plan
+
+[Linq's free CLI line](https://linqapp.com/cli) supports personal testing with up to 20 unique contacts on a shared sender. An allowed contact must [message the number first](https://github.com/linq-team/linq-cli#contacts-shared-line). The [seven-day web sandbox](https://linqapp.com/pricing) is a separate offering. Neither the presence of a sender nor a sandbox banner establishes the entitlement on the other service.
+
+For a two-contact developer test, the phone charge is $0. Under the same January workload assumptions, with both contacts new, no paid analytics connections and small credit packs, 30 days consume about $10.83 in model and research usage. Starting with no research credits would require $54.30 in total outlay, including a $47 pack. These are workload estimates. The free test has no revenue or margin.
+
+Confirm the line and business terms with Linq before any creator rollout. A free pilot for creators can still cost Maya money. The business estimates below give no discount for testing capacity.
+
 ## Replace the phone estimate first
 
 [Linq Business](https://linqapp.com/pricing) lists $260 a month and one dedicated line. Core messaging is contact-based with unlimited messages. Neither the final cost for 1,000 contacts nor the price of extra lines is confirmed. Until there is a quote, set aside $0.50 per active contact and $260 per additional line. This may overstate the bill if contacts are included or understate it if they cost more.
@@ -83,6 +91,7 @@ From the repository root, run any one command. Replace the illustrative phone qu
 
 ```sh
 node scripts/beta/economics/membership.mjs
+node scripts/beta/economics/membership.mjs --shared-test=2
 node scripts/beta/economics/membership.mjs --profile=tail --zernioShare=1
 node scripts/beta/economics/membership.mjs --phoneQuote=3000 --json
 node scripts/beta/economics/membership.mjs --people=10000 --writerFactor=1

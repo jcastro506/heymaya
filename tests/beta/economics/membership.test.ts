@@ -67,6 +67,20 @@ describe("one membership, four supplier costs", () => {
     expect(membership({ payerShare: 0.75 }).cost).toBe(membership().cost);
   });
 
+  it("keeps one personal shared line separate from the business forecast", () => {
+    const test = JSON.parse(runMembership(["--shared-test=2", "--json"]));
+    expect(test).toMatchObject({ mode: "shared-test", contacts: 2, costs: { linq: 0 }, revenue: 0, margin: null });
+    expect(test.cost).toBeCloseTo(10.83, 2);
+    expect(test.costWithPackPurchases).toBeCloseTo(54.30, 2);
+    expect(runMembership(["--shared-test=20"])).toContain("inbound first");
+    expect(membership({ people: 2 }).costs.linq).toBeGreaterThan(0);
+    for (const args of [["--shared-test=21"], ["--shared-test=0"], ["--shared-test=1.5"],
+      ["--shared-test=5", "--people=1000"], ["--shared-test=2", "--price=19.99"],
+      ["--shared-test=1", "--shared-test=1"], ["--shared-test=2", "--phoneQuote=1350"]]) {
+      expect(() => runMembership(args)).toThrow();
+    }
+  });
+
   it("reports assumptions offline and rejects invalid or out-of-scope overrides", () => {
     expect(runMembership([])).toContain("69.84%");
     expect(runMembership(["--help"])).toContain("--phoneQuote");
