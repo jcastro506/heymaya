@@ -40,7 +40,7 @@ export const kindOfMedia = internalAction({
   handler: async (ctx, a): Promise<"screenshot" | "draft" | "scene" | "unknown"> => {
     const m = await ctx.runQuery(internal.agent.moment.messageFile, { messageId: a.messageId });
     if (!m?.fileId) return "unknown";
-    const file = await storedMedia(ctx as never, m.fileId, m.fileMime ?? "image/jpeg");
+    const file = await storedMedia(ctx, m.creatorId, m.fileId, m.fileMime ?? "image/jpeg");
     if (!file) return "unknown";
     const r = await watchBytes(ctx, m.creatorId, "media_kind", file, m.fileMime ?? "image/jpeg", sceneKindOf, 256,
       { format: "text", resolution: "low" });
@@ -133,7 +133,7 @@ export const run = internalAction({
     let scene: string | null = null;
     if (a.hasMedia && target.fileId) {
       await ctx.runAction(internal.core.telegram.react, { creatorId: creator._id, messageId: target._id, emoji: "👀" }).catch(() => undefined); // §21.5: she's looking
-      const file = await storedMedia(ctx as never, target.fileId, target.fileMime ?? "image/jpeg");
+      const file = await storedMedia(ctx, creator._id, target.fileId, target.fileMime ?? "image/jpeg");
       if (file) {
         const r = await watchBytes(ctx, creator._id, "scene_read", file, target.fileMime ?? "image/jpeg", SCENE_PROMPT, 600,
           { format: "text" });

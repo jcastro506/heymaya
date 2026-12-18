@@ -24,6 +24,7 @@ import { critique, tooLong } from "./critic";
 import { CAUTIOUS_ASK, judgeLadder, ownPostFloor } from "./guarded";
 import { buildEvidencePack, supportedHypotheses, type EvidencePack } from "../core/evidencePack";
 import { deliverNow } from "../core/scheduler";
+import { aiAllowed } from "../core/aiConsent";
 import { durationSeconds, MAX_CLIPS, mediaFacts, type MediaFacts } from "../lib/cutList";
 import { fetchMedia, INLINE_MAX_BYTES, releaseFile, watchMedia } from "../integrations/gemini/client";
 import { recordWatch, isOverloaded } from "../integrations/gemini/meter";
@@ -300,13 +301,12 @@ export function silentVideoCard(card: Card | null): Card | null {
 }
 
 /** A stored file, ready to watch: inline bytes when small, an uploaded file reference when big (a phone video). */
-export async function storedMedia(ctx: Parameters<typeof callModel>[0], storageId: Id<"_storage">, mimeType: string): Promise<ArrayBuffer | MediaReference | null> {
-  const c = ctx as unknown as { runQuery: (f: unknown, a: unknown) => Promise<number | null>; runAction: (f: unknown, a: unknown) => Promise<{ ok: boolean; uri?: string } & MediaFacts>; storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } };
-  const size = await c.runQuery(internal.agent.opinion.storedSize, { storageId });
+export async function storedMedia(ctx: Parameters<typeof callModel>[0], creatorId: Id<"creators">, storageId: Id<"_storage">, mimeType: string): Promise<ArrayBuffer | MediaReference | null> {
+  const size = await ctx.runQuery(internal.agent.opinion.storedSize, { storageId });
   if (size === null) return null;
   // A draft group can contain four simultaneous watches. Keep their combined raw bytes bounded.
-  if (size <= INLINE_MAX_BYTES / MAX_CLIPS) { const blob = await c.storage.get(storageId); return blob ? await blob.arrayBuffer() : null; }
-  const up = await c.runAction(internal.core.bigMedia.uploadStoredForWatch, { storageId, mimeType });
+  if (size <= INLINE_MAX_BYTES / MAX_CLIPS) { const blob = await ctx.storage.get(storageId); return blob ? await blob.arrayBuffer() : null; }
+  const up = await ctx.runAction(internal.core.bigMedia.uploadStoredForWatch, { creatorId, storageId, mimeType });
   return up.ok && up.uri ? { fileUri: up.uri, duration: up.duration, hasAudio: up.hasAudio } : null;
 }
 
@@ -336,6 +336,7 @@ export async function watchBytes(
       const started = Date.now();
       const r = await watchMedia({
         model, apiKey, prompt, fetchImpl, maxOutputTokens,
+        authorize: () => aiAllowed(ctx, creatorId),
         media: bytes instanceof ArrayBuffer ? {bytes,mimeType} : {fileUri:bytes.fileUri,mimeType},
         resolution: options.resolution ?? "default", format: options.format,
         detailForMotion: purpose === "watch_finish" && !options.shared && !!seconds && seconds > 0 && seconds <= 15,
@@ -484,7 +485,7 @@ export const run = internalAction({
     let metadata: ReturnType<typeof metadataFor> = null;
 
     if (a.mode === "audio") {
-      const file = target.fileId ? await storedMedia(ctx, target.fileId, target.fileMime ?? "application/octet-stream") : null;
+      const file = target.fileId ? await storedMedia(ctx, creator._id, target.fileId, target.fileMime ?? "application/octet-stream") : null;
       if (!file) return { ok: false, reason: "no file bytes" };
       const t = await watchBytes(ctx, creator._id, "voice_transcribe", file, target.fileMime ?? "audio/ogg", TRANSCRIBE_PROMPT);
       if (!t.text) {
@@ -496,7 +497,7 @@ export const run = internalAction({
     }
 
     if (a.mode === "image") {
-      const file = target.fileId ? await storedMedia(ctx, target.fileId, target.fileMime ?? "application/octet-stream") : null;
+      const file = target.fileId ? await storedMedia(ctx, creator._id, target.fileId, target.fileMime ?? "application/octet-stream") : null;
       if (!file) return { ok: false, reason: "no file bytes" };
       const r = await watchBytes(ctx, creator._id, "read_screenshot", file, target.fileMime ?? "image/jpeg", SCREENSHOT_PROMPT);
       const read = r.text ? parseJson<{ kind: string; platform: string; numbers: Array<{ label: string; value: string }>; postTitleOrCaption: string; period: string }>(r.text) : null;
@@ -510,7 +511,7 @@ export const run = internalAction({
     }
 
     if (a.mode === "video") {
-      const file = target.fileId ? await storedMedia(ctx, target.fileId, target.fileMime ?? "application/octet-stream") : null;
+      const file = target.fileId ? await storedMedia(ctx, creator._id, target.fileId, target.fileMime ?? "application/octet-stream") : null;
       if (!file) return { ok: false, reason: "no file bytes" };
       await ctx.runAction(internal.core.telegram.react, { creatorId: creator._id, messageId: target._id, emoji: "👀" }).catch(() => undefined); // §21.5: she's looking
       subject = { draftFileId: target.fileId ?? undefined };

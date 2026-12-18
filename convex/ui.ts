@@ -1,3 +1,4 @@
+import { betaPermission } from "./core/aiConsent";
 /**
  * The thin UI's reads and its two write paths (plan §7 S4). Every tab is a reactive
  * query over the rows Maya writes; the web writes only settings and directives, and
@@ -186,6 +187,7 @@ export const settings = query({
       timezone: c.timezone,
       quietHours: c.quietHours,
       beta: Boolean(c.beta),
+      ...(c.beta ? { aiSharing:{owner:c._id,enabled:betaPermission(c),revision:c.aiSharing?.revision??0} } : {}),
       attentionPace: paceOf(c),
       // The You tab can show explicit choices without loading the memory editor.
       filming: c.creativePrefs?.camera || c.creativePrefs?.minutes

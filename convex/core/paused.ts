@@ -7,9 +7,17 @@
 import type { MutationCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
 
+export const DISCLOSURE_VERSION = 1;
+export function betaPermission(c: Pick<Doc<"creators">, "beta" | "aiSharing">) {
+  return (
+    !c.beta ||
+    (c.aiSharing?.version === DISCLOSURE_VERSION && c.aiSharing.enabled)
+  );
+}
+
 /** Pure: true when they asked her to stop texting first, or their subscription is paused at Stripe. */
-export function pausedByThem(c: Pick<Doc<"creators">, "messagingPausedAt" | "plan"> & { channel?: { optedOutAt?: number } }): boolean {
-  return c.messagingPausedAt !== undefined || c.channel?.optedOutAt !== undefined || c.plan.status === "paused";
+export function pausedByThem(c: Pick<Doc<"creators">, "messagingPausedAt" | "plan" | "beta" | "aiSharing"> & { channel?: { optedOutAt?: number } }): boolean {
+  return !betaPermission(c) || c.messagingPausedAt !== undefined || c.channel?.optedOutAt !== undefined || c.plan.status === "paused";
 }
 
 /** Pure: the billing status a resume returns a legacy pause to (old stops wrote "paused" into the plan). */

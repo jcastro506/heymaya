@@ -11,6 +11,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { watchMedia, fetchMedia } from "../integrations/gemini/client";
 import { recordWatch } from "../integrations/gemini/meter";
+import { aiAllowed } from "../core/aiConsent";
 import { WATCH_MODEL, WATCH_MODEL_TOP } from "../agent/registry";
 import { visiblePost } from "../taste/evidence";
 import { freshConnected } from "../connections/numbers";
@@ -178,6 +179,9 @@ async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post:
   const ids={creatorId:args.creatorId,ownPostId:post._id};
   const already = await ctx.runQuery(internal.onboarding.watch.priorWatch,ids);
   if (already) return {watched:true,costUsd:0};
+  // Don't pay to retrieve a post for a watch we cannot start. The provider
+  // checks again after retrieval in case permission changed in the meantime.
+  if (!await aiAllowed(ctx, args.creatorId)) return { watched:false, costUsd:0 };
   const active=await ctx.runQuery(internal.onboarding.watch.postById,ids);
   if (!active || active.postId!==post.postId || active.url!==post.url) return {watched:false,costUsd:0};
   const {revision}=active;
@@ -214,7 +218,11 @@ async function watchOne(ctx: ActionCtx, args: { creatorId: Id<"creators">; post:
           else {
             if (!await current()) return {watched:false,costUsd};
             const started = Date.now();
-            const r = await watchMedia({ model, apiKey, prompt: WATCH_PROMPT, media: { bytes: media.bytes, mimeType: media.mimeType }, resolution: isTop ? "default" : "low" });
+            const r = await watchMedia({
+              model, apiKey, prompt: WATCH_PROMPT, media: { bytes: media.bytes, mimeType: media.mimeType },
+              resolution: isTop ? "default" : "low", authorize: () => aiAllowed(ctx, args.creatorId),
+            });
+            if (!r.ok && r.blocked) return { watched: false, costUsd };
             costUsd += r.usage?.costUsd ?? 0;
             await recordWatch(ctx,r,{creatorId:args.creatorId,model,purpose:"watch_own",started,seconds:post.durationSec});
             if (!r.ok) reason = r.reason;

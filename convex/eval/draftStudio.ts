@@ -24,7 +24,7 @@ export const prepare = internalMutation({
       niche:"stop motion", timezone:"UTC", quietHours:{start:"22:00",end:"07:00"}, tone:"friend", mode:"full",
       dossierVersion:0, notes:[], affinities:[], experiments:[], channel:{paired:false},
       plan:{status:"comped",founding:false,tier:"partner"}, createdAt:now,
-      beta:{slot:0,joinedAt:now,adultConfirmedAt:now}, attentionPace:"asked",
+      beta:{slot:0,joinedAt:now,adultConfirmedAt:now}, aiSharing:{enabled:true,version:1,revision:1,updatedAt:now}, attentionPace:"asked",
     });
   },
 });

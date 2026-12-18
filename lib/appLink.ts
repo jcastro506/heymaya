@@ -31,6 +31,10 @@ export function appLink(env: Env = process.env): AppLink {
   const beta = destination(env.NEXT_PUBLIC_TESTFLIGHT_URL);
   if (beta && /^https:\/\/testflight\.apple\.com\/join\/[a-zA-Z0-9]{6,32}$/.test(beta))
     return { kind: "beta", url: beta };
+  // Staging is closed until an operator supplies a valid Apple link or
+  // explicitly selects the invitation-only handoff for a private cohort.
+  if (env.VERCEL_GIT_COMMIT_REF === "staging" && env.MAYA_BETA_INSTALL_STATE?.trim().toLowerCase() !== "private")
+    return { kind: "paused" };
   return { kind: "none" };
 }
 

@@ -93,6 +93,12 @@ export default function Privacy() {
         and account information. We may use other configured models to complete or check a response if one fails. Don’t
         share passwords or verification codes.
       </p>
+      <p>
+        Before joining the beta, you choose whether to allow AI assistance. This permission is required for Maya to
+        reply. Turn it off in <strong>You → Settings → Privacy</strong> to pause replies and new model requests for
+        your account. Your saved work stays available. This cannot recall requests already sent. Turning it back on
+        does not undo a texting opt-out or enroll you in the optional study.
+      </p>
 
       <h2>What we measure</h2>
       <p>

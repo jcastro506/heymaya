@@ -1,3 +1,4 @@
+import { betaPermission } from "./aiConsent";
 /**
  * Telegram pairing for `convex/maya` (§18.9.25 screen ③).
  *
@@ -138,7 +139,7 @@ export const createPairingLink = mutation({
 
 /** The token the done screen mints, as one function the form and a rehearsal both call. */
 export async function mintPairing(ctx: MutationCtx, creator: Doc<"creators">): Promise<{ ok: true; token: string; deepLink: string; botUsername: string; expiresAt: number; kind: "telegram" | "imessage"; lineNumber?: string } | { ok: false; error: string }> {
-  if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
+  if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { ok: false, error: "enter your invitation in the app first" };
   const now0 = Date.now();
   // §23: a creator who gave a phone number pairs by texting the line; the token rides in the first text.
   if (creator.channel.kind === "imessage") {
@@ -195,7 +196,7 @@ export const claimPairingByPhone = internalMutation({
       if (!creator) return { paired: false, reason: "I don't know that number" };
       if (creator.channel.kind !== "imessage") return { paired: false, reason: "this account is on Telegram" };
     }
-    if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
+    if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     const others = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", args.phone)).collect()) as Doc<"creators">[];
     const stopped = creator.channel.optedOutAt ?? others.find(o => o.channel.optedOutAt !== undefined)?.channel.optedOutAt;
     for (const other of others) {
@@ -275,7 +276,7 @@ export const claimPairing = internalMutation({
       .first()) as Doc<"creators"> | null;
 
     if (!creator) return { paired: false, reason: "that link isn't valid" };
-    if (creator.plan.status === "deleting" || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
+    if (creator.plan.status === "deleting" || !betaPermission(creator) || await needsInvite(ctx, creator)) return { paired: false, reason: "finish setup first" };
     if (!creator.pairingExpiresAt || creator.pairingExpiresAt <= now) {
       // Clear the dead token so a stale link can't linger as a live row.
       await ctx.db.patch(creator._id, {

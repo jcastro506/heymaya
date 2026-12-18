@@ -47,6 +47,9 @@ export default defineSchema({
     clerkUserId: v.string(),
     usageConsent: v.optional(permission),
     beta: v.optional(v.object({ slot: v.number(), joinedAt: v.number(), adultConfirmedAt: v.number() })),
+    aiSharing: v.optional(v.object({
+      enabled: v.boolean(), version: v.number(), revision: v.number(), updatedAt: v.number(),
+    })),
     betaAttempts: v.optional(v.object({ since: v.number(), count: v.number() })),
     starterIdea: v.optional(v.id("ideas")),
     discoveryRegion: v.optional(v.string()),

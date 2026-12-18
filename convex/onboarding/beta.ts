@@ -4,6 +4,7 @@ import { internalAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { internalMutation, mutation } from "../lib/functions";
 import { creatorForIdentity } from "../core/identity";
+import { DISCLOSURE_VERSION } from "../core/aiConsent";
 import { CAPACITY, ENROLLMENT_KEY, enrollment } from "./access";
 
 // One invitation unlocks the complete feature set. This is an entitlement, never a paid SKU.
@@ -67,7 +68,7 @@ export const revoke = internalMutation({
 });
 
 export const redeem = mutation({
-  args: { code: v.string(), adult: v.boolean() },
+  args: { code: v.string(), adult: v.boolean(), aiConsent: v.optional(v.boolean()) },
   returns: v.object({ ok: v.boolean(), error: v.optional(v.string()) }),
   handler: async (ctx, a) => {
     const c = await creatorForIdentity(ctx);
@@ -76,6 +77,7 @@ export const redeem = mutation({
     if (c.plan.status !== "onboarding" || c.plan.stripeSubscriptionId || c.plan.stripeCustomerId)
       return { ok: false, error: "This invitation is for a new account." };
     if (!a.adult) return { ok: false, error: "The pilot is for people 18 and over." };
+    if (a.aiConsent !== true) return { ok: false, error: "Review AI sharing in the updated app to continue. Your code is still unused." };
     if (await enrollment(ctx) !== "open") return { ok: false, error: "New invitations are paused." };
     const now = Date.now();
     const recent = c.betaAttempts && now - c.betaAttempts.since < 15 * 60_000
@@ -91,6 +93,7 @@ export const redeem = mutation({
     await ctx.db.patch(invite._id, { redeemedAt: now, digest: undefined });
     await ctx.db.patch(c._id, {
       beta: { slot: invite.slot, joinedAt: now, adultConfirmedAt: now },
+      aiSharing: { enabled: true, version: DISCLOSURE_VERSION, revision: 1, updatedAt: now },
       betaAttempts: undefined, plan: { status: "comped", tier: PILOT_ACCESS, founding: false }, updatedAt: now,
     });
     return { ok: true };

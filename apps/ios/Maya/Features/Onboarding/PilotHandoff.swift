@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// Keep the disclosure and the policy links identical at signup and in settings.
+enum PilotLegal {
+  static let aiLabel = "Allow AI assistance"
+  static let aiDetails = "To reply, Maya shares your texts, clips you send, saved details and selected posts with Google Gemini and OpenRouter’s AI providers. She can make mistakes."
+
+  // Release currently points at the pilot. Never construct a policy host from a supplied URL.
+  static func site(for deployment: String) -> URL {
+    let production = URL(string: deployment)?.host?.lowercased() == "resilient-mandrill-621.convex.cloud"
+    return URL(string: production ? "https://hey-maya.ai" : "https://staging.hey-maya.ai")!
+  }
+  static let privacy = site(for: Env.convexURL).appendingPathComponent("privacy")
+  static let terms = site(for: Env.convexURL).appendingPathComponent("terms")
+}
+
 /// The creator allows one draft to open. A response from the server can admit
 /// them but can never authorize another launch after the app loses focus.
 struct DraftAttempt: Equatable {
@@ -28,6 +42,7 @@ struct PilotHandoff: View {
   @FocusState private var typing: Bool
   @State private var code = ""
   @State private var adult = false
+  @State private var aiConsent = false
   @State private var redeemed = false
   @State private var waiting = false
   @State private var problem: String?
@@ -39,7 +54,7 @@ struct PilotHandoff: View {
   private var closed: Bool { !admitted && model.progress?.enrollment != "open" }
   private var busy: Bool { draft.active != nil }
   private var invitation: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var canContinue: Bool { !closed && !busy && (admitted || adult && !invitation.isEmpty) }
+  private var canContinue: Bool { !closed && !busy && (admitted || adult && aiConsent && !invitation.isEmpty) }
 
   var body: some View {
     GeometryReader { size in
@@ -79,7 +94,7 @@ struct PilotHandoff: View {
           } else {
             title("Your invitation")
             note("Free during the beta. No card or automatic renewal.")
-            invite.padding(.top, 26)
+            invite.padding(.top, 20)
           }
           if let problem {
             Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err)
@@ -121,7 +136,7 @@ struct PilotHandoff: View {
   }
 
   private var invite: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 10) {
       SecureField("Invitation code", text: $code)
         .textContentType(.oneTimeCode)
         .accessibilityIdentifier("onboarding.invite")
@@ -136,12 +151,19 @@ struct PilotHandoff: View {
         .accessibilityIdentifier("onboarding.adult")
         .frame(minHeight: 44)
         .onChange(of: adult) { _, _ in typing = false }
-      Text("Maya uses artificial intelligence and can make mistakes.")
+      Toggle(PilotLegal.aiLabel, isOn: $aiConsent)
+        .foregroundStyle(Palette.ink)
+        .accessibilityIdentifier("onboarding.aiConsent")
+        .frame(minHeight: 44)
+        .onChange(of: aiConsent) { _, _ in typing = false }
+      Text(PilotLegal.aiDetails)
         .font(MayaFont.callout).foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("onboarding.aiDetails")
       HStack(spacing: 24) {
-        Link("Privacy", destination: URL(string: "https://hey-maya.ai/privacy")!)
+        Link("Privacy", destination: PilotLegal.privacy)
           .frame(minHeight: 44)
-        Link("Terms", destination: URL(string: "https://hey-maya.ai/terms")!)
+        Link("Terms", destination: PilotLegal.terms)
           .frame(minHeight: 44)
       }
       .font(MayaFont.callout)
@@ -201,7 +223,7 @@ struct PilotHandoff: View {
       defer { _ = draft.end(id) }
       guard valid() else { return }
       if !admitted {
-        let error = await model.redeem(code: invitation, adult: adult)
+        let error = await model.redeem(code: invitation, adult: adult, aiConsent: aiConsent)
         guard valid() else { return }
         if let error { problem = error; return }
         redeemed = true

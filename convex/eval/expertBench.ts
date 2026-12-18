@@ -512,7 +512,7 @@ export const makePartner = internalMutation({
     if (a.pilot && (c.channel.paired || c.phone || process.env.ENVIRONMENT_NAME !== "local" || process.env.EVAL_FAKES !== "1"))
       throw Error("pilot benchmark requires unpaired development clones");
     await ctx.db.patch(a.creatorId, { plan: { ...c.plan, status: "comped", tier: "partner" },
-      ...(a.pilot ? { beta: { slot: 0, joinedAt: Date.now(), adultConfirmedAt: Date.now() } } : {}) });
+      ...(a.pilot ? { beta: { slot: 0, joinedAt: Date.now(), adultConfirmedAt: Date.now() }, aiSharing:{enabled:true,version:1,revision:1,updatedAt:Date.now()} } : {}) });
   },
 });
 

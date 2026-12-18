@@ -94,6 +94,7 @@ import type * as connections_timeline from "../connections/timeline.js";
 import type * as connections_zernio from "../connections/zernio.js";
 import type * as contracts_dossier from "../contracts/dossier.js";
 import type * as core_act from "../core/act.js";
+import type * as core_aiConsent from "../core/aiConsent.js";
 import type * as core_alerts from "../core/alerts.js";
 import type * as core_attention from "../core/attention.js";
 import type * as core_bigMedia from "../core/bigMedia.js";
@@ -409,6 +410,7 @@ declare const fullApi: ApiFromModules<{
   "connections/zernio": typeof connections_zernio;
   "contracts/dossier": typeof contracts_dossier;
   "core/act": typeof core_act;
+  "core/aiConsent": typeof core_aiConsent;
   "core/alerts": typeof core_alerts;
   "core/attention": typeof core_attention;
   "core/bigMedia": typeof core_bigMedia;

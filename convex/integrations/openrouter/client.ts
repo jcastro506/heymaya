@@ -149,12 +149,17 @@ export async function callOpenRouter(
   try {
     const res = await fetch(OPENROUTER_CHAT_URL, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${request.apiKey}`,
       },
       body: JSON.stringify({
         model: request.model,
+        // Never relax the provider policy on retries or cheaper fallbacks.
+        // ZDR is a routing preference. The account's safety-retention policy
+        // still applies and must be reviewed separately from direct Gemini.
+        provider: { data_collection: "deny", zdr: true },
         messages: withCacheBreaks(request.model, request.messages),
         temperature: request.temperature ?? 0.2,
         max_tokens: request.maxTokens ?? 4_000,

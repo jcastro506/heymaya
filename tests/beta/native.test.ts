@@ -134,7 +134,7 @@ function world() {
     if (typeof code !== "string" || !code.length) throw Error("No test invitation");
     expect((await app.mutation(api.onboarding.start.ensureCreator,{timezone:"UTC"})).ok).toBe(true);
     if (name) expect((await app.mutation(api.onboarding.start.setName,{firstName:name})).ok).toBe(true);
-    expect((await app.mutation(api.onboarding.beta.redeem,{code,adult:true})).ok).toBe(true);
+    expect((await app.mutation(api.onboarding.beta.redeem,{code,adult: true, aiConsent: true })).ok).toBe(true);
   };
   const settle = () => t.finishAllScheduledFunctions(() => vi.runAllTimers(), 200);
   const link = async () => {

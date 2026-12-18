@@ -126,12 +126,15 @@ struct CreativeSettingsView: View {
     .alert("Couldn’t save", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
       Button("OK", role: .cancel) {}
     } message: { Text(problem ?? "") }
-    .confirmationDialog("Remove this memory and details learned from the same message?",
+    // A confirmation popover can hide Cancel behind an outside tap.
+    .alert("Remove this memory?",
       isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-      titleVisibility: .visible, presenting: removing) { item in
+      presenting: removing) { item in
       Button("Remove from memory", role: .destructive) { remove(item) }
       Button("Cancel", role: .cancel) {}
-    } message: { _ in Text("This leaves the conversation, saved projects and calendar in place.") }
+    } message: { _ in
+      Text("Maya will also forget details from the same message. Your conversation, projects and calendar stay in place.")
+    }
   }
 
   private func defaults(_ current: CreativeSettings) -> some View {
@@ -219,6 +222,7 @@ struct CreativeSettingsView: View {
           Text("Shorten this to 500 characters.").foregroundStyle(Palette.err)
         }
         Button("Save instruction") {
+          editing = false
           saving = true
           Task {
             let result = await Actions.addInstruction(clean)
@@ -236,6 +240,7 @@ struct CreativeSettingsView: View {
         .disabled(clean.isEmpty || clean.utf16.count > 500)
         .accessibilityIdentifier("memory.save")
         Button("Cancel", role: .cancel) {
+          editing = false
           instruction = ""
           adding = false
         }
@@ -262,9 +267,17 @@ struct CreativeSettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
           Text(item.label + " · " + Format.ago(item.at)).font(MayaFont.caption).foregroundStyle(Palette.muted)
           Text(item.text).font(MayaFont.body).fixedSize(horizontal: false, vertical: true)
-          Button("Remove", role: .destructive) { removing = item }.buttonStyle(.borderless)
-            .accessibilityLabel("Remove \(item.label.lowercased())")
-            .accessibilityIdentifier("memory.remove.\(item.id)")
+          Button(role: .destructive) {
+            editing = false
+            removing = item
+          } label: {
+            Text("Remove")
+              .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("Remove \(item.label.lowercased())")
+          .accessibilityIdentifier("memory.remove.\(item.id)")
         }.padding(.vertical, 4)
       }
     } header: {

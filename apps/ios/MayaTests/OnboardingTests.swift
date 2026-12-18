@@ -8,7 +8,31 @@ final class OnboardingTests: XCTestCase {
     OnboardingStep.decide(.init(planStatus: plan, connectedAccounts: accounts, connectSeen: connectSeen, paired: paired, watchSeen: watchSeen, nameConfirmed: nameConfirmed, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watching))
   }
 
-  func testInvitationNeverRequiresANameProfileOrPermissions() {
+  @MainActor func testInvitationRequiresSeparateAgeAndAIPermissionBeforePairing() async {
+    let model = OnboardingModel(preview: .plan)
+    let underage = await model.redeem(code: "PRACTICE", adult: false, aiConsent: true)
+    XCTAssertNotNil(underage)
+    XCTAssertNotEqual(model.progress?.beta, true)
+    let denied = await model.redeem(code: "PRACTICE", adult: true, aiConsent: false)
+    XCTAssertNotNil(denied)
+    XCTAssertNotEqual(model.progress?.beta, true)
+    XCTAssertEqual(model.step, .plan)
+    let accepted = await model.redeem(code: "PRACTICE", adult: true, aiConsent: true)
+    XCTAssertNil(accepted)
+    XCTAssertEqual(model.progress?.beta, true)
+    XCTAssertEqual(model.progress?.paired, false)
+    XCTAssertEqual(model.step, .meet)
+  }
+
+  @MainActor func testInvitationPolicyLinksUseTheConfiguredEnvironment() {
+    XCTAssertEqual(PilotLegal.site(for: "https://precise-canary-781.convex.cloud").absoluteString, "https://staging.hey-maya.ai")
+    XCTAssertEqual(PilotLegal.site(for: "https://resilient-mandrill-621.convex.cloud").absoluteString, "https://hey-maya.ai")
+    XCTAssertEqual(PilotLegal.site(for: "https://example.org").host, "staging.hey-maya.ai")
+    XCTAssertEqual(PilotLegal.privacy.lastPathComponent, "privacy")
+    XCTAssertEqual(PilotLegal.terms.lastPathComponent, "terms")
+  }
+
+  func testInvitationDefersNameProfileAndDevicePermissions() {
     for confirmed in [false, true] {
       for linked in 0...2 {
         var f = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: linked,

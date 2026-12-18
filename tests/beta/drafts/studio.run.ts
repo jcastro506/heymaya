@@ -60,7 +60,7 @@ it("reviews an out-of-order album, resists replay and reuses the watch for one m
   const joined = NOW-10*86_400_000;
   const creatorId = await t.run(ctx=>seedCreator(ctx,"studio",{
     createdAt:joined, handles:{}, phone:PHONE, niche:"stop motion", channel:{kind:"imessage",paired:true,pairedAt:joined},
-    plan:{status:"comped",founding:false,tier:"partner"}, beta:{slot:1,joinedAt:joined,adultConfirmedAt:joined},
+    plan:{status:"comped",founding:false,tier:"partner"}, beta:{slot:1,joinedAt:joined,adultConfirmedAt:joined}, aiSharing:{enabled:true,version:1,revision:1,updatedAt:joined},
     attentionPace:"asked", phoneVerifiedAt:joined, messageConsentAt:joined,
   }));
   const app = t.withIdentity({subject:"u_studio"});

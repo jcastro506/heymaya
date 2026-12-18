@@ -9,6 +9,7 @@ import { passed, runChecks } from "./checks";
 import { judge, judgePass } from "./judge";
 import { allRows } from "../core/schedule";
 import { clip } from "../lib/clip";
+import { benchmarkCreator, benchmarkEnabled } from "./faults";
 
 const EVAL_KINDS = new Set(["scout", "opinion", "explain", "review", "reply", "status"]);
 
@@ -34,12 +35,13 @@ export const evaluate = internalAction({
 export const recentOutbound = internalQuery({
   args: { since: v.number() },
   handler: async (ctx, a): Promise<Array<{ messageId: Id<"messages">; creatorId: Id<"creators">; skill: string; text: string; evidence: unknown; usesEmoji: boolean; actionTaken?: boolean }>> => {
+    if (!benchmarkEnabled()) return [];
     const done = new Set((await ctx.db.query("evalRuns").withIndex("by_at", (q) => q.gte("at", a.since)).collect()).map((r) => r.messageId).filter(Boolean));
     const out: Array<{ messageId: Id<"messages">; creatorId: Id<"creators">; skill: string; text: string; evidence: unknown; usesEmoji: boolean; actionTaken?: boolean }> = [];
     for (const r of await allRows(ctx)) {
       if (!r.isEval) continue;
       const c = await ctx.db.get(r.creatorId);
-      if (!c?.clerkUserId.startsWith("eval:") || c.beta) continue;
+      if (!c?.clerkUserId.startsWith("eval:") || !benchmarkCreator(c)) continue;
       const rows = (await ctx.db.query("messages").withIndex("by_creator_and_ts", (q) => q.eq("creatorId", r.creatorId).gte("ts", a.since)).collect()) as Doc<"messages">[];
       if (!rows.some((m) => m.direction === "out" && EVAL_KINDS.has(m.kind ?? "reply") && !done.has(m._id))) continue;
       const inbound = rows.filter((m) => m.direction === "in");
@@ -78,6 +80,7 @@ export const recent = internalAction({
     const rows = await ctx.runQuery(internal.eval.run.recentOutbound, { since });
     let evaluated = 0, ok = 0;
     for (const r of rows) {
+      if (!await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId: r.creatorId })) continue;
       const res = await ctx.runAction(internal.eval.run.evaluate, { suite: "recent", skill: r.skill, text: r.text, evidence: r.evidence, creatorId: r.creatorId, messageId: r.messageId, creatorUsesEmoji: r.usesEmoji, actionTaken: r.actionTaken });
       evaluated++;
       if (res.pass) ok++;
@@ -107,7 +110,7 @@ export const scenarioCreators = internalQuery({
       // The scenario row, by its own subject: never a customer who happens to share the handle (2026-09-06).
       const match = (await ctx.db.query("creators").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", `eval:${handle}`)).first()) as Doc<"creators"> | null;
       // Loud, not silent: a scenario that quietly vanishes turns a regression into a smaller suite.
-      if (!match) { missing.push(handle); continue; }
+      if (!match || !benchmarkCreator(match)) { missing.push(handle); continue; }
       if (!match.dossier) { missing.push(`${handle} (no dossier yet)`); continue; }
       ids.push(match._id);
     }
@@ -134,6 +137,10 @@ export const scout = internalAction({
     const reasons: string[] = [];
     for (const creatorId of ids) {
       for (let i = 0; i < (a.n ?? 1); i++) {
+        // The regression suite selects its own fixed, isolated subjects above.
+        // An operator-supplied override must be a local fixture.
+        if (a.creatorId && !await ctx.runQuery(internal.eval.faults.canBenchmark, { creatorId }))
+          throw new Error("isolated scout fixture required");
         const r = await ctx.runAction(internal.scout.scout.run, { creatorId, dryRun: true, ignoreRails: true });
         runs++;
         if (!r.dry?.message) { reasons.push(r.reason); continue; }

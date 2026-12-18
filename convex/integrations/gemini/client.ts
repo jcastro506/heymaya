@@ -20,6 +20,8 @@ const BASE = API + "/v1beta/";
 export interface WatchInput {
   model: string;
   apiKey: string;
+  /** Recheck a creator's permission at each step. Fleet trend samples are public. */
+  authorize?: () => Promise<boolean>;
   prompt: string;
   media: { bytes: ArrayBuffer; mimeType: string } | { fileUri: string; mimeType: string };
   /** Low resolution for backfill volume; default for the sampled watches (§12.3). */
@@ -37,7 +39,9 @@ export interface WatchInput {
 export const WATCH_TIMEOUT_MS = 150_000;
 
 type Usage = { promptTokens: number; outputTokens: number; costUsd?: number; model?: string };
-export type WatchResult = { ok: true; text: string; usage: Usage } | { ok: false; reason: string; usage?: Usage };
+type Failure = { ok: false; reason: string; blocked?: boolean };
+const blocked = { ok: false, reason: "AI sharing disabled", blocked: true } as const;
+export type WatchResult = { ok: true; text: string; usage: Usage } | (Failure & { usage?: Usage });
 
 function toBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -97,18 +101,20 @@ export async function releaseFile(uri: string, apiKey: string, f: typeof fetch =
  * filename. Only the initial call and file status request need the key. */
 export async function uploadFile(input: {
   apiKey: string;
+  authorize?: WatchInput["authorize"];
   bytes: ArrayBuffer | Blob;
   mimeType: string;
   fetchImpl?: typeof fetch;
   pollMs?: number;
   maxWaitMs?: number;
-}): Promise<{ ok: true; uri: string } | { ok: false; reason: string }> {
+}): Promise<{ ok: true; uri: string } | Failure> {
   const f = input.fetchImpl ?? fetch;
   const length = input.bytes instanceof Blob ? input.bytes.size : input.bytes.byteLength;
   if (!length || length > FILE_MAX_BYTES || !input.apiKey) return { ok: false, reason: "invalid upload" };
   const auth = { "x-goog-api-key": input.apiKey };
   let pending: string | undefined;
   try {
+    if (input.authorize && !await input.authorize()) return blocked;
     const start = await f(API + "/upload/v1beta/files", {
       method: "POST",
       redirect: "error",
@@ -125,6 +131,8 @@ export async function uploadFile(input: {
     });
     const url = start.headers.get("x-goog-upload-url");
     if (!start.ok || !url || new URL(url).origin !== API) return { ok: false, reason: "upload start " + start.status };
+    // The upload URL may arrive after a change in Settings. No file bytes have left yet.
+    if (input.authorize && !await input.authorize()) return blocked;
     const done = await f(url, {
       method: "POST",
       redirect: "error",
@@ -141,6 +149,7 @@ export async function uploadFile(input: {
     const deadline = Date.now() + (input.maxWaitMs ?? 90000);
     while (state === "PROCESSING" && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, input.pollMs ?? 2000));
+      if (input.authorize && !await input.authorize()) return blocked;
       const g = await f(file.uri, { headers: auth, redirect: "error", signal: AbortSignal.timeout(10000) });
       if (!g.ok) return { ok: false, reason: "processing " + g.status };
       state = ((await g.json()) as { state?: string }).state;
@@ -167,11 +176,12 @@ export async function watchMedia(input: WatchInput): Promise<WatchResult> {
       };
     const up = await uploadFile({
       apiKey: input.apiKey,
+      authorize: input.authorize,
       bytes: input.media.bytes,
       mimeType: input.media.mimeType,
       fetchImpl: f,
     });
-    if (!up.ok) return { ok: false, reason: up.reason };
+    if (!up.ok) return up;
     try {
       return await watchMedia({ ...input, media: { fileUri: up.uri, mimeType: input.media.mimeType } });
     } finally {
@@ -195,6 +205,7 @@ export async function watchMedia(input: WatchInput): Promise<WatchResult> {
 
   let res: Response;
   try {
+    if (input.authorize && !await input.authorize()) return blocked;
     res = await f(BASE + "models/" + encodeURIComponent(input.model) + ":generateContent", {
       method: "POST",
       redirect: "error",

@@ -13,6 +13,11 @@ describe("iPhone invitations", () => {
     });
     expect(appLink({ NEXT_PUBLIC_TESTFLIGHT_URL: BETA })).toEqual({ kind: "beta", url: BETA });
     expect(appLink({})).toEqual({ kind: "none" });
+    const stage = { VERCEL_GIT_COMMIT_REF: "staging" };
+    expect(appLink(stage)).toEqual({ kind: "paused" });
+    expect(appLink({ ...stage, NEXT_PUBLIC_TESTFLIGHT_URL: "invalid" })).toEqual({ kind: "paused" });
+    expect(appLink({ ...stage, MAYA_BETA_INSTALL_STATE: "private" })).toEqual({ kind: "none" });
+    expect(appLink({ ...stage, NEXT_PUBLIC_TESTFLIGHT_URL: BETA })).toEqual({ kind: "beta", url: BETA });
     expect(appLink({ NEXT_PUBLIC_APP_STORE_URL: STORE, MAYA_BETA_INSTALL_STATE: "paused" })).toEqual({
       kind: "paused",
     });

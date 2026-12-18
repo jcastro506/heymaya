@@ -56,6 +56,7 @@ export const seed = internalMutation({
       ownership:"unverified", niche:c.niche, timezone:"America/New_York", quietHours:{start:"22:00",end:"07:00"},
       tone:"friend", mode:"full", dossierVersion:0, notes:[], affinities:[], experiments:[], channel:{paired:false},
       plan:{status:"paused",tier:"partner",founding:false}, beta:{slot:0,joinedAt:now,adultConfirmedAt:now},
+      aiSharing:{enabled:true,version:1,revision:1,updatedAt:now},
       creativePrefs:{camera:c.camera, minutes:c.minutes, updatedAt:now}, createdAt:now,
     });
     await ctx.db.insert("directives", {creatorId, kind:"creative", verbatim:c.limit, source:"chat",active:true,createdAt:now});

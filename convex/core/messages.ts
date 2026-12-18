@@ -1,3 +1,4 @@
+import { betaPermission } from "./aiConsent";
 /**
  * The message log (§3.2) — one table both surfaces read.
  *
@@ -532,6 +533,7 @@ export const beforePart = internalMutation({
     const c = await ctx.db.get(m.creatorId);
     const now = Date.now();
     const reason = !c || c.plan.status === "deleting" ? "account unavailable"
+      : !betaPermission(c) ? "assistant permission paused"
       : c.beta && legacyDealsMessage(m) ? "pilot opportunities are in the app"
       : (m.contactEpoch ?? 0) !== (c.contactEpoch ?? 0) ? "contact permission changed"
       : a.phone && (c.phone !== a.phone || !c.channel.paired || c.channel.kind !== "imessage") ? "phone pairing changed"

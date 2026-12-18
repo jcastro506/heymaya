@@ -165,7 +165,7 @@ export function newWorld(now = FALL, seed = 1) {
   const admit = async (c: Account, verifyGate = false) => {
     const invite = await t.action(internal.onboarding.beta.issue, {});
     check(invite, "unexpectedly exhausted admissions");
-    const pass = { code: invite.code, adult: true };
+    const pass = { code: invite.code, adult: true, aiConsent: true };
     if (verifyGate) {
       const refused = await c.app.mutation(api.onboarding.beta.redeem, { ...pass, adult: false });
       check(!refused.ok, "admitted without adult acknowledgement");

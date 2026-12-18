@@ -34,6 +34,24 @@ final class SettingsJourneyTests: XCTestCase {
     add(shot)
   }
 
+  func testPrivacyNamesProvidersAndLetsMeWithdraw() {
+    open()
+    button("you.settings").tap()
+    button("settings.privacy").tap()
+    let details = app.staticTexts["privacy.details"]
+    XCTAssertTrue(details.waitForExistence(timeout: 5))
+    XCTAssertTrue(details.label.contains("Gemini") && details.label.contains("OpenRouter"))
+    let control = app.switches["privacy.permission"].firstMatch
+    XCTAssertTrue(control.waitForExistence(timeout: 5))
+    XCTAssertEqual(control.value as? String, "1")
+    for value in ["0", "1"] {
+      control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+      let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: control)
+      XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+    }
+    capture("assistant-privacy")
+  }
+
   func testCalendarScopeThenCancelWithoutGrant() {
     open()
     button("you.settings").tap()
@@ -164,12 +182,22 @@ final class SettingsJourneyTests: XCTestCase {
     button("memory.save").tap()
     let note = app.staticTexts["Keep my street private."]
     XCTAssertTrue(note.waitForExistence(timeout: 5))
+    XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     let remove = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "memory.remove.")).firstMatch
+    let confirmation = app.alerts["Remove this memory?"]
     remove.tap()
-    button("Cancel").tap()
+    XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+    XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "from the same message")).firstMatch.exists)
+    XCTAssertTrue(confirmation.buttons["Remove from memory"].exists)
+    confirmation.buttons["Cancel"].tap()
+    XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
     XCTAssertTrue(note.exists)
     remove.tap()
-    button("Remove from memory").tap()
+    XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+    confirmation.buttons["Remove from memory"].tap()
+    XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
     XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["No saved instructions or notes yet."].waitForExistence(timeout: 5))
   }
 }

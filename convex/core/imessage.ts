@@ -1,3 +1,4 @@
+import { betaPermission } from "./aiConsent";
 import { DAY_MS, DRAFT_DAYS } from "../lib/cutList";
 import { asksForSilence, phoneMenu, PHONE_MENU_TTL_MS } from "./burst";
 /**
@@ -147,7 +148,7 @@ export const creatorByPhone = internalQuery({
     const row = (await ctx.db.query("creators").withIndex("by_phone", (q) => q.eq("phone", a.phone)).first()) as Doc<"creators"> | null;
     return row ? {
       creatorId: row._id, paired: row.channel.paired && row.channel.kind==="imessage",
-      blocked: row.channel.optedOutAt!==undefined || row.plan.status==="deleting",
+      blocked: !betaPermission(row) || row.channel.optedOutAt!==undefined || row.plan.status==="deleting",
     } : null;
   },
 });
@@ -208,6 +209,7 @@ export const receiveInbound = internalMutation({
     if (!owner || owner.plan.status === "deleting") return { recorded: false, reason: "account unavailable" };
     if (a.phone && (owner.phone!==a.phone || !owner.channel.paired || owner.channel.kind!=="imessage"))
       return {recorded:false,reason:"phone reassigned"};
+    if (!betaPermission(owner) && a.kind!=="optout") return {recorded:false,reason:"assistant permission paused"};
     if (owner.channel.optedOutAt!==undefined && a.kind!=="optout" && a.kind!=="pairing" &&
         !(a.kind==="inbound" && RESUME.test(a.body))) return {recorded:false,reason:"phone stopped"};
     // An old RESUME can arrive on a fresh webhook after STOP. Check the

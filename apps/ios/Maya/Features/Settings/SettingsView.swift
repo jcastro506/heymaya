@@ -1,3 +1,4 @@
+import ConvexMobile
 import EventKit
 import SwiftUI
 
@@ -22,6 +23,12 @@ struct SettingsView: View {
           SettingsRow("Messages & quiet hours", icon: "moon", value: settings.messageChoice)
         }
         .accessibilityIdentifier("settings.messages")
+        if let consent = settings.aiSharing {
+          NavigationLink { AssistantSharingView(owner: consent.owner) } label: {
+            SettingsRow("Privacy", icon: "hand.raised", value: "Assistant data")
+          }
+          .accessibilityIdentifier("settings.privacy")
+        }
       }
       Section {
         NavigationLink { TikTokSettingsView() } label: {
@@ -450,5 +457,75 @@ private struct NearbySection: View {
         }
       }
     }.disabled(stopping)
+  }
+}
+
+/// The saved server setting is authoritative, including changes from a second phone.
+private struct AssistantSharingView: View {
+  let owner: String
+  @State private var live = Live<CreatorSettings?>("ui:settings")
+  @State private var preview: CreatorSettings.AISharing?
+  @State private var saving = false
+  @State private var retry = 0
+  @State private var problem: String?
+
+  var body: some View {
+    List {
+      Section {
+        switch live.state {
+        case .loading: ProgressView()
+        case .failed:
+          Text("Couldn’t load your choice.")
+          Button("Try again") { retry += 1 }
+        case .value(let settings):
+          if let choice = preview ?? settings?.aiSharing, choice.owner == owner {
+            Text(PilotLegal.aiDetails).font(MayaFont.callout)
+              .accessibilityIdentifier("privacy.details")
+            Toggle(PilotLegal.aiLabel, isOn: Binding(
+              get: { choice.enabled },
+              set: { enabled in
+                guard !saving, enabled != choice.enabled else { return }
+                problem = nil
+                saving = true
+                Task { await save(choice, enabled: enabled) }
+              }
+            ))
+            .accessibilityIdentifier("privacy.permission")
+            .disabled(saving)
+            if saving { ProgressView() }
+            if let problem { Text(problem).font(MayaFont.callout).foregroundStyle(Palette.err) }
+          } else {
+            Text("Reopen Settings to check your account.")
+          }
+        }
+      } header: {
+        SectionHeader(text: "Assistant data")
+      } footer: {
+        Text("Turning this off pauses Maya’s replies and new requests to these providers. Your saved work stays here. It won’t recall anything already shared.")
+      }
+      Section {
+        Link("Privacy policy", destination: PilotLegal.privacy)
+        Link("Terms", destination: PilotLegal.terms)
+      }
+    }
+    .settingsPage("Privacy")
+    .task(id: retry) { await live.run() }
+  }
+
+  private func save(_ choice: CreatorSettings.AISharing, enabled: Bool) async {
+    defer { saving = false }
+    if Fixtures.enabled {
+      preview = .init(owner: owner, enabled: enabled, revision: choice.revision + 1)
+      return
+    }
+    struct Result: Decodable { let ok: Bool }
+    do {
+      let result: Result = try await convex.mutation("core/aiConsent:set", with: [
+        "owner": choice.owner, "enabled": enabled, "revision": choice.revision
+      ])
+      if !result.ok { problem = "Your settings changed. Check your choice and try again." }
+    } catch {
+      problem = "Couldn’t confirm this change. Check your connection and try again."
+    }
   }
 }

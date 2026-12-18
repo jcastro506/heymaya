@@ -713,7 +713,7 @@ describe("Gmail by a link in a text (2026-10-21)", () => {
     expect(await f.t.query(api.partnerships.drafts.publicDraft,{code})).not.toBeNull();
     const queued=await f.t.run(ctx=>ctx.db.insert("messages",{creatorId:f.a,direction:"out",surface:"imessage",
       body:"A legacy pitch",kind:"reply",ts:Date.now(),dedupeKey:"partner-review:expired-proposal"}));
-    await f.t.run(ctx=>ctx.db.patch(f.a,{beta:{slot:1,joinedAt:Date.now(),adultConfirmedAt:Date.now()}}));
+    await f.t.run(ctx=>ctx.db.patch(f.a,{beta:{slot:1,joinedAt:Date.now(),adultConfirmedAt:Date.now()},aiSharing:{enabled:true,version:1,revision:1,updatedAt:Date.now()}}));
     expect(await f.t.mutation(internal.core.messages.beforePart,{messageId:queued,partial:false})).toMatch(/pilot/);
     expect((await f.t.run(ctx=>ctx.db.get(queued)))?.withdrawnAt).toBeTruthy();
     expect(await f.t.mutation(internal.core.messages.send,{creatorId:f.a,body:"legacy draft",surface:"web",

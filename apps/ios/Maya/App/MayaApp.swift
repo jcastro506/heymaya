@@ -16,7 +16,7 @@ let convex: ConvexClientWithAuth<String> = {
 @main
 struct MayaApp: App {
   init() {
-    if !Fixtures.enabled { Clerk.configure(publishableKey: Env.clerkPublishableKey) }
+    if !Fixtures.enabled { Clerk.configure(publishableKey: Env.clerkPublishableKey, options: .init(telemetryEnabled: false)) }
     let sharing = ShareStore.shared
     if sharing.purgeLegacy() { WidgetCenter.shared.reloadAllTimelines() }
     #if DEBUG

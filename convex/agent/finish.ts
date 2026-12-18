@@ -427,7 +427,7 @@ export const analyze = internalAction({
           (m.draftExpiresAt && m.draftExpiresAt<=Date.now()) || (m.fileMime && !m.fileMime.toLowerCase().startsWith("video/"))) return null;
       if (m.draftWatch) return {n:i+1,fileId:m.fileId,...m.draftWatch};
       if (a.reuseOnly) return null;
-      const file = await storedMedia(ctx,m.fileId,m.fileMime??"video/mp4");
+      const file = await storedMedia(ctx,creator._id,m.fileId,m.fileMime??"video/mp4");
       if (!file) return null;
       const facts = draftFacts(file);
       const w = await watchBytes(ctx, creator._id, "watch_finish", file, m.fileMime ?? "video/mp4",

@@ -25,6 +25,7 @@ import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { fakeAnswer, fakeModelEnabled } from "./fakeModel";
+import { aiAllowed } from "./aiConsent";
 import { faultFor, modelFaultResult } from "../eval/faults";
 import type {
   OpenRouterMessage,
@@ -148,6 +149,8 @@ export async function callModel(
   if (!fault && fakeModelEnabled()) return fakeAnswer(input.purpose, input.messages);
   const { callOpenRouter } = await import("../integrations/openrouter/client");
 
+  // A queued turn or a fallback may run after sharing was withdrawn.
+  if (!fault && !await aiAllowed(ctx, input.creatorId)) return { ok: false, reason: "AI sharing disabled" };
   const callStartedAt = Date.now();
   const result = fault ? modelFaultResult(fault) : await callOpenRouter({
     model: input.model,

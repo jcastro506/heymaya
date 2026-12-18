@@ -16,6 +16,7 @@ export async function recordWatch(
   r: WatchResult,
   meta: { creatorId?: Id<"creators">; purpose: string; model: string; started: number; seconds?: number },
 ) {
+  if (!r.ok && r.blocked) return;
   const usage = r.usage;
   const seconds = meta.seconds;
   await ctx.runMutation(internal.core.costs.record, {

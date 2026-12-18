@@ -119,6 +119,7 @@ enum VideoFixture: String, CaseIterable {
         "niche": "food", "timezone": "America/New_York", "quietHours": ["start": "21:00", "end": "08:00"],
         "tone": "friend", "paired": true, "plan": "comped", "tier": "maya", "tierLabel": "Maya",
         "accountCap": 10, "notes": [], "rules": [], "taste": [String: String](),
+        "aiSharing": ["owner": "practice", "enabled": true, "revision": 1] as [String: Any],
         "beta": true, "attentionPace": "asked", "paused": self == .parked, "optedOut": self == .blocked
       ]
       if library {

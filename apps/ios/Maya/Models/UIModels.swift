@@ -143,6 +143,12 @@ struct CreatorSettings: Decodable, Equatable {
   /// What to call their plan ("Maya", "Maya + Deals"); older servers don't send it.
   var tierLabel: String? = nil
   var platforms: [String]? = nil
+  struct AISharing: Equatable, Decodable {
+    let owner: String
+    let enabled: Bool
+    let revision: Double
+  }
+  var aiSharing: AISharing? = nil
   var beta: Bool? = nil
   var attentionPace: String? = nil
   var paused: Bool? = nil

@@ -37,7 +37,7 @@ export const seed = mutation({
       niche:"camping", timezone:"UTC", quietHours:{start:"22:00",end:"07:00"},
       tone:"friend",mode:"full",dossierVersion:1,notes:[],affinities:[],experiments:[],
       channel:{paired:false},plan:{status:"comped",tier:"partner",founding:false},
-      beta:{slot:1,adultConfirmedAt:now,joinedAt:now},createdAt:now,
+      beta:{slot:1,adultConfirmedAt:now,joinedAt:now},aiSharing:{enabled:true,version:1,revision:1,updatedAt:now},createdAt:now,
     });
     // Local synthetic observations only. No external account or token.
     await ctx.db.insert("connections", {

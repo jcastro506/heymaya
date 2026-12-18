@@ -32,7 +32,7 @@ describe("private invitation and first shoot", () => {
     expect((await newcomer.action(api.billing.checkout.createCheckout, { tier: "solo", interval: "monthly" })).ok).toBe(false);
     await t.mutation(ops.configure, { mode: "open" });
     const pass = await t.action(ops.issue, {});
-    expect((await newcomer.mutation(redeem, { code: pass!.code, adult: true })).ok).toBe(true);
+    expect((await newcomer.mutation(redeem, { code: pass!.code, adult: true, aiConsent: true })).ok).toBe(true);
     await t.mutation(ops.configure, { mode: "closed" });
     expect(await newcomer.query(start.progress, {})).toMatchObject({ enrollment: "closed", beta: true, planStatus: "comped" });
   });
@@ -52,10 +52,15 @@ describe("private invitation and first shoot", () => {
     await t.mutation(ops.configure, { mode: "open" });
     const invite = await t.action(ops.issue, {});
     expect(invite?.slot).toEqual(1);
-    const pass = { code: invite!.code, adult: true };
+    const pass = { code: invite!.code, adult: true, aiConsent: true };
     expect((await t.mutation(redeem, pass)).ok).toBe(false);
     expect((await a.mutation(redeem, { ...pass, adult: false })).ok).toBe(false);
+    expect((await a.mutation(redeem, { code: pass.code, adult: true })).error).toMatch(/still unused/);
+    expect((await a.mutation(redeem, { ...pass, aiConsent: false })).ok).toBe(false);
+    expect(await t.run(async ctx => Boolean((await ctx.db.query("betaInvites").first())?.digest))).toBe(true);
     expect((await a.mutation(redeem, { ...pass, code: "junk" })).ok).toBe(false);
+    const pending = await t.run(async ctx => (await ctx.db.query("creators").filter(q=>q.eq(q.field("clerkUserId"),"a")).first())!._id);
+    expect(await t.query(internal.core.aiConsent.mayUse,{creatorId:pending})).toBe(false);
     expect((await a.mutation(api.core.pairing.createPairingLink, {})).ok).toBe(false);
     expect((await a.mutation(start.start, { handles: { tiktok: "uninvited" } })).ok).toBe(false);
     expect((await a.mutation(api.onboarding.starter.create, brief)).ok).toBe(false);
@@ -90,10 +95,10 @@ describe("private invitation and first shoot", () => {
     const expired = await t.action(ops.issue, { days: 1 });
     expect(expired?.slot).toBe(r?.slot);
     await t.run(async ctx => { const row = await ctx.db.query("betaInvites").first(); await ctx.db.patch(row!._id, { expiresAt: Date.now() - 1 }); });
-    for (const code of [r!.code, expired!.code]) expect((await a.mutation(redeem, { code, adult: true })).ok).toBe(false);
-    for (let i = 0; i < 6; i++) await a.mutation(redeem, { code: "", adult: true });
+    for (const code of [r!.code, expired!.code]) expect((await a.mutation(redeem, { code, adult: true, aiConsent: true })).ok).toBe(false);
+    for (let i = 0; i < 6; i++) await a.mutation(redeem, { code: "", adult: true, aiConsent: true });
     const valid = await t.action(ops.issue, {});
-    expect((await a.mutation(redeem, { code: valid!.code, adult: true })).error).toMatch(/15 minutes/);
+    expect((await a.mutation(redeem, { code: valid!.code, adult: true, aiConsent: true })).error).toMatch(/15 minutes/);
     for (let i = 2; i <= 50; i++) expect((await t.action(ops.issue, {}))?.slot).toBe(i);
     expect(await t.action(ops.issue, {})).toBeNull();
     const rows = await t.run(ctx => ctx.db.query("betaInvites").collect());
@@ -109,7 +114,7 @@ describe("private invitation and first shoot", () => {
     await t.mutation(ops.configure, { mode: "open" });
     const a = await account(t, "beginner");
     const b = await account(t, "someoneelse");
-    await a.mutation(redeem, { code: (await t.action(ops.issue, {}))!.code, adult: true });
+    await a.mutation(redeem, { code: (await t.action(ops.issue, {}))!.code, adult: true, aiConsent: true });
     const first = await a.mutation(api.onboarding.starter.create, brief);
     expect(first.ok).toBe(true);
     expect(await a.mutation(api.onboarding.starter.create, brief)).toEqual(first);

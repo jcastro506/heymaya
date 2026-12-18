@@ -1,3 +1,4 @@
+import { betaPermission } from "../core/aiConsent";
 /**
  * `converse` (plan §11.2 #8): any inbound not routed elsewhere. Tonight's version
  * is the minimal real turn: prefix + suffix → writer → leak guard (inside
@@ -240,6 +241,7 @@ export const run = internalAction({
     const gathered = await ctx.runQuery(internal.agent.context.gather, { creatorId: args.creatorId, messageId: args.messageId });
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives, recent, target } = gathered;
+    if (!betaPermission(creator)) return {ok:true,reason:"assistant permission paused"};
     if (!target || target.creatorId !== creator._id || target.direction !== "in") return { ok: false, reason: "message not found" };
     // A held draft can have a reply without a guide. A replay must not pay for
     // another classifier or fall through to general chat in that case.

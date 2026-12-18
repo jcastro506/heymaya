@@ -68,7 +68,7 @@ export const inspect = internalQuery({
         c.channel.kind !== "imessage" || (c.phone && c.phone !== SENDER) || (c.channel.line && c.channel.line !== LINE) ||
         c.plan.stripeCustomerId || c.plan.stripeSubscriptionId || c.plan.status === "deleting"))) fail();
     if (await ctx.db.query("connections").first()) fail();
-    const admitted = Boolean(c?.beta?.adultConfirmedAt && c.beta.slot === 1 && c.plan.status === "comped" && seats[0].redeemedAt);
+    const admitted = Boolean(c?.beta?.adultConfirmedAt && c.aiSharing?.enabled && c.aiSharing.version === 1 && c.beta.slot === 1 && c.plan.status === "comped" && seats[0].redeemedAt);
     const ideas = await ctx.db.query("ideas").take(2);
     const idea = ideas[0];
     if (ideas.length > 1 || c?.starterIdea !== idea?._id ||

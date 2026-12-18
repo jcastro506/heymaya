@@ -6,6 +6,8 @@
  */
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
+import { internal } from "../_generated/api";
+import { aiAllowed } from "./aiConsent";
 import { mediaFactsOfBlob, type MediaFacts } from "../lib/cutList";
 import { releaseFile, uploadFile } from "../integrations/gemini/client";
 import { clip } from "../lib/clip";
@@ -33,39 +35,44 @@ export const fetchToStorage = internalAction({
   },
 });
 
+const ownedFile = { creatorId: v.id("creators"), storageId: v.id("_storage"), mimeType: v.string() };
+
 /** Upload a stored file to the video watcher; returns the file reference to watch by. */
 export const uploadStoredForWatch = internalAction({
-  args: { storageId: v.id("_storage"), mimeType: v.string() },
+  args: ownedFile,
   handler: async (ctx, a): Promise<({ ok: true; uri: string } & MediaFacts) | { ok: false; reason: string }> => {
     const blob = await ctx.storage.get(a.storageId);
     if (!blob) return { ok: false, reason: "the file is gone" };
     const apiKey = process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "";
     // The Blob goes straight into the request: copying 150 MB to an ArrayBuffer ran Node out of memory.
     const facts = a.mimeType.startsWith("video/") ? await mediaFactsOfBlob(blob) : {};
-    const up = await uploadFile({ apiKey, bytes: blob, mimeType: a.mimeType });
+    const up = await uploadFile({
+      apiKey, bytes: blob, mimeType: a.mimeType,
+      authorize: () => aiAllowed(ctx, a.creatorId),
+    });
     return up.ok ? { ...up, ...facts } : up;
   },
 });
 
 /** Eval/ops probe: force the big-file path on a stored video and watch it by reference. */
 export const probeWatchByReference = internalAction({
-  args: { storageId: v.id("_storage"), mimeType: v.string() },
+  args: ownedFile,
   handler: async (ctx, a): Promise<{ upload: string; watch: string }> => {
-    const up = await uploadFileFromStorage(ctx, a.storageId, a.mimeType);
+    const up = await ctx.runAction(internal.core.bigMedia.uploadStoredForWatch, a);
     if (!up.ok) return { upload: `failed: ${up.reason}`, watch: "skipped" };
     const { watchMedia } = await import("../integrations/gemini/client");
     try {
-      const r = await watchMedia({ model: process.env.MODEL_WATCH ?? "gemini-3.1-flash-lite", apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", prompt: 'Return JSON {"about": "≤80 chars: what happens in this video"}', media: { fileUri: up.uri, mimeType: a.mimeType }, resolution: "low", maxOutputTokens: 200 });
+      const r = await watchMedia({
+        model: process.env.MODEL_WATCH ?? "gemini-3.1-flash-lite",
+        apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "",
+        prompt: 'Return JSON {"about": "≤80 chars: what happens in this video"}',
+        media: { fileUri: up.uri, mimeType: a.mimeType }, resolution: "low", maxOutputTokens: 200,
+        authorize: () => aiAllowed(ctx, a.creatorId),
+      });
       return { upload: "ok", watch: r.ok ? clip(r.text, 200) : `failed: ${r.reason}` };
     } finally {
       await releaseFile(up.uri, process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "");
     }
   },
 });
-
-async function uploadFileFromStorage(ctx: { storage: { get: (id: never) => Promise<Blob | null> } }, storageId: unknown, mimeType: string) {
-  const blob = await ctx.storage.get(storageId as never);
-  if (!blob) return { ok: false as const, reason: "the file is gone" };
-  return await uploadFile({ apiKey: process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "", bytes: blob, mimeType });
-}
 

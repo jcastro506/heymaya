@@ -40,6 +40,13 @@ final class OnboardingJourneyTests: XCTestCase {
     XCTAssertFalse(app.textFields.firstMatch.exists)
   }
 
+  private func toggle(_ id: String) {
+    let control = app.switches[id].firstMatch
+    XCTAssertTrue(control.waitForExistence(timeout: 3))
+    if !control.isHittable { app.swipeUp() }
+    control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+  }
+
   private func fillInvite(_ code: String = "PRACTICE") {
     let field = app.secureTextFields["onboarding.invite"]
     XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -47,10 +54,21 @@ final class OnboardingJourneyTests: XCTestCase {
     field.tap()
     field.typeText(code)
     XCTAssertFalse(app.buttons["pair.open"].isEnabled)
-    let adult = app.switches["onboarding.adult"].firstMatch
-    XCTAssertTrue(adult.waitForExistence(timeout: 3))
-    adult.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    toggle("onboarding.adult")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+    XCTAssertFalse(app.buttons["pair.open"].isEnabled)
+    XCTAssertTrue(app.staticTexts["onboarding.aiDetails"].exists)
+    toggle("onboarding.aiConsent")
     XCTAssertTrue(app.buttons["pair.open"].isEnabled)
+  }
+
+  func testDecliningAIKeepsTheInviteAndPreventsHandoff() {
+    start(step: "plan")
+    fillInvite()
+    toggle("onboarding.aiConsent")
+    XCTAssertFalse(app.buttons["pair.open"].isEnabled)
+    XCTAssertTrue(app.secureTextFields["onboarding.invite"].exists)
+    XCTAssertFalse(app.staticTexts["pair.pending"].exists)
   }
 
   func testFreshSignupGoesFromInviteToMessagesWithOneAction() {
@@ -59,7 +77,6 @@ final class OnboardingJourneyTests: XCTestCase {
     photo("invite")
     XCTAssertFalse(app.textFields["First name"].exists)
     fillInvite()
-    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
     photo("invite-ready")
     tap("pair.open")
     XCTAssertTrue(app.staticTexts["pair.pending"].waitForExistence(timeout: 5))
@@ -126,6 +143,8 @@ final class OnboardingJourneyTests: XCTestCase {
     XCTAssertTrue(app.secureTextFields["onboarding.invite"].waitForExistence(timeout: 6))
     photo("invite-large-text")
     app.swipeUp()
+    XCTAssertTrue(app.switches["onboarding.aiConsent"].firstMatch.exists)
+    XCTAssertTrue(app.staticTexts["onboarding.aiDetails"].exists)
     let consent = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Reply STOP'")).firstMatch
     XCTAssertTrue(consent.exists)
     XCTAssertTrue(app.buttons["pair.open"].exists)

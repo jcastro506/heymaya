@@ -231,14 +231,17 @@ final class OnboardingModel {
 
   private struct Saved: Decodable { let ok: Bool; let error: String? }
 
-  func redeem(code: String, adult: Bool) async -> String? {
+  func redeem(code: String, adult: Bool, aiConsent: Bool) async -> String? {
     guard adult else { return "The beta is for people 18 and older." }
+    guard aiConsent else { return "Maya needs your permission to process what you share. Your code is still available." }
     if preview {
       guard code == "PRACTICE" else { return "Check your invitation. This code is invalid, used or expired." }
       progress = OnboardingProgress(paired: false, planStatus: "comped", phone: nil, posts: 0, firstName: progress?.firstName, nameConfirmed: progress?.nameConfirmed, enrollment: "open", beta: true)
       return nil
     }
-    guard let r: Saved = try? await convex.mutation("onboarding/beta:redeem", with: ["code": code, "adult": adult]) else { return "Couldn't check your invitation. Please try again." }
+    guard let r: Saved = try? await convex.mutation("onboarding/beta:redeem", with: [
+      "code": code, "adult": adult, "aiConsent": aiConsent
+    ]) else { return "Couldn't check your invitation. Please try again." }
     return r.ok ? nil : r.error ?? "Check the code and try again."
   }
 

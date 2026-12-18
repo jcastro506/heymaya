@@ -63,6 +63,16 @@ describe("an honest price for a task", () => {
     expect(rows[2].creatorId).toBeUndefined();
     expect(await t.run(ctx=>ctx.db.query("budgets").collect())).toEqual([]);
   });
+  it("keeps the same provider data limits on fallbacks and rejects redirects",async()=>{
+    const call = vi.fn<typeof fetch>(async () => Response.json({ choices:[] }));
+    vi.stubGlobal("fetch",call);
+    for (const model of ["google/gemini-3.7-flash","z-ai/glm-5.3-flash","openai/gpt-oss-120b"]) {
+      await callOpenRouter({model,apiKey:"fictional",messages:[]});
+      const request=call.mock.calls.at(-1)![1]!;
+      expect(request.redirect).toBe("error");
+      expect(JSON.parse(String(request.body)).provider).toEqual({data_collection:"deny",zdr:true});
+    }
+  });
   it.each(["length","stop"])("keeps billed usage on incomplete results (%s)",async(reason)=>{
     vi.stubGlobal("fetch",async()=>Response.json({
       choices:[{finish_reason:reason,message:{content:reason==="length"?'{"ideas":[':""}}],

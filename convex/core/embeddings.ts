@@ -37,6 +37,7 @@
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
 import { internal } from "../_generated/api";
+import { aiAllowed } from "./aiConsent";
 
 /**
  * Calibrated 2026-07-31 against a five-string sample. Sits between the highest
@@ -113,6 +114,8 @@ export const embedTexts = internalAction({
     // discounted async Batch API. Neither a vector count nor its dimensions
     // tell us the input tokens. Missing usage must remain unpriced.
     async function request(batch: boolean, texts: string[], body: string) {
+      // Authorization can change between a batch and its single-text retries.
+      if (!args.creatorId || !await aiAllowed(ctx, args.creatorId)) return null;
       const started = Date.now();
       const method = batch ? "batchEmbedContents" : "embedContent";
       let tokens: number | undefined;
@@ -168,6 +171,7 @@ export const embedTexts = internalAction({
         const response = await request(true, chunk, JSON.stringify({
           requests: chunk.map((text) => ({ model: `models/${MODEL}`, content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS })),
         }));
+        if (!response) return { vectors, failed: args.texts.length - vectors.length };
         if (!response.ok) continue;
         response.rows.forEach((e, j) => {
           const text = chunk[j];
@@ -192,6 +196,7 @@ export const embedTexts = internalAction({
           const response = await request(false, [text], JSON.stringify({
             content: { parts: [{ text }] }, outputDimensionality: EMBEDDING_DIMENSIONS,
           }));
+          if (!response) return { vectors, failed: args.texts.length - vectors.length };
           if (response.ok) { values = response.rows[0]?.values; break; }
           if (response.status !== 429 && response.status < 500) break;
           await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
