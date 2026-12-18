@@ -132,14 +132,25 @@ export const receive = internalMutation({
     const shares = await ctx.db.query("userActions")
       .withIndex("by_creator_at", (q) => q.eq("creatorId", creatorId).gte("at", now - 86_400_000))
       .filter((q) => q.eq(q.field("kind"), "share")).order("desc").take(SHARES_PER_DAY);
-    if (shares.some((r) => r.objectId === a.url && now - r.at < SHARE_DEDUPE_MS)) return { ok: true, duplicate: true };
+    // Use the message as the only copy of the submitted link in this flow.
+    // Check only this creator's recent shares, bounded by the 25/day cap.
+    for (const row of shares) {
+      if (now - row.at >= SHARE_DEDUPE_MS) break;
+      if (!row.objectId) continue;
+      if (row.objectId === a.url) return { ok: true, duplicate: true }; // Previous releases stored URLs.
+      const id = ctx.db.normalizeId("messages", row.objectId);
+      const prior = id ? await ctx.db.get(id) : null;
+      if (prior?.creatorId === creatorId && prior.direction === "in" && prior.body?.split("\n", 1)[0] === a.url) {
+        return { ok: true, duplicate: true };
+      }
+    }
     if (shares.length >= SHARES_PER_DAY) return { ok: false, reason: "that's " + SHARES_PER_DAY + " today. Send more tomorrow" };
 
     // Exactly as if they'd texted her the link: their note is their own words, in the same message.
     const note = [...(a.note ?? "").trim()].slice(0, 280).join("");
     const surface = creator.channel.kind === "imessage" ? "imessage" : "telegram";
     const { messageId } = await writeInbound(ctx, { creatorId, surface, body: note ? `${a.url}\n${note}` : a.url, ts: now });
-    await recordAction(ctx, { creatorId, kind: "share", source: "share_ext", objectId: a.url, summary: `sent you a post from ${a.app ?? "their phone"}${note ? ` with a note` : ""}` });
+    await recordAction(ctx, { creatorId, kind: "share", source: "share_ext", objectId: messageId, summary: `sent you a post from ${a.app ?? "their phone"}${note ? ` with a note` : ""}` });
     const answersAt = nextAwake(now, creator.timezone, creator.quietHours ?? THRESHOLDS.quietHoursDefault);
     await ctx.runMutation(internal.core.jobs.enqueue, { kind: "converse", idempotencyKey: `converse:${messageId}`, creatorId, payloadJson: JSON.stringify({ messageId, kind: "share" }), runAfter: answersAt });
     return { ok: true, answersAt };

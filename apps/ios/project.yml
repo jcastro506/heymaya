@@ -25,7 +25,8 @@ packages:
     from: "0.8.1"
   Clerk:
     url: https://github.com/clerk/clerk-ios
-    from: "1.5.6"
+    # Ships complete privacy manifests and omits the native device ID header.
+    exactVersion: "1.7.3"
   ClerkConvex:
     url: https://github.com/clerk/clerk-convex-swift
     from: "0.1.0"
@@ -102,7 +103,7 @@ targets:
     sources:
       - path: MayaShare
       - path: Shared
-      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+      - path: Privacy/MayaShare/PrivacyInfo.xcprivacy
         buildPhase: resources
     settings:
       base:
@@ -135,7 +136,7 @@ targets:
     sources:
       - path: MayaWidget
       - path: Shared
-      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+      - path: Privacy/MayaWidget/PrivacyInfo.xcprivacy
         buildPhase: resources
       # The app's colours and flower, so the widget looks like the app (one definition).
       - path: Maya/Design/Palette.swift

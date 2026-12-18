@@ -1,6 +1,6 @@
 # iPhone Release preflight
 
-**18 December 2026 UTC.** The latest signed archive is **0.1.0 (2104)**, built from the iPhone sources at `fd65df9f`. It includes separate consent controls, sign-out and account deletion before pairing, and a private development IPA. Strict signature verification passed for the archive and exported app, including extensions. Their configured backend is staging. Xcode Organizer later reported validation success on this exact version and build. See the [distribution handoff](APPLE_HANDOFF.md) for SDK privacy review, physical testing and App Store Connect validation.
+**18 December 2026 UTC.** The latest signed archive is **0.1.0 (2111)** from the app sources at `04b08d6e`. Strict signature and bundle checks passed for Maya, Share and Widget in the archive and the exported development IPA. All three use closed staging. Xcode Organizer validated this build and produced a report covering 11 distinct data types without the five earlier errors. See the [distribution handoff](APPLE_HANDOFF.md) for remaining physical checks and the separate SDK question.
 
 ## Earlier archive comparison
 
@@ -22,15 +22,15 @@ Xcode rejected manual export with the three Xcode-managed profiles. Retaining th
 Apple requires a reason in each bundle whose executable uses a [required reason API](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api). All three binaries import UserDefaults. The manifests use Apple's [UserDefaults reasons](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
 
 - [Maya](../../apps/ios/Privacy/Maya/PrivacyInfo.xcprivacy) uses `CA92.1` for private preferences such as [calendar consent](../../apps/ios/Maya/Core/CalendarSync.swift) and [onboarding progress](../../apps/ios/Maya/Features/Onboarding/OnboardingModel.swift). It also uses `1C8F.1` for the App Group.
-- [Both extensions](../../apps/ios/Privacy/Extensions/PrivacyInfo.xcprivacy) use only `1C8F.1`. [ShareStore](../../apps/ios/Shared/ShareAccess.swift) shares the active grant marker through group defaults. The grant itself is in the device keychain. XcodeGen copies the same extension manifest into each extension separately.
+- [Share](../../apps/ios/Privacy/MayaShare/PrivacyInfo.xcprivacy) and [Widget](../../apps/ios/Privacy/MayaWidget/PrivacyInfo.xcprivacy) both use `1C8F.1`. [ShareStore](../../apps/ios/Shared/ShareAccess.swift) keeps the active grant marker in group defaults and the grant itself in the device keychain. Each extension has its own data declaration.
 
 **Open SDK issue.** The app imports `_fstat`, an Apple file timestamp API. The Release link map and dSYM locate its single linked call in Rust's Unix file metadata code inside `libconvexmobile.a` from Convex Swift 0.8.1. Neither extension imports it. That package contains no privacy manifest. A follow-up inspection of the signed archive located the call through the link map, disassembly and dSYM in Rust's `std::backtrace_rs::symbolize::gimli::mmap` during file-size lookup. The linked framework in 0.8.2 was identical in the inspected copy. [Convex Swift issue 27](https://github.com/convex/convex-swift/issues/27) remains relevant. This does not establish what paths may be accessed in every build. There has been no observed store rejection. Get an SDK version with an accurate declaration or resolve the call with the maintainer, then repeat the archive check. Do not infer a container-only purpose from a symbol. Apple describes [separate reporting by SDKs](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files).
 
-**Collection review remains open.** The new files declare only verified API uses. They make no assertion about tracking or collected data. Generate the archive's privacy report and reconcile the app, extensions, backend and vendors with the actual retention, identity and sharing behavior before completing the [App Store privacy disclosures](https://developer.apple.com/app-store/app-privacy-details/).
+**Collection report.** Build 2104 passed Validate App, then reported five missing `NSPrivacyCollectedDataTypes` keys in Generate Privacy Report. Build 2111 declares separate uses for the three executables and uses [Clerk’s upstream fix](https://github.com/clerk/clerk-ios/pull/770). Its six manifests match across the archive and development IPA. Check the [compiled resources](../../apps/ios/MayaTests/PrivacyManifestTests.swift) and open the new Organizer report for each candidate. [Apple’s manifests](https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests) describe declared data practices. Review actual service retention and the [App Store questionnaire](https://developer.apple.com/app-store/app-privacy-details/) separately.
 
 ## Reproduce locally
 
-Run from the repository root after committing the resource changes. Set `CACHED_PACKAGES` to a complete local Xcode `SourcePackages` directory. These runs used Convex Swift 0.8.1, Clerk iOS 1.5.7, Clerk Convex 0.1.0, Nuke 13.2.0 and PhoneNumberKit 5.0.11. The generated project and its resolved package file are outside version control. Check resolved versions on each release.
+Run from the repository root after committing the resource changes. Set `CACHED_PACKAGES` to a complete local Xcode `SourcePackages` directory. Build 2111 used Convex Swift 0.8.1, Clerk iOS 1.7.3, Clerk Convex 0.1.0, Nuke 13.2.0 and PhoneNumberKit 5.0.11. The generated project and its resolved package file are outside version control. Check resolved versions on each release.
 
 The scheme reads the commit count from Git and falls back to build 1 in a source export. Pass the count from the pinned checkout explicitly and compare it with the last uploaded build before distribution. Keep archives, profiles, local configuration and raw logs private.
 
@@ -58,6 +58,7 @@ for bundle in "$app" "$app/PlugIns/MayaShare.appex" "$app/PlugIns/MayaWidget.app
 do
   codesign --verify --strict "$bundle"
   plutil -lint "$bundle/PrivacyInfo.xcprivacy"
+  plutil -extract NSPrivacyCollectedDataTypes xml1 -o - "$bundle/PrivacyInfo.xcprivacy" >/dev/null
   test "$(plutil -extract CFBundleVersion raw "$bundle/Info.plist")" = "$build"
 done
 ```

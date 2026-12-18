@@ -9,7 +9,7 @@ import { modules } from "../../tests/_modules";
 import { seedCreator } from "../../tests/lib/creatorRow";
 import { api, internal } from "../_generated/api";
 import schema from "../schema";
-import { SHARE_LIFETIME_MS, shareTarget } from "../share";
+import { SHARE_DEDUPE_MS, SHARE_LIFETIME_MS, shareTarget } from "../share";
 
 const video = "https://www.tiktok.com/@test/video/7000000000000000001";
 
@@ -179,8 +179,38 @@ describe("share payload and retries", () => {
     const messages = await s.t.run((ctx) => ctx.db.query("messages").collect());
     expect(messages.map((m) => [m.creatorId, m.body])).toEqual([[s.a, video + "\n" + note]]);
     const actions = await s.t.run((ctx) => ctx.db.query("userActions").collect());
-    expect(actions.map((a) => [a.creatorId, a.objectId, a.summary])).toEqual([[s.a, video, "sent you a post from TikTok with a note"]]);
+    expect(actions.map((a) => [a.creatorId, a.objectId, a.summary])).toEqual([[s.a, messages[0]._id, "sent you a post from TikTok with a note"]]);
+    expect(JSON.stringify(actions)).not.toContain(video);
+    expect(JSON.stringify(actions)).not.toContain(note);
     const jobs = await s.t.run((ctx) => ctx.db.query("jobs").collect());
     expect(jobs.filter((j) => j.kind === "converse")).toHaveLength(1);
+  });
+
+  it("recognizes a pre-upgrade retry, then keeps only the new message reference at ten minutes", async () => {
+    const s = await fixture();
+    await s.t.run((ctx) => ctx.db.insert("userActions", {
+      creatorId: s.a, kind: "share", source: "share_ext", summary: "sent a post", objectId: video, at: Date.now(),
+    }));
+    expect(await (await s.share(s.token)).json()).toMatchObject({ duplicate: true });
+    vi.setSystemTime(Date.now() + SHARE_DEDUPE_MS);
+    expect(await (await s.share(s.token)).json()).toMatchObject({ ok: true, duplicate: false });
+    const message = await s.t.run((ctx) => ctx.db.query("messages").unique());
+    const action = await s.t.run((ctx) => ctx.db.query("userActions").withIndex("by_creator_at",
+      (q) => q.eq("creatorId", s.a)).order("desc").first());
+    expect(action?.objectId).toBe(message?._id);
+    expect(await (await s.share(s.token)).json()).toMatchObject({ duplicate: true });
+  });
+
+  it("does not expose a match from another account through a stale message reference", async () => {
+    const s = await fixture();
+    const foreign = await s.t.run((ctx) => ctx.db.insert("messages", {
+      creatorId: s.b, direction: "in", surface: "imessage", body: video, ts: Date.now(),
+    }));
+    await s.t.run((ctx) => ctx.db.insert("userActions", {
+      creatorId: s.a, kind: "share", source: "share_ext", summary: "sent a post", objectId: foreign, at: Date.now(),
+    }));
+    expect(await (await s.share(s.token)).json()).toMatchObject({ ok: true, duplicate: false });
+    const messages = await s.t.run((ctx) => ctx.db.query("messages").collect());
+    expect(messages.map((m) => m.creatorId).sort()).toEqual([s.a, s.b].sort());
   });
 });
