@@ -11,7 +11,8 @@ final class OnboardingJourneyTests: XCTestCase {
   }
 
   private func start(_ connection: String = "disconnected", step: String = "connect", extra: [String] = []) {
-    app.launchArguments = ["-MayaOnboarding", step, "-MayaPilot", "-MayaTikTok", connection] + extra
+    app.launchArguments = ["-MayaOnboarding", step, "-MayaTikTok", connection] +
+      (step == "connect" ? [] : ["-MayaPilot"]) + extra
     app.launch()
   }
 
@@ -39,27 +40,106 @@ final class OnboardingJourneyTests: XCTestCase {
     XCTAssertFalse(app.textFields.firstMatch.exists)
   }
 
-  func testFirstFilmFromInvitationStaysInSetupUntilAPhoneReply() {
-    start(step: "plan")
+  private func fillInvite(_ code: String = "PRACTICE") {
     let field = app.secureTextFields["onboarding.invite"]
     XCTAssertTrue(field.waitForExistence(timeout: 8))
-    XCTAssertFalse(app.buttons["Join the pilot"].isEnabled)
-    photo("invite")
+    XCTAssertFalse(app.buttons["pair.open"].isEnabled)
     field.tap()
-    field.typeText("PRACTICE")
-    XCTAssertFalse(app.buttons["Join the pilot"].isEnabled)
+    field.typeText(code)
+    XCTAssertFalse(app.buttons["pair.open"].isEnabled)
     let adult = app.switches["onboarding.adult"].firstMatch
     XCTAssertTrue(adult.waitForExistence(timeout: 3))
     adult.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-    tap("Join the pilot")
-    XCTAssertTrue(app.buttons["onboarding.starter"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
-    photo("choose-a-start")
+    XCTAssertTrue(app.buttons["pair.open"].isEnabled)
+  }
+
+  func testFreshSignupGoesFromInviteToMessagesWithOneAction() {
+    start(step: "name")
+    XCTAssertTrue(app.secureTextFields["onboarding.invite"].waitForExistence(timeout: 8))
+    photo("invite")
+    XCTAssertFalse(app.textFields["First name"].exists)
+    fillInvite()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+    photo("invite-ready")
+    tap("pair.open")
+    XCTAssertTrue(app.staticTexts["pair.pending"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["onboarding.starter"].exists)
+    XCTAssertFalse(app.buttons["tiktok.connect"].exists)
+    XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+    XCTAssertFalse(app.textViews.firstMatch.exists)
+    XCTAssertFalse(app.tabBars.firstMatch.exists)
+    photo("finish-in-messages")
+    tap("pair.open")
+    XCTAssertFalse(app.tabBars.firstMatch.exists)
+  }
+
+  func testNoCodeReentryAfterASuccessfulAdmissionAndFailedDraft() {
+    start(step: "plan", extra: ["-MayaOfflinePair"])
+    fillInvite()
+    tap("pair.open")
+    XCTAssertTrue(app.staticTexts["pair.problem"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+    XCTAssertFalse(app.staticTexts["pair.pending"].exists)
+    XCTAssertTrue(app.buttons["pair.open"].isEnabled)
+    photo("prepare-failed")
+  }
+
+  func testIncorrectInvitationCannotOpenMessages() {
+    start(step: "plan")
+    fillInvite("EXPIRED")
+    tap("pair.open")
+    XCTAssertTrue(app.staticTexts["pair.problem"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.secureTextFields["onboarding.invite"].exists)
+    XCTAssertFalse(app.staticTexts["pair.pending"].exists)
+    photo("wrong-invitation")
+  }
+
+  func testPausedInvitationsAndPreviouslyAdmittedCreators() {
+    start(step: "name", extra: ["-MayaPaused"])
+    XCTAssertTrue(app.staticTexts["Invitations are paused."].waitForExistence(timeout: 6))
+    XCTAssertFalse(app.buttons["pair.open"].exists)
+    XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+    start(step: "meet", extra: ["-MayaPaused", "-MayaPriorShot"])
+    XCTAssertTrue(app.buttons["pair.open"].waitForExistence(timeout: 6))
+    XCTAssertTrue(app.staticTexts["Film the ice hitting the glass."].exists)
+    photo("existing-shot")
+    tap("pair.open")
+    XCTAssertTrue(app.staticTexts["pair.pending"].waitForExistence(timeout: 5))
+  }
+
+  func testBackgroundWhilePreparingRequiresANewTap() {
+    start(step: "meet", extra: ["-MayaDelayedPair"])
+    tap("pair.open")
+    XCUIDevice.shared.press(.home)
+    app.activate()
+    XCTAssertTrue(app.buttons["pair.open"].waitForExistence(timeout: 6))
+    let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"),
+                                         object: app.staticTexts["pair.pending"])
+    XCTAssertEqual(XCTWaiter.wait(for: [stale], timeout: 3.2), .timedOut)
+    XCTAssertTrue(app.buttons["pair.open"].isEnabled)
+    tap("pair.open")
+    XCTAssertTrue(app.staticTexts["pair.pending"].waitForExistence(timeout: 6))
+  }
+
+  func testLargeTextInviteShowsConsentAndAction() {
+    start(step: "plan", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+    XCTAssertTrue(app.secureTextFields["onboarding.invite"].waitForExistence(timeout: 6))
+    photo("invite-large-text")
+    app.swipeUp()
+    let consent = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Reply STOP'")).firstMatch
+    XCTAssertTrue(consent.exists)
+    XCTAssertTrue(app.buttons["pair.open"].exists)
+    XCTAssertFalse(app.buttons["pair.open"].isEnabled)
+    photo("invite-large-consent")
+  }
+
+  func testOptionalStarterOutsideTheNewInvitePath() {
+    start()
     tap("onboarding.starter")
-    XCTAssertFalse(app.buttons["Save my shoot"].isEnabled)
-    photo("starter")
     let subject = app.descendants(matching: .any)["starter.subject"].firstMatch
     XCTAssertTrue(subject.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Save my shoot"].isEnabled)
+    photo("starter")
     subject.tap()
     subject.typeText("my blue mug")
     tap("Save my shoot")
@@ -68,11 +148,8 @@ final class OnboardingJourneyTests: XCTestCase {
     XCTAssertFalse(app.staticTexts["hey"].exists)
     XCTAssertFalse(app.textFields.firstMatch.exists)
     XCTAssertFalse(app.textViews.firstMatch.exists)
-    photo("finish-in-messages")
     tap("pair.open")
     XCTAssertTrue(app.staticTexts["pair.pending"].waitForExistence(timeout: 4))
-    XCTAssertFalse(app.tabBars.firstMatch.exists)
-    XCTAssertTrue(app.buttons["pair.open"].isEnabled)
   }
 
   func testReturningCreatorCanReconnectAndSkipWatchlist() {
@@ -85,6 +162,8 @@ final class OnboardingJourneyTests: XCTestCase {
     photo("analytics-connected")
     tap("Continue with TikTok")
     tap("Skip for now")
+    tap("Not now")
+    tap("Not now")
     XCTAssertTrue(app.buttons["pair.open"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.tabBars.firstMatch.exists)
   }

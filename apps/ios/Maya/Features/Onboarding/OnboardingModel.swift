@@ -3,12 +3,9 @@ import EventKit
 import Foundation
 import Observation
 
-/// Onboarding in the app (spec §5, M3): name → plan → connect → favorites → calendar → text her → the app.
-/// Texting her is last (2026-10-01): once they're in Messages nobody comes back to finish a step, so
-/// the moment their START lands the server says paired and the app is already Home when they return.
-/// The server owns where they are (plan, connected accounts, paired), so killing the app, reinstalling
-/// or signing in on another phone resumes at the right screen. Only the two skippable steps are
-/// remembered on the phone, because skipping them writes nothing to the server.
+/// Invited creators go straight from admission to Messages. The server receipt
+/// completes setup, including after a canceled draft, reinstall or phone change.
+/// Existing subscribers keep the original set of optional setup steps.
 enum OnboardingStep: Equatable, CaseIterable {
   case name, plan, connect, watch, calendar, nearby, meet, done
 
@@ -29,6 +26,7 @@ enum OnboardingStep: Equatable, CaseIterable {
     var watching: Int = 0
     var starter = false
     var beta = false
+    var invitations = false
   }
 
   static let readyPlans: Set<String> = ["trialing", "active", "comped"]
@@ -37,13 +35,13 @@ enum OnboardingStep: Equatable, CaseIterable {
   /// people to watch is finished; the phone-only marks cover the steps a fresh install can't know.
   static func decide(_ f: Facts) -> OnboardingStep {
     let planReady = f.planStatus.map { readyPlans.contains($0) } ?? false
+    if f.beta { return f.paired ? .done : (planReady ? .meet : .plan) }
+    if f.invitations && !f.paired && !planReady { return .plan }
     if !f.nameConfirmed && !f.paired { return .name }
     if !planReady && !f.paired { return .plan }
     if f.starter { return f.paired ? .done : .meet }
-    if f.paired && f.beta { return .done }
     if f.connectedAccounts == 0 || !(f.connectSeen || f.paired) { return .connect }
     if !(f.watchSeen || f.paired) { return .watch }
-    if f.beta { return .meet }  // Ask for permissions when they're useful.
     // Before texting her (2026-10-02): her first plan arrives minutes after START, ready to go on their calendar.
     if !(f.calendarSeen || f.paired) { return .calendar }
     // With the calendar (2026-11-13): her weekly look for what's on near them, wherever they are.
@@ -91,7 +89,10 @@ final class OnboardingModel {
   private(set) var loaded = false
   private(set) var loadFailed = false
   var pilot: Bool { progress?.beta == true || progress?.enrollment == "open" || progress?.enrollment == "closed" }
-  var totalSteps: Int { progress?.starter == true ? 4 : pilot ? 5 : OnboardingStep.count }
+  /// Never offer a checkout to a new invitee or ask existing subscribers
+  /// to redeem another membership when enrollment opens.
+  var enteringPilot: Bool { pilot && (step == .plan || (progress?.beta == true && step == .meet)) }
+  var totalSteps: Int { progress?.starter == true ? 4 : OnboardingStep.count }
   var stepNumber: Int { step == .meet ? totalSteps : min(step.index, totalSteps) }
   /// Set when they finish in this session, so they see "You're in" once before the tabs.
   var celebrate = false
@@ -137,9 +138,14 @@ final class OnboardingModel {
       calendarSeen = [.nearby, .meet, .done].contains(start)
       nearbySeen = [.meet, .done].contains(start)
       progress = OnboardingProgress(paired: start == .done, planStatus: [.name, .plan].contains(start) ? "onboarding" : "trialing", phone: nil, posts: 24, firstName: "Riley", nameConfirmed: start != .name)
+      progress?.enrollment = "off"
       if ProcessInfo.processInfo.arguments.contains("-MayaPilot") {
-        progress?.enrollment = "open"
+        progress?.enrollment = ProcessInfo.processInfo.arguments.contains("-MayaPaused") ? "closed" : "open"
         progress?.beta = ![.name, .plan].contains(start)
+        if ProcessInfo.processInfo.arguments.contains("-MayaPriorShot") {
+          progress?.starter = true
+          progress?.firstShot = "Film the ice hitting the glass."
+        }
       }
       #if DEBUG
       social = .rehearsal(connected: ![.name, .plan, .connect].contains(start))
@@ -151,7 +157,7 @@ final class OnboardingModel {
   private static func key(_ name: String) -> String { "onboarding.\(name)" }
 
   var facts: OnboardingStep.Facts {
-    .init(planStatus: progress?.planStatus, connectedAccounts: social?.readable == nil ? 0 : 1, connectSeen: connectSeen, paired: progress?.paired ?? false, watchSeen: watchSeen, nameConfirmed: progress?.nameConfirmed ?? true, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watched.count, starter: progress?.starter == true, beta: progress?.beta == true)
+    .init(planStatus: progress?.planStatus, connectedAccounts: social?.readable == nil ? 0 : 1, connectSeen: connectSeen, paired: progress?.paired ?? false, watchSeen: watchSeen, nameConfirmed: progress?.nameConfirmed ?? true, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watched.count, starter: progress?.starter == true, beta: progress?.beta == true, invitations: pilot)
   }
 
   var step: OnboardingStep { OnboardingStep.decide(facts) }
@@ -161,7 +167,7 @@ final class OnboardingModel {
   var canGoBack: Bool {
     switch step {
     case .watch, .calendar, .nearby: return true
-    case .meet: return progress?.starter != true && !(progress?.paired ?? false)
+    case .meet: return progress?.beta != true && progress?.starter != true && !(progress?.paired ?? false)
     default: return false
     }
   }
@@ -171,7 +177,7 @@ final class OnboardingModel {
     case .watch: connectSeen = false
     case .calendar: watchSeen = false
     case .nearby: calendarSeen = false
-    case .meet: if pilot { watchSeen = false } else { nearbySeen = false }
+    case .meet: if progress?.beta != true { nearbySeen = false }
     default: break
     }
   }
@@ -226,8 +232,10 @@ final class OnboardingModel {
   private struct Saved: Decodable { let ok: Bool; let error: String? }
 
   func redeem(code: String, adult: Bool) async -> String? {
+    guard adult else { return "The beta is for people 18 and older." }
     if preview {
-      progress = OnboardingProgress(paired: false, planStatus: "comped", phone: nil, posts: 0, firstName: progress?.firstName, nameConfirmed: true, enrollment: "open", beta: true)
+      guard code == "PRACTICE" else { return "Check your invitation. This code is invalid, used or expired." }
+      progress = OnboardingProgress(paired: false, planStatus: "comped", phone: nil, posts: 0, firstName: progress?.firstName, nameConfirmed: progress?.nameConfirmed, enrollment: "open", beta: true)
       return nil
     }
     guard let r: Saved = try? await convex.mutation("onboarding/beta:redeem", with: ["code": code, "adult": adult]) else { return "Couldn't check your invitation. Please try again." }
@@ -333,7 +341,15 @@ final class OnboardingModel {
   /// The link that opens Messages with START and a one-time code to her. Texting it is what pairs
   /// them (the server reads their number from that text), so nothing here asks for a phone number.
   func meet() async -> (link: URL?, problem: String?) {
-    if preview { return (nil, nil) }
+    if preview {
+      if ProcessInfo.processInfo.arguments.contains("-MayaDelayedPair") {
+        try? await Task.sleep(for: .seconds(3))
+      }
+      if ProcessInfo.processInfo.arguments.contains("-MayaOfflinePair") {
+        return (nil, "Couldn’t prepare your text. Try again in a moment.")
+      }
+      return (nil, nil)
+    }
     guard !Fixtures.enabled, let session = MayaAuthProvider.confirmedSession else {
       return (nil, "Sign in again to connect Messages.")
     }

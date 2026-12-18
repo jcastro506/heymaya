@@ -8,6 +8,48 @@ final class OnboardingTests: XCTestCase {
     OnboardingStep.decide(.init(planStatus: plan, connectedAccounts: accounts, connectSeen: connectSeen, paired: paired, watchSeen: watchSeen, nameConfirmed: nameConfirmed, calendarSeen: calendarSeen, nearbySeen: nearbySeen, watching: watching))
   }
 
+  func testInvitationNeverRequiresANameProfileOrPermissions() {
+    for confirmed in [false, true] {
+      for linked in 0...2 {
+        var f = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: linked,
+          connectSeen: false, paired: false, watchSeen: false, nameConfirmed: confirmed,
+          calendarSeen: false, nearbySeen: false, invitations: true)
+        XCTAssertEqual(OnboardingStep.decide(f), .plan)
+        f.beta = true
+        f.planStatus = "comped"
+        XCTAssertEqual(OnboardingStep.decide(f), .meet)
+        f.invitations = false
+        XCTAssertEqual(OnboardingStep.decide(f), .meet, "Closing enrollment cannot strand a creator")
+        f.paired = true
+        XCTAssertEqual(OnboardingStep.decide(f), .done)
+        f.paired = false
+        XCTAssertEqual(OnboardingStep.decide(f), .meet, "Retry when a phone is unlinked")
+      }
+    }
+  }
+
+  func testARealSubscriptionKeepsItsOwnSetupDuringEnrollment() {
+    var f = OnboardingStep.Facts(planStatus: "active", connectedAccounts: 0, connectSeen: false,
+      paired: false, watchSeen: false, invitations: true)
+    XCTAssertEqual(OnboardingStep.decide(f), .connect)
+    f.connectedAccounts = 1
+    f.paired = true
+    XCTAssertEqual(OnboardingStep.decide(f), .done)
+  }
+
+  func testAStaleDraftCannotOpenOrClearItsReplacement() throws {
+    var attempts = DraftAttempt()
+    let first = try XCTUnwrap(attempts.begin())
+    XCTAssertNil(attempts.begin())
+    attempts.cancel()
+    let next = try XCTUnwrap(attempts.begin())
+    XCTAssertNotEqual(first, next)
+    XCTAssertFalse(attempts.end(first))
+    XCTAssertEqual(attempts.active, next)
+    XCTAssertTrue(attempts.end(next))
+    XCTAssertFalse(attempts.end(next))
+  }
+
   func testBeginnerKeepsTheirFirstShootAcrossInstallAndPairing() {
     var facts = OnboardingStep.Facts(planStatus: "onboarding", connectedAccounts: 0, connectSeen: false,
       paired: false, watchSeen: false, calendarSeen: false, nearbySeen: false, starter: true, beta: true)
@@ -19,7 +61,7 @@ final class OnboardingTests: XCTestCase {
     facts.starter = false
     XCTAssertEqual(OnboardingStep.decide(facts), .done)
     facts.paired = false
-    XCTAssertEqual(OnboardingStep.decide(facts), .connect)
+    XCTAssertEqual(OnboardingStep.decide(facts), .meet, "An invite never requires a TikTok or watchlist")
     facts.connectedAccounts = 1
     facts.connectSeen = true
     facts.watchSeen = true

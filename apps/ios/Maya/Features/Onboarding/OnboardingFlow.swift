@@ -35,6 +35,10 @@ struct OnboardingGate: View {
         LaunchView(retry: { attempt += 1 }, signOut: { Task { await SessionActions.signOut() } })
       } else if model.step == .done && !model.celebrate {
         MainTabs()
+      } else if model.enteringPilot {
+        // Both sides of redemption share one view. A subscription refresh
+        // must not cancel the user's request to open their first draft.
+        PilotHandoff(model: model).id(model.progress?.account)
       } else {
         OnboardingFlow(model: model)
       }
@@ -58,8 +62,7 @@ struct OnboardingFlow: View {
       Palette.ground.ignoresSafeArea()
       Group { switch model.step {
       case .name: NameStep(model: model)
-      case .plan:
-        if model.pilot { InviteStep(model: model) } else { PlanStep(model: model) }
+      case .plan: PlanStep(model: model)
       case .connect: ConnectStep(model: model)
       case .watch: WatchStep(model: model)
       case .calendar: CalendarStep(model: model)
@@ -214,52 +217,6 @@ private struct NameStep: View {
     focused = false
     busy = true
     Task { problem = await model.saveName(name); busy = false }
-  }
-}
-
-private struct InviteStep: View {
-  let model: OnboardingModel
-  @State private var code = ""
-  @State private var adult = false
-  @FocusState private var typingCode: Bool
-  @State private var busy = false
-  @State private var problem: String?
-
-  var body: some View {
-    let paused = model.progress?.enrollment == "closed"
-    StepFrame(step: .plan, kicker: "Creator pilot", title: "Your invitation",
-      subtitle: paused ? "New spots are paused. Please try again later." : "Try every feature free during the pilot. No card or automatic renewal.") {
-      if !paused {
-        SecureField("Invitation code", text: $code)
-          .textContentType(.oneTimeCode)
-          .accessibilityIdentifier("onboarding.invite")
-          .textInputAutocapitalization(.characters).autocorrectionDisabled()
-          .focused($typingCode)
-          .font(.body.monospaced()).foregroundStyle(Palette.ink)
-          .padding(16)
-          .background(Palette.panel, in: RoundedRectangle(cornerRadius: 16))
-          .overlay(RoundedRectangle(cornerRadius: 16).stroke(typingCode ? Palette.purple : Palette.line, lineWidth: typingCode ? 2 : 1))
-        Toggle("I’m 18 or older", isOn: $adult)
-          .accessibilityIdentifier("onboarding.adult")
-          .onChange(of: adult) { _, _ in typingCode = false }
-        Text("Maya is a software assistant. She can make mistakes. You decide what to share and post.")
-          .font(MayaFont.callout).foregroundStyle(Palette.muted)
-        HStack(spacing: 18) {
-          Link("Privacy", destination: URL(string: "https://hey-maya.ai/privacy")!)
-          Link("Terms", destination: URL(string: "https://hey-maya.ai/terms")!)
-        }
-        Problem(text: problem)
-      }
-    } footer: {
-      if !paused {
-        PrimaryButton(title: "Join the pilot", busy: busy, disabled: !adult || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-          typingCode = false
-          busy = true
-          Task { problem = await model.redeem(code: code.trimmingCharacters(in: .whitespacesAndNewlines), adult: adult); busy = false }
-        }
-      }
-      Button("Sign out") { Task { await SessionActions.signOut() } }
-    }
   }
 }
 
