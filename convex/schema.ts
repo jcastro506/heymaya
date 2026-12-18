@@ -779,6 +779,7 @@ export default defineSchema({
     fileId: v.optional(v.id("_storage")),
     card: v.any(), // what she saw and heard in the draft
     guide: v.optional(editGuide),
+    pickApproval: v.optional(v.string()), // private digest for one previously reviewed opening
     ideaId: v.optional(v.id("ideas")),
     linkedAt: v.optional(v.number()),
     // A finish is advice, never a second copy of a file. Clip positions refer to the source burst.

@@ -6,7 +6,7 @@
  */
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
-import { durationOfBlob } from "../lib/cutList";
+import { mediaFactsOfBlob, type MediaFacts } from "../lib/cutList";
 import { releaseFile, uploadFile } from "../integrations/gemini/client";
 import { clip } from "../lib/clip";
 
@@ -36,14 +36,14 @@ export const fetchToStorage = internalAction({
 /** Upload a stored file to the video watcher; returns the file reference to watch by. */
 export const uploadStoredForWatch = internalAction({
   args: { storageId: v.id("_storage"), mimeType: v.string() },
-  handler: async (ctx, a): Promise<{ ok: true; uri: string; duration?: number } | { ok: false; reason: string }> => {
+  handler: async (ctx, a): Promise<({ ok: true; uri: string } & MediaFacts) | { ok: false; reason: string }> => {
     const blob = await ctx.storage.get(a.storageId);
     if (!blob) return { ok: false, reason: "the file is gone" };
     const apiKey = process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY ?? "";
     // The Blob goes straight into the request: copying 150 MB to an ArrayBuffer ran Node out of memory.
-    const duration = a.mimeType.startsWith("video/") ? await durationOfBlob(blob) : null;
+    const facts = a.mimeType.startsWith("video/") ? await mediaFactsOfBlob(blob) : {};
     const up = await uploadFile({ apiKey, bytes: blob, mimeType: a.mimeType });
-    return up.ok && duration!==null ? { ...up, duration } : up;
+    return up.ok ? { ...up, ...facts } : up;
   },
 });
 

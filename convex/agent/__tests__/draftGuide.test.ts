@@ -275,7 +275,167 @@ async function album(sizes:number[]=[180,180,180],caption="what order should i e
   return {...test,ids,rows,complete,ready};
 }
 
+async function reviewedAlbum() {
+  const test=await album([180,180,180],"Could you edit these together and export them?");
+  const {t,ids,complete,run,send}=test;
+  vi.setSystemTime(now+19_000);
+  await complete(2);
+  await complete(1,true);
+  await complete(0);
+  pick=3;
+  expect((await run(ids[2])).reason).toBe("edit guide saved");
+  const follow=async (question="which one should i keep if i can only use a single clip?")=>{
+    vi.setSystemTime(now+90_000);
+    const later=await send(question);
+    await t.run(ctx=>ctx.db.patch(later,{ts:now+81_000}));
+    return later;
+  };
+  return {...test,follow};
+}
+
 describe("signed phone video batches",()=>{
+  it("answers a changed question from the same album without offering to edit or asking for a resend",async()=>{
+    const {t,send,run,out,guides,ids,complete}=await album(
+      [180,180,180],"Can you edit these together and export the video for me?",
+    );
+    vi.setSystemTime(now+19_000);
+    await complete(2);
+    await complete(1,true);
+    await complete(0);
+    pick=3;
+    await run(ids[2]);
+    const [first]=await out();
+    expect(first).toMatch(/can’t edit, export or post your video/i);
+    expect(first).toMatch(/clip 3 first, around 2–4s/i);
+    expect(first).toContain("Ideas → Edit notes");
+    expect(first).toMatch(/open clip 2/i);
+    expect(first).not.toMatch(/resend|upload|---|your edit is ready/i);
+
+    vi.setSystemTime(now+90_000);
+    const later=await send("actually if i can only keep one?");
+    await t.run(ctx=>ctx.db.patch(later,{ts:now+81_000}));
+    expect((await run(later)).reason).toBe("edit guide reused");
+    const count=vi.mocked(callModel).mock.calls.length;
+    expect((await run(later)).reason).toBe("already answered");
+    expect(callModel).toHaveBeenCalledTimes(count);
+    expect(watchMedia).toHaveBeenCalledTimes(2);
+    const replies=await out();
+    expect(replies).toHaveLength(2);
+    expect(replies[1]).toMatch(/keep clip 3 for the moment a yellow duck falls out\. I couldn’t open clip 2\./i);
+    expect(replies[1]).not.toMatch(/resend|upload|export|edit|---|Ideas|surprise is immediate/i);
+    const notes=await guides();
+    expect(notes.map(n=>n.guide.kind)).toEqual(["choose","edit"]);
+    expect(notes[0].guide).toMatchObject({unavailable:[2],steps:[{clip:3,start:2,end:4,scene:"a yellow duck falls out"}]});
+    expect(notes[0].guide.steps).toEqual([notes[1].guide.steps[0]]);
+    expect(notes[0].guide.expiresAt).toEqual(notes[1].guide.expiresAt);
+    const saved=await t.run(ctx=>ctx.db.query("finishes").collect());
+    expect(saved.map(f=>f.sourceMessages)).toEqual([ids,ids]);
+    expect(saved[0].pickApproval).toMatch(/^[a-f0-9]{64}$/);
+    expect(saved[1].pickApproval).toBeUndefined();
+    expect(JSON.stringify(notes)).not.toContain(saved[0].pickApproval);
+    const requests=vi.mocked(callModel).mock.calls.map(([,r])=>r);
+    expect(requests.filter(r=>r.purpose==="edit_guide")).toHaveLength(1);
+    expect(requests.filter(r=>r.purpose==="critic")).toHaveLength(1);
+    const files=await t.run(ctx=>Promise.all(ids.map(id=>ctx.db.get(id))));
+    for (const m of files) if (m?.fileId) expect(JSON.stringify(requests)).not.toContain(m.fileId);
+    expect(JSON.stringify(requests)).not.toContain(saved[0].pickApproval);
+  });
+
+  it("sends a new creative constraint to the writer and shows the critic the actual pick",async()=>{
+    const {run,ids,out,guides,follow}=await reviewedAlbum();
+    const request="which clip should i keep if i want the tape first?";
+    const later=await follow(request);
+    expect((await run(later)).reason).toBe("edit guide saved");
+    expect((await guides())[0].guide.kind).toBe("choose");
+    expect(await out()).toHaveLength(2);
+    const requests=vi.mocked(callModel).mock.calls.map(([,r])=>r);
+    const written=requests.filter(r=>r.purpose==="edit_guide");
+    expect(written).toHaveLength(2);
+    const input=JSON.parse(String(written[1].messages[1].content));
+    expect(input.words).toBe(request);
+    expect(input.words).not.toContain("export");
+    expect(input.clips.map((c:{clip:number})=>c.clip)).toEqual([1,3]);
+    expect(input.clips[1].beats.map((b:{timed:boolean})=>b.timed)).toEqual([true,true,false]);
+    expect(input.clips[1].beats[1]).not.toHaveProperty("start");
+    const reviews=requests.filter(r=>r.purpose==="critic");
+    expect(reviews).toHaveLength(2);
+    const review=String(reviews[1].messages[1].content);
+    expect(review).toContain(request);
+    expect(review).toMatch(/keep clip 3.+couldn’t open clip 2/i);
+    for (const id of ids) expect(review).not.toContain(id);
+    expect(watchMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it("never falls back to old advice after a critic objects to the new choice",async()=>{
+    const {run,out,guides,follow}=await reviewedAlbum();
+    vi.mocked(callModel).mockImplementation(async(_,a)=>{
+      if(a.purpose==="edit_guide") return reply({title:"Duck",steps:[{clip:3,beat:2,why:"Start as the duck falls out."}]});
+      if(a.purpose==="critic") return reply({pass:false,problems:["unsafe"],note:"hold this"});
+      return reply({});
+    });
+    const later=await follow("which one should i keep for a paid post?");
+    expect((await run(later)).reason).toBe("edit guide unavailable");
+    const count=vi.mocked(callModel).mock.calls.length;
+    expect((await run(later)).reason).toBe("already answered");
+    expect(callModel).toHaveBeenCalledTimes(count);
+    expect(await guides()).toHaveLength(1);
+    expect(await out()).toHaveLength(2);
+    expect((await out())[1]).not.toMatch(/duck|keep clip|resend|upload/i);
+    expect(vi.mocked(callModel).mock.calls.filter(([,a])=>a.purpose==="critic")).toHaveLength(2);
+  });
+
+  it.each(["invalid","soft"] as const)("does not reuse an edit when the critic verdict is %s",async mode=>{
+    const defaultModel=vi.mocked(callModel).getMockImplementation()!;
+    vi.mocked(callModel).mockImplementation(async(ctx,a)=>a.purpose==="critic"
+      ? reply(mode==="invalid" ? {} : {pass:false,problems:["off_voice"],note:"wordy"})
+      : defaultModel(ctx,a));
+    const {run,t,follow}=await reviewedAlbum();
+    expect((await t.run(ctx=>ctx.db.query("finishes").first()))?.pickApproval).toBeUndefined();
+    vi.mocked(callModel).mockImplementation(defaultModel);
+    expect((await run(await follow())).reason).toBe("edit guide saved");
+    expect(vi.mocked(callModel).mock.calls.filter(([,a])=>a.purpose==="edit_guide")).toHaveLength(2);
+  });
+
+  it.each(["rules","preferences","changed source","legacy","changed approval","changed guide"] as const)(
+    "requires fresh review after %s",async change=>{
+      const {run,t,follow,me,ids,guides}=await reviewedAlbum();
+      const initial=(await guides())[0];
+      await t.run(async ctx=>{
+        if(change==="rules") await ctx.db.insert("directives",{creatorId:me,kind:"correction",verbatim:"Skip long intros.",active:true,createdAt:now+30_000});
+        if(change==="preferences") await ctx.db.patch(me,{creativePrefs:{camera:"hands",updatedAt:now+30_000}});
+        if(change==="legacy") await ctx.db.patch(initial.id,{pickApproval:undefined});
+        if(change==="changed approval") await ctx.db.patch(initial.id,{pickApproval:"f".repeat(64)});
+        if(change==="changed guide") await ctx.db.patch(initial.id,{guide:{...initial.guide,title:"Different title"}});
+        if(change==="changed source") {
+          const watch=(await ctx.db.get(ids[0]))!.draftWatch!;
+          await ctx.db.patch(ids[0],{draftWatch:{...watch,card:{...watch.card,about:"a second box"}}});
+        }
+      });
+      expect((await run(await follow())).reason).toBe("edit guide saved");
+      expect(vi.mocked(callModel).mock.calls.filter(([,a])=>a.purpose==="edit_guide")).toHaveLength(2);
+      expect(watchMedia).toHaveBeenCalledTimes(2);
+    });
+
+  it.each(["other owner","reordered","changed correction","expired source","expired guide","opt-out","contact change",
+    "forgotten","removed","newer correction"] as const)("holds a stale pick after %s",async change=>{
+    const {t,follow,me,other,ids,out,guides,send}=await reviewedAlbum();
+    const messageId=await follow();
+    const initial=(await guides())[0];
+    await t.run(async ctx=>{
+      if(change==="other owner") await ctx.db.patch(ids[0],{creatorId:other});
+      if(change==="expired source") await ctx.db.patch(ids[0],{draftExpiresAt:Date.now()});
+      if(change==="expired guide") await ctx.db.patch(initial.id,{expiresAt:Date.now()});
+      if(change==="opt-out") await ctx.db.patch(me,{channel:{kind:"imessage",paired:true,optedOutAt:Date.now()}});
+      if(change==="contact change") await ctx.db.patch(me,{contactEpoch:2});
+      if(change==="forgotten") await ctx.db.patch(ids[2],{memoryExcludedAt:Date.now()});
+      if(change==="removed") await ctx.db.delete(initial.id);
+    });
+    if(change==="newer correction") await send("hold on");
+    expect(await t.mutation(internal.agent.draftGuide.useOpening,{creatorId:me,messageId,
+      sourceMessages:change==="reordered"?[...ids].reverse():ids,skipThrough:change==="changed correction"?1:0,paid:false})).toBe("held");
+    expect(await out()).toHaveLength(1);
+  });
+
   it("reserves one turn on duplicate webhooks, waits on unfinished downloads and preserves the original positions",async()=>{
     const {t,run,out,guides,ids,rows,ready,complete}=await album();
     expect(rows.map(r=>r.channelMessageId)).toEqual(["album:att0","album:att1","album:att2"]);

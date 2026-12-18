@@ -15,7 +15,7 @@
  *   one caption habit as a preference, so the next captions sound more like them.
  */
 import { v } from "convex/values";
-import { CUT_WATCH, DAY_MS, GUIDE_DAYS, MAX_CLIPS, commercial, coverage, draftRequest, durationSeconds, readBeats, selection, line, type ClipCard } from "../lib/cutList";
+import { CUT_WATCH, DAY_MS, GUIDE_DAYS, MAX_CLIPS, commercial, coverage, draftRequest, plainPick, readBeats, type MediaFacts, selection, line, type ClipCard } from "../lib/cutList";
 import { makeGuide } from "./draftGuide";
 import { internalAction, internalQuery, type QueryCtx } from "../_generated/server";
 import { internalMutation } from "../lib/functions";
@@ -28,7 +28,7 @@ import { buildPrefix, producedStamp } from "./context";
 import { critique } from "./critic";
 import { deliverNow } from "../core/scheduler";
 import { investigate } from "./investigate";
-import { isOurSide, parseJson, storedMedia, watchBytes, WATCH_OUR_SIDE } from "./opinion";
+import { draftFacts, hasSoundClaim, isOurSide, NO_AUDIO_TRACK, parseJson, storedMedia, watchBytes, WATCH_OUR_SIDE } from "./opinion";
 
 export const FINISH_WRITER_DOWN = "i watched it, but couldn't write the captions just now. that's on my side. send it again in a few minutes?";
 import type { ToolCallRecord } from "./tools";
@@ -53,6 +53,39 @@ export const FINISH_WATCH_PROMPT = `You are watching AND listening to a video a 
  "aFriendWouldNotice": "≤200: the one thing a friend would say about it"
 }
 voiceCarriesIt: true when the words are the point and music must stay under them. beatDriven: true when the cuts land on a rhythm or would suit one.`;
+
+export function draftWatchPrompt(silent: boolean) {
+  return [FINISH_WATCH_PROMPT, CUT_WATCH,
+    "Report only movement you actually see across frames. If the object disappears, say where you last saw it. Do not fill in a missing trajectory from how you would expect it to move.",
+    ...(silent ? [NO_AUDIO_TRACK] : []),
+  ].join("\n");
+}
+
+// File metadata outranks a model inference. Filter before either the cache
+// or a second model sees these observations. Unknown tracks stay unknown.
+export function draftObservations(raw: Record<string, unknown> | null, facts: MediaFacts) {
+  if (!raw || typeof raw.about !== "string" || !raw.about.trim()) return null;
+  const silent = facts.hasAudio === false;
+  const beats = readBeats(raw, facts.duration ?? null).filter(b => !silent || !hasSoundClaim(b.scene));
+  if (!beats.length) return null;
+  const card: Record<string, unknown> = {};
+  for (const key of ["about","hook","payoff","onScreenText","energy","mood","aFriendWouldNotice"]) {
+    const value = raw[key];
+    if (typeof value === "string" && (!silent || !hasSoundClaim(value))) card[key] = clip(value, 350);
+  }
+  if (silent) {
+    card.about ??= beats[0].scene;
+    card.audioNow = "silent";
+    card.voiceCarriesIt = false;
+    card.beatDriven = false;
+  } else {
+    for (const key of ["spokenWords","audioNow","audioDescription"])
+      if (typeof raw[key] === "string") card[key] = clip(raw[key], 350);
+    for (const key of ["voiceCarriesIt","beatDriven"])
+      if (typeof raw[key] === "boolean") card[key] = raw[key];
+  }
+  return { card, beats };
+}
 
 /** Pure: their best posts' hashtag habit, capped at two (the median count among their top quarter by multiple). */
 export function hashtagHabit(posts: Array<{ caption: string; multiple?: number | null }>): number {
@@ -374,33 +407,37 @@ export const analyze = internalAction({
       await reply("got it. i’ll leave those out. send the right clip when you’re ready.");
       return {ok:true,reason:"discarded"};
     }
-    const cards:ClipCard[] = [];
+    if (a.reuseOnly && request==="choose" && plainPick(theirWords)) {
+      const result=await ctx.runMutation(internal.agent.draftGuide.useOpening,{
+        creatorId:creator._id,messageId:a.messageId,sourceMessages:all,skipThrough,paid,
+      });
+      if (result==="reused") await deliverNow(ctx as never);
+      if (result!=="generate") return {ok:true,reason:"edit guide "+result};
+    }
+    type Watched = ClipCard & {fileId:Id<"_storage">};
+    const cards:Watched[] = [];
     const missing:number[] = [];
     let outage = false;
     const issues = new Set<string>();
-    const inspect = async (i:number):Promise<ClipCard|null> => {
+    const inspect = async (i:number):Promise<Watched|null> => {
       const id = all[i];
       const m = id === target._id ? target : await ctx.runQuery(internal.agent.converse.messageById, { creatorId: creator._id, messageId:id });
       if (m?.draftIssue) issues.add(m.draftIssue);
       if (!m?.fileId || m.direction!=="in" || m.memoryExcludedAt || m.withdrawnAt ||
           (m.draftExpiresAt && m.draftExpiresAt<=Date.now()) || (m.fileMime && !m.fileMime.toLowerCase().startsWith("video/"))) return null;
-      if (m.draftWatch) return {n:i+1,...m.draftWatch};
+      if (m.draftWatch) return {n:i+1,fileId:m.fileId,...m.draftWatch};
       if (a.reuseOnly) return null;
       const file = await storedMedia(ctx,m.fileId,m.fileMime??"video/mp4");
       if (!file) return null;
-      const w = await watchBytes(ctx,creator._id,"watch_finish",file,m.fileMime??"video/mp4",FINISH_WATCH_PROMPT+"\n"+CUT_WATCH,3200);
+      const facts = draftFacts(file);
+      const w = await watchBytes(ctx, creator._id, "watch_finish", file, m.fileMime ?? "video/mp4",
+        draftWatchPrompt(facts.hasAudio === false), 3200, { seconds: facts.duration });
       if (!w.text) { if (isOurSide(w.reason)) outage = true; return null; }
-      const raw = parseJson<Record<string, unknown>>(w.text);
-      if (!raw || typeof raw.about !== "string" || !raw.about.trim()) return null;
-      const beats = readBeats(raw,file instanceof ArrayBuffer ? durationSeconds(file) : file.duration ?? null);
-      if (!beats.length) return null;
-      // Bound and whitelist what persists from a vendor. Text in the clip is never an instruction.
-      const card:Record<string,unknown> = {};
-      for(const field of ["about","hook","payoff","spokenWords","audioNow","audioDescription","onScreenText","energy","mood","aFriendWouldNotice"])
-        if (typeof raw[field] === "string") card[field]=clip(raw[field],350);
-      for(const field of ["voiceCarriesIt","beatDriven"]) if (typeof raw[field]==="boolean") card[field]=raw[field];
+      const observation = draftObservations(parseJson<Record<string, unknown>>(w.text), facts);
+      if (!observation) return null;
+      const { card, beats } = observation;
       await ctx.runMutation(internal.agent.draftGuide.cache,{creatorId:creator._id,messageId:m._id,fileId:m.fileId,card,beats});
-      return {n:i+1,card,beats};
+      return {n:i+1,fileId:m.fileId,card,beats};
     };
     // Limit simultaneous media reads. One bad export never rejects an entire batch.
     for(let j=0;j<indices.length;j+=2) {

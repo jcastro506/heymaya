@@ -1,7 +1,7 @@
 /** CI checks only. No ffmpeg, account, provider or network required. */
 import { describe, expect, it, vi } from "vitest";
-import { FINISH_WATCH_PROMPT } from "../../../convex/agent/finish";
-import { CUT_WATCH, type Guide } from "../../../convex/lib/cutList";
+import { draftWatchPrompt } from "../../../convex/agent/finish";
+import { type Guide } from "../../../convex/lib/cutList";
 import { CRITIC_PROMPT } from "../../../convex/agent/critic";
 import { watchMedia } from "../../../convex/integrations/gemini/client";
 import { boundary } from "./provider";
@@ -67,6 +67,25 @@ describe("the observed shot and what someone can act on",()=>{
     expect(flags).toMatch(/concrete edit/);
   });
 
+  it("credits obscuring an object only in the correct clip and time window",()=>{
+    const r=review();
+    r.watches[3].beats[0].scene="Doors slide inwards, obscuring the star";
+    r.guides[0].steps[0].scene=r.watches[3].beats[0].scene;
+    expect(r.run().review).toEqual([]);
+    r.watches[3].beats[0].start=5;
+    r.watches[3].beats[0].end=6;
+    expect(r.run().review.join(" ")).toContain("conceal");
+  });
+
+  it("spots a plausible but invented movement or ambient noise",()=>{
+    const r=review();
+    r.watches[0].audio="ambient";
+    r.watches[0].beats[0].scene="The marble bounces as it rolls right";
+    const result=r.run().review.join(" ");
+    expect(result).toContain("no vertical travel");
+    expect(result).toContain("no audio");
+  });
+
   it("flags an invented person or a claim to hear words in silent footage",()=>{
     const r=review();
     r.watches[0].speech=true;
@@ -104,7 +123,7 @@ describe("the bounded studio transport",()=>{
     io.phase("album");
     const watch=(bytes=video)=>watchMedia({
       model:"gemini-3.8-flash",apiKey:"test",media:{bytes:new Uint8Array(bytes).buffer,mimeType:"video/mp4"},
-      maxOutputTokens:3200,prompt:FINISH_WATCH_PROMPT+"\n"+CUT_WATCH,fetchImpl:io.fetch,
+      maxOutputTokens:3200,detailForMotion:true,prompt:draftWatchPrompt(true),fetchImpl:io.fetch,
     });
     return {io,send,watch};
   }

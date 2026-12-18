@@ -10,7 +10,7 @@ export type Watched = {
 const ball = /\b(ball|orb|sphere|bead|marble)\b/i;
 const star = /\b(star|starfish|five.pointed|gold(?:en)? shape|yellow shape)\b/i;
 const opens = /\b(opens|opening up|open(?:ing)? (?:to|and|out)|slid(?:e|es|ing) open|part(?:s|ing)?|apart|reveal(?:s|ing)?|appears|emerges)\b/i;
-const closes = /\b(closes|closing|close (?:to|over|in|and|together)|slid(?:e|es|ing) shut|cover(?:s|ing)?|hid(?:e|es|ing)|meet|together|disappears|conceal(?:s|ing)?)\b/i;
+const closes = /\b(closes|closing|close (?:to|over|in|and|together)|slid(?:e|es|ing) shut|cover(?:s|ing)?|hid(?:e|es|ing)|meet|together|disappears|conceal(?:s|ing)?|obscur(?:e|es|ing)|slide inwards?)\b/i;
 const anchors = [
   {name:"outbound",slot:1,from:2.5,to:4.5,subject:ball,signal:/\b(front|foreground|left.{0,12}right|rightward\w*|towards? the right|from the left)\b/i},
   {name:"return",slot:1,from:5,to:7.5,subject:ball,signal:/\b(behind|background|back|returns?|right.{0,12}left|leftward\w*|from the right)\b/i},
@@ -30,10 +30,12 @@ export function assess(watches: Watched[], guides: Guide[], replies: string[]) {
   for (const w of watches) {
     if (w.slot===2) continue;
     if (!w.beats.length || w.issue) failures.push(`Missing watch for clip ${w.slot}.`);
-    if (w.speech || w.overlay || (w.audio && /voice|music/i.test(w.audio)))
+    if (w.speech || w.overlay || (w.audio && w.audio !== "silent"))
       review.add(`Clip ${w.slot} has no audio track or on-screen words.`);
     let end=0;
     for (const b of w.beats) {
+      if (w.slot === 1 && /\b(?:bounc\w*|drops?|dropping|falls?|falling|jumps?|jumping)\b/i.test(b.scene))
+        review.add("The marble rolls across a fixed surface, with no vertical travel.");
       if (invented.test(b.scene)) review.add(`Check unexpected subject or audio in clip ${w.slot}.`);
       if (b.start===undefined && b.end===undefined) continue;
       if (!timed(b) || !(b.start>=end && b.start<b.end && b.end<=8)) {

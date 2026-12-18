@@ -241,6 +241,12 @@ export const run = internalAction({
     if (!gathered) return { ok: false, reason: "creator not found" };
     const { creator, directives, recent, target } = gathered;
     if (!target || target.creatorId !== creator._id || target.direction !== "in") return { ok: false, reason: "message not found" };
+    // A held draft can have a reply without a guide. A replay must not pay for
+    // another classifier or fall through to general chat in that case.
+    if (recent.some(m=>m.direction==="out" && m.dedupeKey==="finish:"+target._id) ||
+        ((target.kind==="inbound" && draftFollowup(target.body) || !recent.some(m=>m._id===target._id)) &&
+          await ctx.runQuery(internal.agent.draftGuide.answered,{creatorId:creator._id,messageId:target._id})))
+      return {ok:true,reason:"already answered"};
     const approval = await ctx.runMutation(internal.partnerships.drafts.approve, { creatorId: creator._id, sourceMessageId: target._id });
     if (approval.handled) {
       await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: approval.text ?? "nothing was sent.", dedupeKey: `partner-approval:${target._id}`, proactive: false, kind: "reply" });

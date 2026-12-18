@@ -47,7 +47,12 @@ describe("meter direct media analysis without private identifiers", () => {
   it("bills the model actually used including thought tokens and keeps the key out of URLs", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => ok("gemini-3.1-flash-lite"));
     const r = await watchMedia({ model: "test", apiKey: file.apiKey, prompt: "test", media: file, fetchImpl });
-    expect(r.usage).toMatchObject({ model: "gemini-3.1-flash-lite", promptTokens: 500, outputTokens: 40, costUsd: 0.00021 });
+    expect(r.usage).toMatchObject({
+      model: "gemini-3.1-flash-lite",
+      promptTokens: 500,
+      outputTokens: 40,
+      costUsd: 0.00021,
+    });
     expect(fetchImpl.mock.calls[0][0]).not.toContain(file.apiKey);
     expect(fetchImpl.mock.calls[0][1]?.headers).toMatchObject({ "x-goog-api-key": file.apiKey });
     expect(fetchImpl.mock.calls[0][1]?.redirect).toBe("error");
@@ -76,10 +81,40 @@ describe("meter direct media analysis without private identifiers", () => {
       new Response("", { headers: { "x-goog-upload-url": "https://example.invalid/upload" } }),
     );
     expect(await uploadFile({ ...file, fetchImpl })).toMatchObject({ ok: false });
-    for (const bad of [uri + "?q=x", uri.replace("googleapis.com", "example.com"), uri + "/../file", api + "/v1beta/files/"])
+    for (const bad of [
+      uri + "?q=x",
+      uri.replace("googleapis.com", "example.com"),
+      uri + "/../file",
+      api + "/v1beta/files/",
+    ])
       expect(await releaseFile(bad, file.apiKey, fetchImpl)).toBe(false);
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
+  it.each([
+    ["watch_finish", 15, "video/mp4", false, true],
+    ["watch_finish", 15.01, "video/mp4", false, false],
+    ["watch_finish", 0, "video/mp4", false, false],
+    ["watch_finish", undefined, "video/mp4", false, false],
+    ["watch_finish", 8, "video/mp4", true, false],
+    ["watch_finish", 4, "image/jpeg", false, false],
+    ["watch_draft", 4, "video/mp4", false, false],
+    ["watch_link", 4, "video/mp4", true, false],
+  ] as const)(
+    "bounds inline frame sampling to a short private draft %#",
+    async (purpose, seconds, mime, shared, detail) => {
+      vi.stubEnv("ENVIRONMENT_NAME", "test");
+      vi.stubEnv("GOOGLE_API_KEY", file.apiKey);
+      const t = convexTest(schema, modules);
+      const id = await t.run((ctx) => seedCreator(ctx, "one"));
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(ok("gemini-3.8-flash"));
+      vi.stubGlobal("fetch", fetchImpl);
+      const ctx = { runQuery: t.query, runMutation: t.mutation } as unknown as ActionCtx;
+      await watchBytes(ctx, id, purpose, file.bytes, mime, "private", 900, { seconds, shared });
+      const part = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body)).contents[0].parts[0];
+      expect(part.videoMetadata).toEqual(detail ? { fps: 4 } : undefined);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
   it("bills both attempts but removes the file once, after a successful fallback", async () => {
     vi.stubEnv("ENVIRONMENT_NAME", "test");
     vi.stubEnv("GOOGLE_API_KEY", file.apiKey);
@@ -94,6 +129,11 @@ describe("meter direct media analysis without private identifiers", () => {
     const ctx = { runQuery: t.query, runMutation: t.mutation } as unknown as ActionCtx;
     const r = await watchBytes(ctx, id, "watch_finish", { fileUri: uri, duration: 5 }, file.mimeType, "private");
     expect(r.model).toBe("gemini-3.1-flash-lite");
+    for (const [, request] of fetchImpl.mock.calls.slice(0, 2))
+      expect(JSON.parse(String(request?.body)).contents[0].parts[0]).toEqual({
+        fileData: { mimeType: "video/mp4", fileUri: uri },
+        videoMetadata: { fps: 4 },
+      });
     expect(fetchImpl.mock.calls.map((x) => x[1]?.method)).toEqual(["POST", "POST", "DELETE"]);
     const ledger = await t.run((ctx) => ctx.db.query("costEvents").collect());
     expect(ledger).toHaveLength(2);

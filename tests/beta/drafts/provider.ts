@@ -1,10 +1,9 @@
 /** All outbound I/O in the studio goes through this boundary, including the
  * fake attachment host. The two real credentials are never set in Convex. */
 import { Buffer } from "node:buffer";
-import { FINISH_WATCH_PROMPT } from "../../../convex/agent/finish";
+import { draftWatchPrompt } from "../../../convex/agent/finish";
 import { CRITIC_PROMPT } from "../../../convex/agent/critic";
 import { CLASSIFY_PROMPT } from "../../../convex/agent/classify";
-import { CUT_WATCH } from "../../../convex/lib/cutList";
 
 export const attachment = (n: number) => "https://draft.invalid/attachment/" + n;
 export const ASK = "help me cut these into one quick loop. i want to skip all the waiting.";
@@ -65,7 +64,7 @@ export function boundary(takes: Take[], send?: Approved) {
       // Compare the complete wire payload, including bytes and prompt. A
       // second part, URL, hidden metadata or changed budget must fail closed.
       const allowed = {
-        contents:[{role:"user",parts:[{inlineData:{mimeType:"video/mp4",data:packet?.encoded}},{text:FINISH_WATCH_PROMPT+"\n"+CUT_WATCH}]}],
+        contents:[{role:"user",parts:[{inlineData:{mimeType:"video/mp4",data:packet?.encoded},videoMetadata:{fps:4}},{text:draftWatchPrompt(true)}]}],
         generationConfig:{responseMimeType:"application/json",maxOutputTokens:3200,temperature:0.2,thinkingConfig:{thinkingLevel:"LOW"}},
       };
       if (phase!=="album" || !slot || ![1,3,4].includes(slot) || init.body!==JSON.stringify(allowed) ||
@@ -79,7 +78,7 @@ export function boundary(takes: Take[], send?: Approved) {
           typeof user.content!=="string" || typeof prompt!=="string" || init.body.length>30_000 ||
           /https?:\/\/|@example\.com|\+1202555|inlineData|fileData|api[_-]?key/i.test(init.body)) return deny("out of scope text");
       model=data.model;
-      if (model==="google/gemini-3.7-flash" && prompt.startsWith("You are Maya, a concise TikTok editor.") &&
+      if (model==="google/gemini-3.7-flash" && prompt.startsWith("You are Maya, a TikTok creator’s assistant.") &&
           user.content.includes(phase==="album"?ASK:MORE)) task="edit";
       else if (model==="z-ai/glm-5.3-flash" && prompt===CLASSIFY_PROMPT && phase==="followup" && user.content.endsWith(MORE)) task="classify";
       else if (model==="z-ai/glm-5.3-flash" && prompt===CRITIC_PROMPT &&

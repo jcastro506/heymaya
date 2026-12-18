@@ -1,6 +1,8 @@
-# Draft studio · reviewing a four-clip album
+# Testing edit suggestions on a four-clip album
 
-[The first studio](../../scripts/draft-studio.mjs) checked whether a model could count appearances in an eight-second stack. [This runner](../../scripts/beta/drafts/run.mjs) checks whether Maya notices movement, distinguishes two takes with the same objects, chooses an edit and remembers the footage when the creator changes the request.
+[The first test](../../scripts/draft-studio.mjs) checked whether a model could count appearances in an eight-second stack. [This runner](../../scripts/beta/drafts/run.mjs) checks whether Maya notices movement, distinguishes two takes with the same objects, suggests a cut and remembers the footage when the creator changes the request.
+
+Maya suggests edits in Messages. The creator makes every cut. The app stores private suggestions under **Ideas → Edit notes**. Maya cannot change, export or post the video.
 
 ## Reproduce locally
 
@@ -71,3 +73,21 @@ Several loop orders are defensible. Record the best alternative and why a creato
 On a clean 987096de snapshot plus this runner, the signed synthetic album passed transport, ownership, watch reuse and cost checks. Eight model calls, about $0.01156 including estimated watch prices, 16.98 seconds for the first turn and 7.25 seconds for the second. These are single-run model and application timings on synthetic video. They exclude carrier delay.
 
 Frame inspection found a clear creative choice and three weaknesses. Maya chose 3 then 4 for the reveal and close, and 3 alone when asked to keep one. The first direction was to start as the doors open. Its suggested 3.7 seconds was about 0.55 seconds before the visible movement at 4.25 seconds. The scene detector described the reverse correctly as doors sliding inward, though the automatic grader could not identify that phrasing. The second turn explained the payoff but repeated the request for the missing clip. Watch reuse passed. Precise cuts and brevity still need work.
+
+## Follow-up changes · December 18
+
+[The suggestion prompt](../../convex/agent/draftGuide.ts) gives the writer each observed scene and whether it has a usable range. The writer picks the original clip and beat by number. Only the watch can supply the interval. Treat it as a place to look. The movement or sound named in the note tells the creator when to act.
+
+[The reply](../../convex/lib/cutList.ts) puts the choice and cue in one text, acknowledges any missing clip and skips the resend request when other footage played. A direct request to make a file gets a clear limit. A later question about which take to use gets just one choice. On an older, vague answer Maya can use the selected beat’s own action as a cue. No adjacent timestamps are borrowed.
+
+In an **offline** rehearsal the follow-up was “I’d keep clip 3. Start as the doors split to skip the wait for the star. I couldn’t open clip 2.” The scripted responses produced two guides and three watches across the album, a retry and the new question. The [signed album test](../../convex/agent/__tests__/draftGuide.test.ts) also switches from a direct export request on the first attachment to a single-clip question. [Additional cases](../../convex/agent/__tests__/draftSuggestions.test.ts) cover silence, unsafe claims, fabricated precision, missing clips and untimed actions. These checks do not establish that a live watcher located the movement correctly.
+
+## Suggestion-only follow-up · December 18
+
+Maya can review a draft, suggest a cut and suggest wording. The creator makes every edit and handles posting. Edit notes contain references and instructions. The product has no video assembly, export or posting step.
+
+A second live exercise exposed an imagined bounce and music on a silent file. Small MP4 and MOV metadata reads now establish whether there is an audio track, both for an inline file and a large stored upload. Only an explicit absence overrides a model. Unclear structure remains unknown. Track presence alone cannot establish music or speech. For private draft feedback on clips at most 15 seconds long, the [Gemini client](../../convex/integrations/gemini/client.ts) requests four frames per second. Cached and public watches keep separate controls.
+
+After that change the live watch picked up the marble going across and back and both directions of the doors. One grading flag was a missing synonym for concealment. Another run failed to give a single choice when the second proposal was held. A plain follow-up can now reuse the reviewed opener only while its original approval, sources, creator, instructions, permissions and expiry still agree. A changed request goes through normal review. Replaying an already answered request cannot buy another model call.
+
+**Final live run.** Three original synthetic clips and an intentionally missing attachment, signed inbound replay, a request for a loop and a single-clip follow-up. All ten transport, cache, ledger and grounding checks passed. No unresolved flags on the automatic rubric. Maya led with the opening doors in clip 3 and kept the missing clip out. Six calls cost about $0.01633 combined using reported and estimated rates. The album took 24.73 seconds and the follow-up 1.51 seconds. An earlier generated follow-up took 6.79 seconds. These are individual samples. A real creator’s cut, speech and pacing still need human review. No physical phone sent or received a message in this exercise.

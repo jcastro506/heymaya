@@ -24,7 +24,7 @@ import { critique, tooLong } from "./critic";
 import { CAUTIOUS_ASK, judgeLadder, ownPostFloor } from "./guarded";
 import { buildEvidencePack, supportedHypotheses, type EvidencePack } from "../core/evidencePack";
 import { deliverNow } from "../core/scheduler";
-import { durationSeconds, MAX_CLIPS } from "../lib/cutList";
+import { durationSeconds, MAX_CLIPS, mediaFacts, type MediaFacts } from "../lib/cutList";
 import { fetchMedia, INLINE_MAX_BYTES, releaseFile, watchMedia } from "../integrations/gemini/client";
 import { recordWatch, isOverloaded } from "../integrations/gemini/meter";
 import { faultFetch, faultFor } from "../eval/faults";
@@ -273,17 +273,41 @@ export const READ_WRITER_DOWN = "couldn't put a read together just now. that's o
 
 export { isOverloaded };
 
-type MediaReference = { fileUri:string; duration?:number };
+type MediaReference = { fileUri: string } & MediaFacts;
+
+export function draftFacts(file: ArrayBuffer | MediaReference): MediaFacts {
+  return file instanceof ArrayBuffer ? mediaFacts(file) : { duration: file.duration, hasAudio: file.hasAudio };
+}
+
+// Negative evidence is asymmetric. An audio track could contain silence.
+export const NO_AUDIO_TRACK = "File metadata confirms there is no audio track. Describe the visible action only. Mark sound silent, leave all speech and sound descriptions empty and do not infer noises from motion. All voice and rhythm flags are false.";
+const audioClaim = /\b(?:hear(?:s|d|ing)?|heard|sounds?|sounding|audible|audio|noises?|ambient|voices?|voice[- ]?overs?|vocals?|says?|saying|speaks?|speaking|narrat\w+|speech|music\w*|songs?|singing|soundtrack|lyrics?|melod\w*|rhythm\w*|drumbeat\w*|beats?|chimes?|clang\w*|whoosh\w*|sizzl\w*|chirp\w*|clink\w*|bangs?|booms?|buzz\w*|laugh\w*|dialogue|crackl\w*)\b/i;
+
+export function hasSoundClaim(text: string) {
+  return audioClaim.test(text);
+}
+
+export function silentVideoCard(card: Card | null): Card | null {
+  if (!card) return null;
+  // This older draft critique also feeds a writer. Pass through only its
+  // visual opening instead of forwarding an untrusted sound/transcript tree.
+  const visual: Card = { sound: { type: "silent" } };
+  for (const key of ["firstSecond", "firstThree"] as const) {
+    const value = card[key];
+    if (typeof value === "string" && value.trim().length >= 3 && !hasSoundClaim(value)) visual[key] = clip(value, 200);
+  }
+  return visual.firstSecond || visual.firstThree ? visual : null;
+}
 
 /** A stored file, ready to watch: inline bytes when small, an uploaded file reference when big (a phone video). */
 export async function storedMedia(ctx: Parameters<typeof callModel>[0], storageId: Id<"_storage">, mimeType: string): Promise<ArrayBuffer | MediaReference | null> {
-  const c = ctx as unknown as { runQuery: (f: unknown, a: unknown) => Promise<number | null>; runAction: (f: unknown, a: unknown) => Promise<{ ok: boolean; uri?: string; duration?:number }>; storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } };
+  const c = ctx as unknown as { runQuery: (f: unknown, a: unknown) => Promise<number | null>; runAction: (f: unknown, a: unknown) => Promise<{ ok: boolean; uri?: string } & MediaFacts>; storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } };
   const size = await c.runQuery(internal.agent.opinion.storedSize, { storageId });
   if (size === null) return null;
   // A draft group can contain four simultaneous watches. Keep their combined raw bytes bounded.
   if (size <= INLINE_MAX_BYTES / MAX_CLIPS) { const blob = await c.storage.get(storageId); return blob ? await blob.arrayBuffer() : null; }
   const up = await c.runAction(internal.core.bigMedia.uploadStoredForWatch, { storageId, mimeType });
-  return up.ok && up.uri ? { fileUri: up.uri, duration: up.duration } : null;
+  return up.ok && up.uri ? { fileUri: up.uri, duration: up.duration, hasAudio: up.hasAudio } : null;
 }
 
 export const storedSize = internalQuery({
@@ -314,6 +338,7 @@ export async function watchBytes(
         model, apiKey, prompt, fetchImpl, maxOutputTokens,
         media: bytes instanceof ArrayBuffer ? {bytes,mimeType} : {fileUri:bytes.fileUri,mimeType},
         resolution: options.resolution ?? "default", format: options.format,
+        detailForMotion: purpose === "watch_finish" && !options.shared && !!seconds && seconds > 0 && seconds <= 15,
         timeoutMs: purpose==="watch_link" ? 29_000 : purpose==="media_kind" ? 12_000 : undefined,
       });
       if (apiKey || r.usage) await recordWatch(ctx,r,{
@@ -472,8 +497,11 @@ export const run = internalAction({
       if (!file) return { ok: false, reason: "no file bytes" };
       await ctx.runAction(internal.core.telegram.react, { creatorId: creator._id, messageId: target._id, emoji: "👀" }).catch(() => undefined); // §21.5: she's looking
       subject = { draftFileId: target.fileId ?? undefined };
-      const w = await watchBytes(ctx, creator._id, "watch_draft", file, target.fileMime ?? "video/mp4", WATCH_PROMPT);
-      card = watchedCard(w.text);
+      const facts = draftFacts(file);
+      const silent = facts.hasAudio === false;
+      const w = await watchBytes(ctx, creator._id, "watch_draft", file, target.fileMime ?? "video/mp4",
+        silent ? WATCH_PROMPT + "\n" + NO_AUDIO_TRACK : WATCH_PROMPT, 900, { seconds: facts.duration });
+      card = silent ? silentVideoCard(watchedCard(w.text)) : watchedCard(w.text);
       if (!card) cannotWatch = w.reason ?? "the watch failed";
     } else {
       const link = a.link!;

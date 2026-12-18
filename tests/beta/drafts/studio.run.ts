@@ -125,12 +125,18 @@ it("reviews an out-of-order album, resists replay and reuses the watch for one m
   const visible=[...saved].reverse().map(s=>s.guide);
   const assessment=assess(watched,visible,receipts);
   const sources=await t.run(ctx=>ctx.db.query("finishes").withIndex("by_creator",q=>q.eq("creatorId",creatorId)).collect());
+  const reused=followup==="edit guide reused";
+  const expectedCalls=["album:watch","album:watch","album:watch","album:edit","album:critic","followup:classify",
+    ...(reused ? [] : ["followup:edit","followup:critic"])];
   const checks={
     replayClean, replies:receipts.length===2, twoGuides:saved.length===2,
     stableCache:originalCache===await cached(),
     noBlockedRequests:!io.blocked.length, watchCount:io.calls.filter(c=>c.task==="watch").length===3,
     correctSources:sources.length===2 && sources.every(s=>s.sourceMessages?.join()===ids.join()),
-    ledger:costs.length===8 && costs.every(c=>c.ok===true) && costs.map(c=>c.kind).sort().join()===expected.join(),
+    approvedChoice:!reused || (Boolean(sources[0]?.pickApproval) && visible[1]?.expiresAt===visible[0]?.expiresAt &&
+      visible[1]?.steps.length===1 && JSON.stringify(visible[1].steps[0])===JSON.stringify(visible[0]?.steps[0])),
+    ledger:io.calls.map(c=>c.phase+":"+c.task).join()===expectedCalls.join() &&
+      costs.length===expectedCalls.length && costs.every(c=>c.ok===true) && costs.map(c=>c.kind).sort().join()===expected.join(),
     provenance:assessment.failures.length===0,
   };
   const report={mode,clock:new Date(NOW).toISOString(),checks,elapsedMs,costs,requests:io.calls,blocked:io.blocked,

@@ -24,6 +24,8 @@ export interface WatchInput {
   media: { bytes: ArrayBuffer; mimeType: string } | { fileUri: string; mimeType: string };
   /** Low resolution for backfill volume; default for the sampled watches (§12.3). */
   resolution?: "low" | "default";
+  /** Only short creator drafts need movement between the default 1 fps samples. */
+  detailForMotion?: boolean;
   format?: "json" | "text";
   maxOutputTokens?: number;
   fetchImpl?: typeof fetch;
@@ -176,10 +178,13 @@ export async function watchMedia(input: WatchInput): Promise<WatchResult> {
       await releaseFile(up.uri, input.apiKey, f);
     }
   }
-  const mediaPart =
+  const content =
     "bytes" in input.media
       ? { inlineData: { mimeType: input.media.mimeType, data: toBase64(input.media.bytes) } }
       : { fileData: { mimeType: input.media.mimeType, fileUri: input.media.fileUri } };
+  const mediaPart = input.detailForMotion && input.media.mimeType.startsWith("video/")
+    ? { ...content, videoMetadata: { fps: 4 } }
+    : content;
   const generationConfig: Record<string, unknown> = {
     responseMimeType: input.format === "text" ? "text/plain" : "application/json",
     maxOutputTokens: input.maxOutputTokens ?? 1200,
