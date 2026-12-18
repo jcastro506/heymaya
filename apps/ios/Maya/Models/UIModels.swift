@@ -353,7 +353,7 @@ struct Analytics: Decodable, Equatable {
 }
 
 struct AnalyticsAccount: Decodable, Equatable, Identifiable {
-  var id: String { platform }
+  var id: String { "\(platform)/\(handle?.lowercased() ?? "")/\(connected)/\(needsReconnect)" }
   let platform: String
   let handle: String?
   let connected: Bool
@@ -365,7 +365,7 @@ struct AnalyticsAccount: Decodable, Equatable, Identifiable {
   /// A1: personal | creator | business, from their public profile; nil until checked.
   let accountType: String?
   let setup: AccountSetup?
-  /// A1: daily followers with follows/unfollows where the platform gives them; nil until read.
+  /// Dated follower totals from this connection.
   let growth: FollowerGrowth?
   /// Not sent for TikTok (it has no account-level profile numbers); kept so an older server still decodes.
   let profile: ProfileNumbers?
@@ -373,18 +373,14 @@ struct AnalyticsAccount: Decodable, Equatable, Identifiable {
   let audience: AudienceCard?
 }
 
-/// A1: why a card is empty, from the server: ok | not_connected | too_few_followers | not_reported | not_available.
+/// TikTok's snapshots do not count individual follow/unfollow events.
+/// Ignore the legacy gain and loss fields, even when both are populated.
 struct FollowerGrowth: Decodable, Equatable {
   struct Day: Decodable, Equatable, Hashable {
     let day: String
     let followers: Double
-    let gained: Double?
-    let lost: Double?
   }
   let days: [Day]
-  let flowReported: Bool
-  let gained30d: Double?
-  let lost30d: Double?
 }
 
 struct ProfileNumbers: Decodable, Equatable {
@@ -442,7 +438,6 @@ struct AnalyticsPost: Decodable, Equatable, Identifiable, Hashable {
   var promoted: Bool? = nil
 
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
-  static func == (a: AnalyticsPost, b: AnalyticsPost) -> Bool { a.id == b.id && a.headline == b.headline && a.promoted == b.promoted && a.multiple == b.multiple && a.diagnosis == b.diagnosis }
 }
 
 struct PostNumbers: Decodable, Equatable {
@@ -465,7 +460,7 @@ struct PostNumbers: Decodable, Equatable {
   let read: String?
   var shape: String? = nil
   let cannotKnow: [String]
-  /// A1: TikTok's own splits (connected through TikTok's business app), biggest first; nil when not reported.
+  /// TikTok's own splits, biggest first. A missing value means no report.
   var viewSources: [Share]? = nil
   var viewerTypes: [Share]? = nil
 
