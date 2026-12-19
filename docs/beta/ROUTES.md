@@ -1,6 +1,19 @@
 # Creator program review
 
-Checked 18 December 2026 UTC for Maya’s US adult beta. The catalog covers 20 public routes, including 11 additions. A passing check establishes that the reviewed language was present when checked. Selection, local availability, downstream forms, rates and payment remain unconfirmed for an individual creator.
+For Maya’s US adult beta, 20 public routes were reviewed on 18 December 2026 UTC and four additional creator inboxes on 19 December. A passing check establishes that the reviewed language was present when checked. Selection, local availability, downstream forms, rates and payment remain unconfirmed for an individual creator.
+
+## When there is a published creator email
+
+The original 20 include [Coody](https://coody.us/pages/collaboration). The new iPhone source supports the four below as well. Each inquiry needs the literal address in the invitation and the surrounding terms on a fresh official page. The [drafts and page checks](../../convex/partnerships/creatorInboxes.ts) and [iPhone checks](../../apps/ios/Maya/Features/Opportunities/PilotDeals.swift) pin the recipient. An arbitrary address on the same domain fails the check. None of these five inquiries qualifies for a fees-only search.
+
+| Official invitation | Evidence needed for this suggestion | What the creator should review |
+| --- | --- | --- |
+| [Nudi Coffee](https://nudicoffee.com/pages/partnerships) | A confirmed coffee focus or relevant work | Show how to leave room for the lid of a reusable mug. Ask whether there is a production budget. |
+| [Suncore Foods](https://www.suncorefoods.com/pages/collaborations) | A completed recipe example | Demonstrate three icing shades. Add a media kit, services, prices and links before sending. |
+| [Thryfty](https://www.thryftydetroit.com/pages/collab-with-us) | A completed fashion example | Suggest a playful necklace try-on. Gifted pieces and possible longer-term commissions are separate from a production fee. |
+| [KGN Jewelry](https://kgnonlineshop.com/pages/collab-with-kgn) | A completed jewelry example | Compare earrings against three fabrics. Keep “Collab” as the subject and add a name, social handles and portfolio link. |
+
+A creator on TestFlight 2111 starts with the original 20. A check or weekly opt-in from a newer build can enable the expanded list for that creator. [Compatibility and rehearsal results](OPPORTUNITIES.md#published-inboxes-and-app-compatibility) describe how older builds behave.
 
 ## When a fee is available
 
@@ -43,7 +56,7 @@ Exclude these routes from a fees-only request. A potential bonus for an ad, acce
 
 ## Verification and privacy
 
-- The review used direct unauthenticated GETs to the exact program URLs above, with the same `probe` and `confirms` logic as [verification.ts](../../convex/partnerships/verification.ts). All 20 returned HTTP 200 HTML within seven seconds and 2,000,000 bytes, with no redirects. All required cues passed. Preserve the final slashes on Pepper and Wobo.
+- The review used direct unauthenticated GETs to the exact program URLs above, with the same `probe` and `confirms` logic as [verification.ts](../../convex/partnerships/verification.ts). The original 20 and the four later additions passed in their respective runs. Each returned HTTP 200 HTML within seven seconds and 2,000,000 bytes, with no redirects. Preserve the final slashes on Pepper and Wobo.
 - `creator.program.v2` invalidates old results. A visible closure overrides positive text. Numeric checks protect against larger thresholds, and hidden or disabled controls, embedded code, attributes and stale templates cannot supply missing terms.
 - The static check handles common hiding attributes, classes and inline styles. External styles and JavaScript are not evaluated. INKEY’s FAQ requires a preceding visible toggle linked to the answer. Twirl and Wobo use specific entrance animations that start at zero opacity. Recheck those three pages manually if the markup changes.
 - The live check held bodies in memory only. No creator identifiers, search terms, email, cookies, credentials, forms or tracking parameters were sent. The audit records only public source links, review date, classification and results. Maya may share the boolean verification result by versioned program key. Keep creator evidence, eligibility, saves and outcome history private.

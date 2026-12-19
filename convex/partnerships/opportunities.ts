@@ -102,6 +102,7 @@ async function begin(
   s: Session,
   a: Change,
   timer = false,
+  expanded = s.d.inboxCatalog === 2,
 ): Promise<Step> {
   const now = Date.now();
   const d = s.d;
@@ -110,6 +111,7 @@ async function begin(
       reply: problem("Weekly checks are paused. You can change this in Deals."),
     };
   const changing =
+    expanded !== (d.inboxCatalog === 2) ||
     (a.topic && a.topic !== d.topic) ||
     (a.studio && a.studio !== d.studio) ||
     (a.feesOnly !== undefined && a.feesOnly !== d.feesOnly);
@@ -129,6 +131,8 @@ async function begin(
   if (a.topic) d.topic = a.topic;
   if (a.studio) d.studio = a.studio;
   if (a.feesOnly !== undefined) d.feesOnly = a.feesOnly;
+  if (expanded) d.inboxCatalog = 2;
+  else delete d.inboxCatalog;
   if (changing) {
     d.checked = [];
     d.available = [];
@@ -352,7 +356,11 @@ export const update = mutation({
   },
   handler: async (ctx, a): Promise<Reply> => {
     const c = await creatorForIdentity(ctx);
-    const op = Operation.safeParse(a.op);
+    // Version the app's manual check without changing its public signature.
+    // Only these two values can opt in. Switching back to an older client
+    // invalidates its incompatible pending results on the next check.
+    const expanded = a.op === "checkV2" || a.op === "weeklyV2";
+    const op = Operation.safeParse(expanded ? a.op.slice(0, -2) : a.op);
     const topic = Topic.optional().safeParse(a.topic);
     const studio = Studio.optional().safeParse(a.studio);
     if (
@@ -371,7 +379,7 @@ export const update = mutation({
         topic: topic.data,
         studio: studio.data,
         feesOnly: a.feesOnly,
-      });
+      }, false, expanded);
       if (start.ticket)
         await ctx.scheduler.runAfter(
           0,
@@ -547,7 +555,7 @@ export const complete = internalMutation({
         ? facts.evidence?.revision
         : undefined;
       // A fresh source check cannot renew a pitch based on withdrawn work.
-      if (p.key === "coody" && i?.draftedAt && i.proof) {
+      if (p.route === "inquiry" && i?.draftedAt && i.proof) {
         if (i.proof === facts.evidence?.revision) proof = i.proof;
         else delete i.draftedAt;
       }

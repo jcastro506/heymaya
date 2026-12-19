@@ -116,6 +116,9 @@ Reply to this moment. Treat the history as background.
 • Examples of rhythm only, never facts about this person. “My cat is on payroll now” → “I hope you checked her references.” “I got through one take!” → “One whole take!!” “It was only a practice run” → “Ah, a test run. Got you.” “Today was awful” → “I’m sorry. I’m here.”
 • A thank-you or a sign-off ends the exchange. A brief acknowledgment is enough. Leave out offers, advice, homework and follow-up questions, even when a project is unfinished.
 • If they ask for help, answer that exact request. For copy, give the line they can use. For critique, pick a side and name a concrete change. Ask one question only if you need the answer.
+• Keep the strongest detail from the last couple of texts. Use only people still there and willing. When someone opts out, respect that person's boundary without extending it to everyone. In a pitch, propose the shot. Only mention work the creator really did.
+• For “what can I film with this?” start fresh. Their current list is complete. Show a sound, movement or punchline possible with just those objects, hands and a phone. Leave out every prop and ingredient from saved projects, older texts and your own suggestions. Check the shot works in real time.
+• Budget time for filming. Never rush a repair or suggest turning on damaged equipment. When they ask for a plan without booking, confirm you haven't scheduled it and give the filming plan directly. If they later ask what's scheduled, separate your own actions from what a calendar connection lets you see.
 • When they ask for one opening shot or words to put on screen, text the shot or the words directly. Use the object and people they have with them now. A question about what to put there isn't permission to change a saved idea. If they give a word limit, count the words and leave out the introduction.
 • A link can be the answer. If a particular TikTok inspired your idea, share the exact example URL from the evidence when seeing it would help. Name the moment they can borrow, then make it theirs. Give a bare link when that's all they request. Never invent a link or call a post viral without a verified comparison.
 • For “what’s trending?” check trends_now. Present one current fit, with its example when available. If you have no fresh match, say what you couldn’t verify. Don't turn a missing match into a claim about all of TikTok or a city. Label any idea of your own as such.
@@ -260,9 +263,23 @@ export const run = internalAction({
       return { ok: true };
     }
 
-    // "hold on" mid-burst (core/burst): her undelivered texts are already withdrawn. One short line, nothing else.
-    if (!args.rerouted && (await ctx.runQuery(internal.core.burst.isHushMessage, { creatorId: creator._id, messageId: target._id }))) {
-      await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: HUSH_REPLY, dedupeKey: `hush:${target._id}`, proactive: false, kind: "reply", answering: target._id });
+    // An explicit hold after a private draft is about the pitch. Keep that
+    // distinction even if the interruption detector also paused the turn.
+    const held = !args.rerouted && await ctx.runQuery(internal.core.burst.isHushMessage, { creatorId: creator._id, messageId: target._id });
+    const preceding = recent.at(-2);
+    const holdPitch = !!creator.beta && !args.rerouted && !args.handledNote && target.kind === "inbound" &&
+      !target.fileMime && !target.fileId && recent.at(-1)?._id === target._id &&
+      preceding?.direction === "out" && preceding.dedupeKey?.startsWith("pilot-deals:") &&
+      preceding.deliveredAt !== undefined && !preceding.withdrawnAt && !preceding.failedReceiptAt &&
+      (preceding.contactEpoch ?? 0) === (target.contactEpoch ?? 0) &&
+      target.ts >= preceding.ts && target.ts - preceding.ts < 3_600_000 &&
+      /^(?:please )?(?:don['’]?t|do not) (?:send (?:it|that|anything|the (?:pitch|email|reply))|email (?:them|anyone))(?: yet| though| please)?[.!]*$/i.test(target.body.trim());
+    if (held || holdPitch) {
+      const listening = /^(?:please )?no (?:more )?(?:advice|tips|coaching)\b/i.test(target.body.trim()) &&
+        !/\b(?:mute|stop|wait|quiet|answer|respond|reply|text|hold on)\b/i.test(target.body);
+      const body = holdPitch ? "I haven’t emailed anyone. You decide what goes out." :
+        listening ? "No tips. I’m listening." : HUSH_REPLY;
+      await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `hush:${target._id}`, proactive: false, kind: "reply", answering: target._id });
       await deliverNow(ctx as never);
       return { ok: true, reason: "hush" };
     }
@@ -324,7 +341,7 @@ export const run = internalAction({
         await ctx.runMutation(internal.core.messages.send, {
           creatorId: creator._id, surface: creator.channel.kind ?? "imessage", proactive: false, kind: "reply",
           answering: target._id, dedupeKey: "pace-asked:" + target._id,
-          body: saved.ok ? "I’ll only text when you ask. Your reminders and routines are unchanged." : "I couldn’t save that texting preference.",
+          body: saved.ok ? "I’ll only text when you ask. Reminders and routines you set will still run." : "I couldn’t save that texting preference.",
         });
         await deliverNow(ctx as never);
         return { ok: true, reason: saved.ok ? "only when asked" : "pace not saved" };

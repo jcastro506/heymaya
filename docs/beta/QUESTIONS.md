@@ -1,6 +1,6 @@
 # Does Maya answer the text someone actually sent?
 
-**19 December 2026 UTC** · Signed Messages rehearsal with fictional adult creators. Across 20 three-turn conversations the local phone accepted 60 replies, one part each. That counts delivery. Three clear answer failures surfaced on a human read. Three whole threads were replayed after corrections, with all nine replies delivered. A separate [expert benchmark](EXPERT.md) grades other scenarios.
+**19 December 2026 UTC** · Signed Messages rehearsal with fictional adult creators. Across 20 three-turn conversations the simulated phone accepted the first 60 replies, one part each. A review found three clear turn failures. Fourteen full thread replays across three rounds brought the total to 102 replies in 104 parts. The initial scenarios, replays and [expert benchmark](EXPERT.md) are separate samples. Neither the test phone nor AI review measures satisfaction among real creators.
 
 ## What I would keep
 
@@ -18,7 +18,13 @@
 | Give me just the first shot | Edited a saved plan | Replied with the lid touching down on the raw clay. No write tool was available. |
 | Five words on screen | Confirmed a project edit | “Testing the red teapot lid.” No write tool was available. |
 
-Two softer misses remain. A request to avoid advice while venting got a generic pause. The same thing happened when a creator asked for nothing to be sent to a brand. The latter sent nothing externally. In the next interviews check whether reassurance about control would feel better. Never count a canned acknowledgment as successful coaching.
+## A second read and two further replays
+
+A separate AI reviewer read the first 20 conversations without seeing the first assessment. Ten were helpful throughout, eight were mixed and two missed the mark. The reviewer scored complete threads. The three problems above are individual turns. The reviewer particularly questioned the trend example, calendar wording and the gap between advice about reuse rights and the reply a creator could copy.
+
+- Nine whole conversations were replayed after changes. The calendar answers separated the filming plan from a personal schedule Maya could not see and created zero events. When asked to listen, Maya replied “No tips. I’m listening.” After the pitch, a request to hold got “I haven’t emailed anyone. You decide what goes out.” The editable offer reply asked for an end date and separate ad pricing.
+- The first replay still tried to use a fork and coffee from an older project when the creator named a jar and one cube. The writer and reviewer now treat an explicit list of materials as complete. Two more threads were replayed. In the last run Maya suggested recording the clink of the cube in the empty jar. The follow-up line was “Production budget: one ice cube”. The rights request survived a second pass. Keep checking for lost callbacks, copied props and soft factual claims with actual creators.
+- The 27 replies used 111 reported calls costing $0.113040. The final six used 19 costing $0.019555. Over all 102 replies, 424 calls reported $0.412930. The median reply had 20.5 words and 90% were at most 41 words. The two multi-part answers separated terms advice from an editable reply. A critic timed out and a fallback ran. Three turns took over 30 seconds to finish. These times include draining test work after acceptance and cannot establish phone delivery speed.
 
 ## How to reproduce
 

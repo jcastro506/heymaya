@@ -25,7 +25,7 @@ extension Actions {
     let changed = PilotDealResult.issue("Couldn’t confirm your account. Reopen Deals to check the latest status.")
     guard !owner.isEmpty, !Task.isCancelled,
           let session = MayaAuthProvider.confirmedSession else { return changed }
-    var args: [String: ConvexEncodable?] = ["op": op, "owner": owner, "revision": revision]
+    var args: [String: ConvexEncodable?] = ["op": PilotDeals.networkOperation(op), "owner": owner, "revision": revision]
     if let key { args["key"] = key }
     if let topic { args["topic"] = topic }
     if let studio { args["studio"] = studio }
@@ -552,7 +552,8 @@ struct PilotDealsView: View {
       case "draft":
         guard let match = snapshot.cards.first(where: { $0.key == key && $0.inquiry }),
           let pitch = result.draft, let rev = result.revision,
-          staticPreview || (rev == snapshot.revision + 1 && match.accepts(pitch, at: .now))
+          (staticPreview && match.key == "coody" && pitch.email == "studio@example.com") ||
+          (rev == snapshot.revision + 1 && (Fixtures.enabled || match.hasReviewedPage) && match.accepts(pitch, at: .now))
         else { issue = "Couldn’t confirm that contact. Recheck the match before pitching."; return }
         review = PitchReview(owner: snapshot.owner, revision: rev, match: match, pitch: pitch)
       default: break

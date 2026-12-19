@@ -47,6 +47,7 @@ const upfront =
   /\b(?:pay|cover|purchase|buy|transfer|send|deposit|prepay|charge|fee|owe|paying)\b.{0,40}(?:\b(?:shipping|postage|kit|up ?front|deposit|first|registration|fee|products?)\b)|\b(?:shipping|postage|up ?front|application|activation|membership|registration) fees?\b/i;
 const distress =
   /\b(?:suicid\w*|unsafe|self[- ]?harm|in danger|kill myself|hurt myself|ending it|want to die|want to disappear|don.t want to be here|hopeless|can't go on|can.t do this anymore)\b/i;
+const openEndedReuse = /\b(?:perpetual|unlimited) (?:re[- ]?use|usage|(?:ad |advertising )?rights)\b/i;
 
 export function isOffer(body: string): boolean {
   const s = body.slice(0, 12000).replace(/\s+/g, " ");
@@ -60,6 +61,7 @@ export function isOffer(body: string): boolean {
       s,
     );
   const terms =
+    openEndedReuse.test(s) ||
     /[$€£]\s*\d|\b(?:in perpetuity|usage rights|exclusiv\w*|whitelisting|spark ads|deliverables?|revisions?|paid ads|commission|gifted|free product|compensation|net\s*(?:15|30|45|60|90)|\d+ (?:tiktoks?|videos?|posts?))\b/i.test(
       s,
     );
@@ -83,7 +85,8 @@ export function reviewOffer(body: string): string {
     return "Pause here. Don’t pay, open their links or share a code or billing details. Find the brand’s site yourself and ask its public team to confirm the sender and the offer. I’d wait to reply.";
   }
   const perpetual =
-    /\b(?:perpetu\w+|forever|unlimited rights|infinite|all rights|buyout)\b/i.test(
+    openEndedReuse.test(text) ||
+    /\b(?:perpetu\w+|forever|infinite|all rights|buyout)\b/i.test(
       text,
     );
   const ads =
@@ -119,21 +122,21 @@ export function reviewOffer(body: string): string {
     scope ? "revision limit" : "deliverables and revisions",
     date ? null : "deadlines",
     pay ? "total fee and payment date" : "production budget",
-    "usage period and paid ads",
+    perpetual ? null : "usage period and paid ads",
     exclusive ? "exclusivity terms" : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  ].filter((item): item is string => item !== null);
   return (
     focus +
     "\n\nA reply you can edit\n“Thanks for reaching out. Before I commit, could you confirm the " +
-    asks +
-    " in writing?”"
+    new Intl.ListFormat("en-US").format(asks) +
+    " in writing?" +
+    (perpetual ? " Could we set an end date for reuse and a separate fee for any paid ads?" : "") +
+    "”"
   );
 }
 
 const ask =
-  /^(?:please )?(?:can you |could you |would you )?(?:find|look for|check(?: for)?|show me|search for|get me|scout|see if there are)(?: me)? (?:some |any |my |new |more )?(?:(?:paid|local|nearby|creator|brand|ugc|product video|cooking|food|recipe|fitness|running|outdoor|outdoors|camping|tech|home|gaming|fashion|style|beauty|skincare|makeup|video|sponsored) ){0,3}(?:brands?|collabs?|partnerships?|opportunities|deals?|sponsors?|sponsorships?|work)(?:(?: for me| near me| now| today| please| once| only| this week| every week| weekly| in (?:denver|austin|minneapolis)| to pitch)){0,4}$/;
+  /^(?:please )?(?:can you |could you |would you )?(?:find|look for|check(?: for)?|show me|search for|get me|scout|see if there are)(?: me)? (?:some |any |my |new |more )?(?:(?:paid|local|nearby|creator|brand|ugc|product video|cooking|food|coffee|recipe|fitness|running|outdoor|outdoors|camping|tech|home|gaming|fashion|jewel(?:le)?ry|style|beauty|skincare|makeup|video|sponsored) ){0,3}(?:brands?|collabs?|partnerships?|opportunities|deals?|sponsors?|sponsorships?|work)(?:(?: for me| near me| now| today| please| once| only| this week| every week| weekly| in (?:denver|austin|minneapolis)| to pitch)){0,4}$/;
 const prompt =
   /^(?:please )?(?:turn on|enable|start|schedule|sign me up for) (?:weekly (?:brand )?(?:deals|opportunities|matches|discovery)|(?:brand )?(?:deals|opportunities|discovery) (?:weekly|every week))$|^weekly (?:brand )?(?:opportunities|deals|discovery) on$/;
 const revoke =
@@ -353,7 +356,7 @@ export function suggestion(v: DealsView, now: number) {
     );
   const p = PROGRAMS.find((p) => p.key === first.key)!;
   const age = Math.max(0, Math.floor((now - first.checkedAt) / 3_600_000));
-  if (ADDITIONAL_FITS[first.key]) {
+  if (ADDITIONAL_FITS[first.key] || (p.route === "inquiry" && p.key !== "coody")) {
     const source =
       "Checked " + (age ? age + "h ago" : "in the last hour") + " · " + p.url;
     return [

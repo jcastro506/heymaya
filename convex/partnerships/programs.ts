@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ADDITIONAL_PROGRAMS, ADDITIONAL_FITS } from "./reviewedRoutes";
+import { CREATOR_INBOXES } from "./creatorInboxes";
 import type { FitEvidence, FitSubject } from "./fitEvidence";
 
 export const DAY = 86_400_000;
@@ -26,7 +27,7 @@ export function topicFrom(text: string): Topic | undefined {
   const topics: [Topic, RegExp][] = [
     [
       "food",
-      /\b(food|snacks?|cook(?:ing)?|bak(?:ing|e)|recipes?|meal prep|coffee|kitchen)\b/i,
+      /\b(food|snacks?|cook(?:ing)?|bak(?:ing|e)|recipes?|meal prep|coffee|espresso|latte|kitchen)\b/i,
     ],
     [
       "outdoors",
@@ -34,7 +35,7 @@ export function topicFrom(text: string): Topic | undefined {
     ],
     [
       "fashion",
-      /\b(cloth(?:ing|es)|outfit\w*|style|fashion|ootd|thrift\w*)\b/i,
+      /\b(cloth(?:ing|es)|outfit\w*|style|fashion|ootd|thrift\w*|jewel(?:le)?ry|earrings?|necklaces?)\b/i,
     ],
     [
       "beauty",
@@ -293,6 +294,7 @@ export const PROGRAMS: readonly Program[] = [
     next: "Start with one sample using something you own. If you have three strong examples, compare them with the guide.",
   },
   ...ADDITIONAL_PROGRAMS,
+  ...CREATOR_INBOXES,
 ];
 
 const time = z.number().finite().nonnegative();
@@ -321,6 +323,9 @@ export type Studio = z.infer<typeof Studio>;
 export const Discovery = z
   .object({
     revision: z.number().int().nonnegative().default(0),
+    // Previous apps only know the original public pages. Remember the newer
+    // catalog on an explicit check in the app, never from a text or a timer.
+    inboxCatalog: z.literal(2).optional(),
     topic: Topic.default("video"),
     studio: Studio.default("none"),
     market: z.enum(["us", "other"]).optional(),
@@ -372,6 +377,8 @@ const skills = {
   formalwear: "menswear",
   camping: "camping",
   recipe: "recipes",
+  coffee: "coffee",
+  jewelry: "jewelry",
   endurance: "endurance sports",
   gaming: "gaming",
   skincare: "skin care",
@@ -384,9 +391,17 @@ export type Reason = {
   why: string;
 };
 
+const inboxFits: Record<string, { subject: FitSubject; needsSample: boolean; angle: string }> = {
+  nudi: { subject: "coffee", needsSample: false, angle: "Try a travel mug demo that shows where to stop pouring before the lid goes on." },
+  suncore: { subject: "recipe", needsSample: true, angle: "Show three shades of frosting from one bowl. Check that your kit and rates are ready." },
+  thryfty: { subject: "fashion", needsSample: true, angle: "Try the same chain with three different necklines, including one that hides it." },
+  kgn: { subject: "jewelry", needsSample: true, angle: "Use a fixed close-up to show how one pair of earrings looks against three fabrics." },
+};
+
 export function routeReason(p: Program, profile: Readiness): Reason | null {
   const e = profile.evidence;
-  const match = ADDITIONAL_FITS[p.key];
+  const inbox = inboxFits[p.key];
+  const match = inbox ?? ADDITIONAL_FITS[p.key];
   if (!match || !e) return null;
   const us = e.region === "us";
   const cameraOkay = !e.camera || e.camera === "face";
@@ -465,7 +480,8 @@ export function routeReason(p: Program, profile: Readiness): Reason | null {
       subject = "interiors";
       break;
     default:
-      return null;
+      if (!inbox || (inbox.needsSample && !e.subjects[inbox.subject]?.samples)) return null;
+      subject = inbox.subject;
   }
   const work = e.subjects[subject];
   if (!work || !(work.samples || work.declared)) return null;
@@ -532,6 +548,7 @@ export function candidates(
         : program.topic !== "all" && program.topic !== d.topic
     )
       return false;
+    if (CREATOR_INBOXES.includes(program) && (d.inboxCatalog !== 2 || !routeReason(program, profile))) return false;
     if (ADDITIONAL_FITS[program.key] && !routeReason(program, profile))
       return false;
     if ((profile.paidOnly || d.feesOnly) && !feeRoute(program)) return false;
