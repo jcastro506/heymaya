@@ -65,7 +65,7 @@ function emptyTurn(): TurnTrace {
 // A real network wait must not be mistaken for a multi-hour virtual sleep or a hung worker.
 // Run timers in small steps only during active local actions. Node's immediate is independent
 // of the synthetic clock. The regular journey drain and audit still check pending work at the end.
-async function drain(w: World, pending: () => Promise<void> | undefined) {
+export async function drain(w: World, pending: () => Promise<void> | undefined) {
   for (let step = 0; vi.getTimerCount(); step++) {
     check(step < 500, "unbounded scheduled work");
     vi.advanceTimersToNextTimer();

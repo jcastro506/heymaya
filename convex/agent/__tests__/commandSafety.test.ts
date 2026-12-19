@@ -130,6 +130,74 @@ describe("a human contact request and a question about Maya are different", () =
 });
 
 describe("conversation edits must not erase unrelated memories", () => {
+  const forgetBit = "actually forget banana mailbox, i don’t want you using or remembering it";
+
+  it("requires an explicit memory cue for a named topic without about", () => {
+    for (const text of [forgetBit, "Please forget banana mailbox from your memory.",
+      "actually, forget banana mailbox. I don't want you to remember it anymore"]) {
+      expect(route(text), text).toEqual({ route: "command", command: "forget", topic: "banana mailbox" });
+    }
+    for (const text of [
+      "forget banana mailbox", "actually forget the first shot", "forget banana mailbox, just use the other intro",
+      "forget everything from your memory", "forget it from your memory", "don't forget banana mailbox",
+      'write "forget banana mailbox from your memory"', forgetBit + " for today's video",
+    ]) expect(route(text), text).toEqual({ route: "text" });
+  });
+
+  it("removes one named bit through signed texts, excludes its source and never repeats it to a model", async () => {
+    const { w, c, send, notes } = await setup();
+    const bit = "my new recurring bit is called banana mailbox";
+    const transport = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === "generativelanguage.googleapis.com" && url.pathname.endsWith(":batchEmbedContents")) {
+        return Response.json({ embeddings: [{ values: Array(768).fill(1) }], usageMetadata: { promptTokenCount: 8 } });
+      }
+      return transport(input, init);
+    });
+    await w.t.run(ctx => ctx.db.patch(c.creatorId, {
+      notes: [{ id: "other", text: "my sister films everything", kind: "fact", at: Date.now() }],
+    }));
+    const base = llm.callModel;
+    const model = vi.spyOn(llm, "callModel").mockImplementation(async (ctx, q) => {
+      if (q.purpose === "remember" && JSON.stringify(q.messages).includes(bit)) {
+        return { ok: true, content: JSON.stringify({ note: { kind: "bit", text: bit } }) };
+      }
+      return base(ctx, q);
+    });
+    await send("please remember " + bit);
+    const saved = (await notes()).find(n => n.text === bit);
+    expect(saved?.sourceMessageId).toBeDefined();
+    const search = { creatorId: c.creatorId, query: "banana mailbox" };
+    expect(await w.t.query(internal.agent.memory.lexical, search)).toHaveLength(1);
+    model.mockClear();
+    const reply = await send(forgetBit, true);
+    expect(reply).toEqual([expect.stringMatching(/removed that from memory/i)]);
+    expect(model).not.toHaveBeenCalled();
+    expect((await notes()).filter(n => !n.tombstonedAt).map(n => n.id)).toEqual(["other"]);
+    const excluded = (await w.history(c)).filter(m => m.direction === "in" && m.body.includes("banana mailbox"));
+    expect(excluded).toHaveLength(2);
+    expect(excluded.every(m => m.memoryExcludedAt !== undefined)).toBe(true);
+    expect(await w.t.query(internal.agent.memory.lexical, search)).toEqual([]);
+    expect(await w.t.query(internal.agent.memory.conversations, search)).toEqual([]);
+    await send("what’s a fresh postcard idea for today?");
+    expect(model).toHaveBeenCalled();
+    for (const [, q] of model.mock.calls) expect(JSON.stringify(q.messages)).not.toMatch(/banana mailbox/i);
+  }, 25_000);
+
+  it("asks for an exact choice when a named bit matches multiple notes or a whole domain", async () => {
+    const { w, c, send, notes } = await setup();
+    await w.t.run(ctx => ctx.db.patch(c.creatorId, { notes: [
+      { id: "one", text: "banana mailbox at breakfast", kind: "bit", at: 1 },
+      { id: "two", text: "a banana mailbox in the park", kind: "bit", at: 2 },
+    ] }));
+    const initial = await notes();
+    expect(await send(forgetBit)).toEqual([expect.stringMatching(/pick the exact one/i)]);
+    expect(await send("please forget missing topic from your memory")).toEqual([expect.stringMatching(/pick the exact one/i)]);
+    expect(await send("actually forget brands from your memory")).toEqual([expect.stringMatching(/forget everything about partnerships/i)]);
+    expect(await notes()).toEqual(initial);
+  }, 25_000);
+
   it("preserves facts and the active draft across casual dismissals", async () => {
     const { w, c, send, notes, ideaId } = await setup();
     await w.t.run((ctx) =>

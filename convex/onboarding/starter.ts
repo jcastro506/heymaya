@@ -17,9 +17,8 @@ import { callModel } from "../core/llm";
 import { REGISTRY } from "../agent/registry";
 import { composeShots, offeredSubject, readProposal, shotRequest, type Offer } from "./subjectPlan";
 
-export type Camera = "hands" | "voice" | "face";
-export const camera = v.union(v.literal("hands"), v.literal("voice"), v.literal("face"));
-export const minutes = v.union(v.literal(10), v.literal(30), v.literal(60));
+import { camera, minutes, type Camera } from "../lib/filming";
+export type { Camera };
 const format = v.union(v.literal("change"), v.literal("routine"), v.literal("pick"));
 export type Subject = "change" | "routine" | "pick";
 

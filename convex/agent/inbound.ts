@@ -64,6 +64,13 @@ export function classifyInbound(input: { text: string; kind: string; mime?: stri
     if (m.startsWith("audio/") || m.includes("ogg") || m.includes("opus")) return { route: "file", media: "audio" };
     return { route: "file", media: "other" };
   }
+  // A named request without "about" needs an explicit memory cue. A plain
+  // "forget the intro" could be about the shoot. The command still requires
+  // one matching note and rechecks the original message before removal.
+  const named = input.text.length <= 220 && input.text.match(/^\s*(?:actually[,\s]+)?(?:please\s+)?forget\s+(?:about\s+)?([\p{L}\p{N}][\p{L}\p{N} ’'_-]{1,79}?)(?:\s+from your memory|[,.;!]\s*i (?:don['’]?t|do not) want you (?:to (?:use (?:or|and) )?remember|(?:using (?:or|and) )?remembering) (?:it|that)(?: anymore)?)\s*[.!]*\s*$/iu);
+  if (named && !/^(?:it|that|this|everything|anything|all|all of it)$/i.test(named[1].trim())) {
+    return { route: "command", command: "forget", topic: named[1].trim() };
+  }
   // Live 2026-09-09: "forget what i told you about my sister" went to the writer, who answered "wiped" and deleted nothing.
   const topical = input.text.match(/^\s*forget\s+(?:(?:what|everything|the (?:thing|bit|part|note|stuff))\s+(?:i\s+(?:told|said|mentioned)(?:\s+to)?\s+you\s+)?)?about\s+(.{2,80}?)\s*[.!]*\s*$/i);
   if (topical) return { route: "command", command: "forget", topic: topical[1].trim() };
@@ -88,5 +95,35 @@ export function asksToChangeVideo(raw:string):boolean {
     .replace(/^(?:(?:hey |hi )?maya|hey|hi|ok|okay)[,!. ]+/,"").replace(/[?.!]+$/,"");
   if(/^(?:are (?:you|u)|is maya) (?:also )?(?:a |an? ai )?video editor$/.test(text) ||
      /^(?:do you (?:offer|do)|can you do) video editing(?: too)?$/.test(text))return true;
-  return /^(?:(?:(?:can|could|will|do|would) (?:you|u|maya)|i (?:want|need) you to|please|pls|just|actually|also|directly) )*(?:(?:edit|trim|cut|stitch|combine|merge|render|export|upload|post|publish|crop|splice|shorten) (?:(?:a|my|the|this|that|these|those|some|our|two|three|four|all|of) ){0,4}(?:clips?|videos?|tiktoks?|footage|movies?|mp4|rough cut|final cut|video files?)|(?:make|do) (?:a |the |my )?(?:video edit|final cut)|(?:send|give) me (?:back )?(?:the |an? |my )?(?:edited|finished|final) (?:clip|video|mp4|cut|file))(?:(?: back| together| for me| yourself| too| directly| in the app| here| on tiktok| to tiktok| and send (?:it |them )?back| please| pls)){0,4}$/.test(text);
+  const ask=text.replace(/^(?:(?:(?:can|could|will|do|would) (?:you|u|maya)|i (?:want|need) you to|please|pls|just|actually|also|directly|go ahead and) )+/,"");
+  // Match the requested object, not the whole sentence. Duration, destination
+  // and timing can follow a direct command. A video brief is still editable text.
+  if (/^(?:edit|trim|cut|stitch|combine|merge|render|export|upload|post|publish|crop|splice|shorten) (?:(?:a|my|the|this|that|these|those|some|our|two|three|four|all|of) ){0,4}(?:clips?|videos?|tiktoks?|footage|movies?|mp4|rough cut|final cut|video files?)\b(?! (?:captions?|descriptions?|titles?|notes?|ideas?|schedule|plan|pitch|scripts?|hooks?|brief|reminder|time|name|links?|bio|text|checklist|summary|tags?|outline|project|shot list|copy)\b)/.test(ask)) return true;
+  if (/^(?:post|publish|upload|export) (?:it|this|that|them|these|those|for me|(?:on|to) (?:my )?tiktok)\b/.test(ask) &&
+      !/\b(?:calendar|reminder|schedule|as posted|in (?:my |the )?(?:plan|ideas))\b/.test(ask)) return true;
+  if (/^(?:edit|trim|cut|shorten|stitch|merge|combine) (?:it|this|them|these)\b.*\b(?:and (?:then )?(?:post|publish|export|upload)|send (?:it |them )?back)\b/.test(ask)) return true;
+  return /^(?:(?:make|do) (?:a |the |my )?(?:video edit|final cut)|(?:send|give) me (?:back )?(?:the |an? |my )?(?:edited|finished|final) (?:clip|video|mp4|cut|file))\b/.test(ask);
+}
+
+/** A source request isn't a request to pause. Resending a particular
+ * example still requires current evidence on the server. */
+export function asksForExample(raw: string): boolean {
+  if (raw.length > 100) return false;
+  const text = raw.toLowerCase().trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "")
+    .replace(/^(?:maya,? )?(?:(?:can|could|would) you )?(?:please |pls )?/, "").replace(/ (?:please|pls)$/, "");
+  return /^(?:(?:show|send|give) me |can i see |link me (?:to )?)?(?:an? |the |that |one )?(?:real |actual |video |tiktok )?example(?: of (?:this|it|that|the trend))?$/.test(text)
+    || /^(?:(?:send|show|give) me )?(?:the |that )?(?:link|source)(?: again)?$/.test(text);
+}
+
+/** A request for brief advice gives no permission to change a project.
+ * Keep requests to change a caption, hook, brief or duration on their normal routes. */
+export function asksForShortReply(raw: string): boolean {
+  if (raw.length > 120) return false;
+  const text = raw.toLowerCase().replace(/[.,!?]+/g, " ").trim().replace(/\s+/g, " ")
+    .replace(/^(?:maya )?(?:(?:can|could|would) you )?(?:please |pls )?/, "")
+    .replace(/ (?:please|pls|thanks)$/, "");
+  return /^(?:(?:shorter|keep it short|make (?:it|that|your (?:reply|answer)) shorter)(?: (?:in )?)?|(?:say|explain|summarize|sum up|give me) (?:that|it|this|your (?:answer|advice)) in )?(?:just |only )?(?:one|1) (?:short )?(?:sentence|line)(?: only)?$/.test(text)
+    || /^(?:shorter|keep it short|make your (?:answer|reply) shorter)$/.test(text)
+    || /^(?:(?:give|show|tell) me )?(?:just |only )?(?:the |my )?(?:first|opening) shot(?: for me)?(?: only)?(?: (?:no (?:talking|voice|voiceover|face)|(?:\d+|one|two|five|ten) min(?:ute)?s?)){0,3}$/.test(text)
+    || /^what (?:can|could|should|would) (?:i|you) (?:put|write|say|use) (?:on[ -]screen|as (?:a |the |my )?(?:caption|hook))(?: (?:in |under )?\d{1,2} words?(?: max| or less)?)?$/.test(text);
 }

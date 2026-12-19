@@ -39,7 +39,7 @@ export type Intent =
       op: "qualification";
       fact: "us" | "other" | "clearRegion" | "campsite" | "clearBooking";
     }
-  | { op: "status" | "review" | "help" | "send" | "sponsor" | "location" };
+  | { op: "status" | "review" | "replyCopy" | "help" | "send" | "sponsor" | "location" };
 
 const unsafeMoney =
   /\b(?:gift cards?|crypto|wire (?:the |us )?(?:money|funds)|bank (?:account|details)|routing number|return (?:the )?(?:balance|difference)|overpaid|deposit (?:a|this|the) check|login|pass(?:word|code)|verification code|one.time code|social security|ssn|telegram|whatsapp|send (?:us )?(?:your |a )?(?:id|code|pin)|pay to join)\b/i;
@@ -152,6 +152,10 @@ export function intent(body: string, inDeals = false): Intent | null {
     .toLowerCase()
     .replace(/^(?:hey )?maya,? /, "")
     .replace(/\s+/g, " ");
+  if (/^(?:did you|have you) (?:already )?(?:email(?:ed)? (?:them|anyone|the brand|the shop)|(?:send|sent) (?:that |the |my )?(?:pitch|email|dm))(?: already| yet)?$/.test(s))
+    return { op: "send" };
+  if (inDeals && /^(?:can you |could you )?(?:make (?:that|it) (?:just )?(?:one|a) (?:text|message|reply)|(?:just )?(?:give|show) me (?:just )?the reply)(?: i (?:can|could) send(?: back)?)?(?: please)?$/.test(s))
+    return { op: "replyCopy" };
   // Require a whole, first-person statement scoped to Deals. A question,
   // pasted offer or potential travel plan never changes eligibility.
   if (!body.includes("?")) {

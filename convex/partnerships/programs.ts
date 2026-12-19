@@ -92,6 +92,23 @@ export type Program = {
   needsFollowers?: number;
 };
 
+// The creator reviews the offer. Never copy a project title, a link or an
+// audience estimate into the email, or offer to share unpublished work.
+export function coodyPitch(example?: "public" | "sample") {
+  const prior =
+    example === "public"
+      ? "I have a camping sample I can share. "
+      : example === "sample"
+        ? "I’ve made a camping video. "
+        : "";
+  return (
+    "Hi Coody team,\n\n" +
+    prior +
+    "I’d make a short video for first-time campers arriving just before dark. It opens on a glowing Coody tent at dusk, then rewinds to show why I’d face the door toward a clear path before staking it down.\n\n" +
+    "Are you commissioning paid vertical videos for your own channels? If so, could you share the brief, budget, timeline and intended use, including any paid ads?\n\nThanks!"
+  );
+}
+
 export const PROGRAMS: readonly Program[] = [
   {
     key: "recime",
@@ -132,9 +149,8 @@ export const PROGRAMS: readonly Program[] = [
       "No confirmed brief, budget or eligibility. Their affiliate program is separate.",
     next: "Describe who your videos are for. Ask whether they’re commissioning videos before promising anything.",
     subject: "A campsite setup video for Coody",
-    draft:
-      "Hi Coody team,\n\nI have a short video idea for first-time campers. I’d open with a finished campsite at dusk, then rewind to the setup step people most often miss.\n\nAre you commissioning paid vertical videos for your own channels? If so, could you share the brief, budget, timeline and intended use, including any paid ads?\n\nThanks!",
-    tip: "Add one honest line about who watches your work or who you’re trying to reach. Sign with the name you’d like to use.",
+    draft: coodyPitch(),
+    tip: "Check the audience, only offer work you want to share, and sign with your name.",
   },
   {
     key: "collective",

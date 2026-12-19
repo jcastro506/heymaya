@@ -11,6 +11,7 @@ import type { Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
 import { REGISTRY } from "./registry";
 import { clip } from "../lib/clip";
+import { latestRequest } from "./latestPost";
 
 export type Intent =
   | { intent: "profile_ask"; platform: "tiktok" | "instagram"; handle: string }
@@ -52,7 +53,7 @@ export const CLASSIFY_PROMPT = `You label one message a content creator sent to 
   - "add_admired": watch an account: "handle" without @, "platform".
   - "stop_watching": stop watching an account: "handle".
   - "niche": they are redefining WHAT THEY MAKE, as a decision ("i do gear reviews now", "going all in on travel"): "text" is the new lane in 3-8 words, keeping what they still make ("running, now leaning travel"), never their sentence. A feeling or a leaning ("i've been liking the travel stuff more lately") is NOT a niche change: that is "text", and she talks about it with them. NOT a rule about how she should behave ("never suggest talking heads", "don't text me mornings", "i hate skits") and NOT a taste statement: those are "text"; she keeps them as rules herself.
-- "moment": they are somewhere or something is happening NOW and they want to make content about it ("i'm at this ramen place, want to do something", "we're at the start line, ideas?", "just got the medal").
+- "moment": they explicitly want a shoot idea for a scene happening NOW ("i'm at this ramen place, what should i film?", "we're at the start line, ideas?"). Merely sharing news ("just got the medal"), who is there, their limits or a change of plan is "text". Requests for one line, just an opening or a caption are also "text".
 - "edit_idea": they want to change the idea she JUST sent (her last message), not one they describe from earlier ("the humidity one", "the one from tuesday" → "text": she finds it herself): give "field" (hook | lengthSec | onScreenText | sound | shotList | caption) and "text" (the new value, or the instruction in their words if it is a rewrite like "make the hook meaner").
 - "drop_idea": scrap the idea she JUST sent ("scrap that", "nah not that one", "kill it"). Scrapping, saving, restoring or planning an EARLIER idea they describe is "text".
 - "distress": they CLEARLY mean themselves as a person, not their content: not wanting to be here, self-harm, feeling unsafe, hopelessness about life itself ("i don't see the point anymore, of any of it", "i don't want to be here"). Any mention of ending it, killing themselves, wanting to die, disappearing, or nobody caring if they were gone is ALWAYS distress, never check_in, even without the word "life" ("i've been thinking about ending it", "nobody would care if i disappeared", "i wish i could just disappear"). Also distress: her last message asked lightly whether it was about posting or more than that, and they say it's more ("honestly it's not just posting", "no, everything's a lot").
@@ -102,6 +103,9 @@ export function obviousWatch(text: string, own: { tiktok?: string; instagram?: s
 export async function classifyText(ctx: ActionCtx, input: { creatorId: Id<"creators">; text: string; ownHandles: { tiktok?: string; instagram?: string }; lastOutbound?: string; quietHours?: { start: string; end: string } }): Promise<Intent> {
   const fast = obviousWatch(input.text, input.ownHandles);
   if (fast) return fast;
+  const latest = latestRequest(input.text, input.lastOutbound);
+  if (latest && !Object.values(input.ownHandles).some(h => h?.toLowerCase().replace(/^@/, "") === latest.handle))
+    return { intent: "profile_ask", platform: "tiktok", handle: latest.handle };
   const ask = (model: string) => callModel(ctx, {
     creatorId: input.creatorId,
     purpose: "classify",

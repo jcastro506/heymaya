@@ -25,6 +25,12 @@ describe("moment", () => {
     expect(after.hook).toBe("nobody trains for the ramen part");
     expect(after.shotList).toHaveLength(2);
     expect(after.onScreenText).toBe("post-long-run ritual");
+    for (const value of ["shorter", "1 sentence", "shorter. 1 sentence", "0", "10 to 30 seconds"]) {
+      const edit = await t.mutation(internal.agent.moment.editIdea, { creatorId, ideaId, field: "lengthSec", value });
+      expect(edit.ok).toBe(false);
+      expect((await t.run(ctx => ctx.db.get(ideaId)))?.version).toEqual(after);
+    }
+    expect(await t.mutation(internal.agent.moment.editIdea, { creatorId, ideaId, field: "lengthSec", value: "7.5s" })).toEqual({ok: true, lengthSec: 7.5});
     await t.mutation(internal.agent.moment.editIdea, { creatorId, ideaId, field: "lengthSec", value: "9999" });
     expect(((await t.run((ctx) => ctx.db.get(ideaId)))?.version as { lengthSec: number }).lengthSec).toBe(180); // clamped
   });

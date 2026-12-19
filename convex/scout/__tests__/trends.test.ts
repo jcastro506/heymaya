@@ -6,6 +6,7 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
+import * as llm from "../../core/llm";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
 import type { Doc, Id } from "../../_generated/dataModel";
@@ -15,8 +16,18 @@ import { postSound } from "../../integrations/scrapeCreators/platforms/tiktok";
 const H = 3_600_000, D = 24 * H;
 const T0 = Date.UTC(2026, 9, 13, 13, 0);
 
-beforeEach(() => { vi.stubEnv("MODEL_FAKE", "1"); vi.stubEnv("OPENROUTER_API_KEY", "fake"); });
-afterEach(() => { vi.unstubAllEnvs(); });
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 });
+  vi.stubEnv("MODEL_FAKE", "1");
+  vi.stubEnv("OPENROUTER_API_KEY", "fake");
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected live request"); }));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 const post = (over: Partial<SeenPost> & { clip?: string | null; handle?: string }): SeenPost => ({
   sound: over.clip === undefined ? { clipId: "s1", title: "Zany Emote", author: "CsCrafty", uses: 600_000, original: true } : over.clip ? { clipId: over.clip, title: null, author: null, uses: null, original: null } : null,
@@ -35,6 +46,7 @@ describe("trends (pure)", () => {
     const got = candidates([post({ handle: "a" }), post({ handle: "b", source: "hashtag" }), post({ clip: "s2", handle: "c" }), post({ clip: "s2", handle: "c" }), post({ clip: null, handle: "d" })]);
     expect(got.map((c) => c.clipId)).toEqual(["s1"]);
     expect(got[0]).toMatchObject({ accounts: ["a", "b"], sources: ["search", "hashtag"], uses: 600_000 });
+    expect(candidates([post({ handle: "@Alex" }), post({ handle: "alex" })])).toEqual([]);
     // A share link's tracking is dropped, so the same video shared twice is one example.
     const shared = candidates([post({ handle: "a", url: "https://www.tiktok.com/@a/video/1?_r=1&u_code=x" }), post({ handle: "a", url: "https://www.tiktok.com/@a/video/1?_r=1&u_code=y" }), post({ handle: "b" })]);
     expect(shared[0].examples.filter((e) => e.url === "https://www.tiktok.com/@a/video/1")).toHaveLength(1);
@@ -42,6 +54,7 @@ describe("trends (pure)", () => {
 
   it("new or old song: a new sound's top videos are days old; a lane on an old song is still a trend", () => {
     expect(topAgeDays([T0 - 5 * D, T0 - 12 * D, T0 - 2 * D].map((t) => t / 1000), T0)).toBe(5);
+    expect(topAgeDays([0, T0 + H], T0)).toBeNull();
     expect(liveOrNot({ topAgeDays: 9, niche: false })).toBe("live");
     expect(liveOrNot({ topAgeDays: 600, niche: false })).toBe("evergreen");
     expect(liveOrNot({ topAgeDays: 600, niche: true })).toBe("live");
@@ -80,6 +93,14 @@ async function seedTrend(t: ReturnType<typeof convexTest>, over: Partial<Doc<"tr
   }));
 }
 
+const pickFor = (trendId: Id<"trends">) => ({
+  trendId, verdict: "hop_on" as const, why: "your lunch series", hook: "Open the lunchbox on the drop", at: T0,
+});
+const mealPrep = {
+  channel: { paired: true, pairedAt: T0 - 10 * D },
+  discoveryRegion: "GB", dossier: { keywords: ["#meal-prep", "trending"] },
+};
+
 describe("trends (rows)", () => {
   it("upsert: one row per sound; a second sighting adds a count and keeps the best examples", async () => {
     const t = convexTest(schema, modules);
@@ -104,6 +125,66 @@ describe("trends (rows)", () => {
     expect((await t.mutation(internal.scout.trends.recount, { id: old, n: 103_000, now: T0 })).status).toBe("faded");
     const climbing = await seedTrend(t, { clipId: "s3" });
     expect((await t.mutation(internal.scout.trends.recount, { id: climbing, n: 200_000, now: T0 + D })).status).toBe("live");
+  });
+
+  it("a missing recount never refreshes a stale check, and a count alone cannot revive stale posts", async () => {
+    const t = convexTest(schema, modules);
+    const old = T0 - 7 * D;
+    const stale = await seedTrend(t, { checkedAt: old });
+    await t.mutation(internal.scout.trends.recount, { id: stale, n: null, now: T0 });
+    expect((await t.run(ctx => ctx.db.get(stale)))?.checkedAt).toBe(old);
+    const ex = { handle: "a", url: "https://www.tiktok.com/@a/video/1", views: 5, postedAt: T0 - D };
+    const variants: Partial<Doc<"trends">>[] = [
+      { lastSeenAt: old }, { recipe: undefined }, { watchFailed: "no video" }, { examples: [] },
+      { examples: [{ ...ex, postedAt: old }] }, { examples: [{ ...ex, postedAt: T0 + H }] },
+      { examples: [{ ...ex, handle: "different" }] }, { examples: [{ ...ex, url: "https://other.invalid/@a/video/1" }] },
+    ];
+    const ids = [stale];
+    for (const over of variants) ids.push(await seedTrend(t, { ...over, clipId: "invalid-" + ids.length }));
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a", mealPrep));
+    expect(await t.query(internal.scout.trends.forJudging, { creatorId })).toMatchObject({ fresh: [] });
+    await t.run(ctx => ctx.db.patch(creatorId, { trendPicks: ids.map(pickFor) }));
+    expect(await t.query(internal.scout.trends.forChat, { creatorId, now: T0 })).toEqual([]);
+    const app = t.withIdentity({ subject: "u_a" });
+    expect(await app.query(api.ui.trends, {})).toEqual([]);
+    expect(await app.mutation(api.ui.saveTrend, { id: stale })).toEqual({ ok: false });
+  });
+
+  it("matches topic and region together and drops old lane attribution on the next sweep", async () => {
+    const t = convexTest(schema, modules);
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a", mealPrep));
+    const local = await seedTrend(t, { niche: ["GB|meal prep"], sources: ["lane"] });
+    const us = await seedTrend(t, { clipId: "us", niche: ["US|meal prep"], sources: ["lane"] });
+    const gym = await seedTrend(t, { clipId: "gym", niche: ["GB|lifting"], sources: ["lane"] });
+    const oldSong = await seedTrend(t, { clipId: "old", niche: ["US|meal prep"], sources: ["lane", "search"], topAgeDays: 300 });
+    const general = await seedTrend(t, { clipId: "general", sources: ["search"] });
+    const upcoming = await t.query(internal.scout.trends.forJudging, { creatorId });
+    expect(upcoming?.fresh.map(row => row._id)).toEqual([local, general]);
+    await t.run(ctx => ctx.db.patch(creatorId, { trendPicks: [us, gym, oldSong, general, local].map(pickFor) }));
+    const chat = () => t.query(internal.scout.trends.forChat, { creatorId, now: T0 });
+    expect((await chat()).map(row => [row.trendId, row.niche])).toEqual([[local, true], [general, false]]);
+    await t.mutation(internal.scout.trends.upsert, {
+      c: { clipId: "s1", title: "Zany Emote", author: null, accounts: ["c", "d"], niche: ["US|meal prep"], sources: ["lane"] },
+      uses: 200_000, topAgeDays: 5, status: "live", examples: [], now: T0,
+    });
+    expect((await chat()).map(row => row.trendId)).toEqual([general]);
+    expect(await t.withIdentity({ subject: "u_a" }).mutation(api.ui.saveTrend, { id: local })).toEqual({ ok: false });
+  });
+
+  it("only rechecks stale viewing notes when the trend has current supporting posts", async () => {
+    const t = convexTest(schema, modules);
+    const old = T0 - 9 * D;
+    const active = await seedTrend(t, { firstSeenAt: old, watchedAt: old });
+    await seedTrend(t, { clipId: "gone", firstSeenAt: old, lastSeenAt: old, watchedAt: old, checkedAt: old });
+    const creatorId = await t.run(ctx => seedCreator(ctx, "a", { trendPicks: [pickFor(active)] }));
+    const chat = () => t.query(internal.scout.trends.forChat, { creatorId, now: T0 });
+    expect(await chat()).toEqual([]);
+    expect(await t.query(internal.scout.trends.toRecount, { now: T0, skip: [] })).toEqual([]);
+    expect(await t.query(internal.scout.trends.toWatch, { now: T0 })).toEqual([{ id: active, clipId: "s1" }]);
+    const trend = await t.run(ctx => ctx.db.get(active));
+    await t.mutation(internal.scout.trends.setRecipe, { id: active, recipe: trend!.recipe!, now: T0 });
+    expect(await chat()).toHaveLength(1);
+    expect(await t.query(internal.scout.trends.toWatch, { now: T0 + D })).toEqual([]);
   });
 
   it("watching: a trend that isn't one leaves the live list; one we couldn't fetch is tried again tomorrow", async () => {
@@ -162,11 +243,94 @@ describe("trends (rows)", () => {
     expect(ideas).toHaveLength(1);
     expect(ideas[0]).toMatchObject({ creatorId: a, evidenceLinks: ["https://www.tiktok.com/@a/video/1"], features: { source: "trend" } });
     expect(await asA.mutation(api.ui.saveTrend, { id: skip })).toEqual({ ok: false });
+    vi.setSystemTime(T0 + 8 * D);
+    expect(await asA.query(api.ui.trends, {})).toEqual([]);
+    expect((await asA.mutation(api.ui.saveTrend, { id: live })).ideaId).toBe(saved.ideaId);
   });
 
   it("her tool reads the same list: nothing live is an honest empty", async () => {
     const t = convexTest(schema, modules);
     const a = await t.run(async (ctx) => seedCreator(ctx, "a"));
     expect(await t.query(internal.scout.trends.forChat, { creatorId: a, now: T0 })).toEqual([]);
+  });
+});
+
+describe("trend questions in a pilot conversation", () => {
+  // The writer's tool selection and wording are scripted. The actual inbox,
+  // conversation prompt, tool dispatcher, evidence lookup and outbox run here.
+  it.each([
+    ["what’s trending?", "fresh"],
+    ["what sounds are trending for meal prep this week?", "fresh"],
+    ["show me a meal prep trend", "inventedLink"],
+    ["any trends I should do?", "stale"],
+    ["is there a dance i can do by myself?", "empty"],
+  ])("%s (%s)", async (body, state) => {
+    const t = convexTest(schema, modules);
+    const trendId = state === "empty" ? null : await seedTrend(t, {
+      niche: ["GB|meal prep"], sources: ["lane"],
+      lastSeenAt: state === "stale" ? T0 - 8 * D : T0,
+      firstSeenAt: T0 - 9 * D, watchedAt: T0, uses: [{ at: T0 - 8 * D, n: 50 }, { at: T0, n: 200_000 }],
+      examples: [
+        { handle: "b", url: "https://www.tiktok.com/@b/video/2", views: 80_000, postedAt: T0 - 8 * D },
+        { handle: "a", url: "https://m.tiktok.com/@A/video/1?tracking=test", views: 1000, postedAt: T0 - D },
+      ],
+    });
+    const creatorId = await t.run(ctx => seedCreator(ctx, "pilot", {
+      ...mealPrep, beta: { slot: 1, joinedAt: T0 - D, adultConfirmedAt: T0 - D },
+      plan: { status: "comped", tier: "partner", founding: false },
+      trendPicks: trendId ? [pickFor(trendId)] : [],
+    }));
+    const base = llm.callModel;
+    let system = "", user = "", evidence = "", available = false;
+    vi.spyOn(llm, "callModel").mockImplementation(async (ctx, q) => {
+      if (q.purpose !== "converse") return base(ctx, q);
+      const last = q.messages.at(-1);
+      if (last?.role !== "tool") {
+        system = String(q.messages[0].content);
+        user = String(last?.content);
+        available = !!q.tools?.some(tool => tool.function.name === "trends_now");
+        return { ok: true, content: "", toolCalls: [{ id: "trends", name: "trends_now", arguments: JSON.stringify({ why: "They asked for a trend" }) }] };
+      }
+      evidence = String(last.content);
+      const content = evidence.includes("Zany Emote")
+        ? "Zany Emote is an easy solo two-step. Sway, then open the lunchbox on the drop.\nhttps://www.tiktok.com/@a/video/1"
+        : "I haven't found a trend worth trying for you this week.";
+      return { ok: true, content: state === "inventedLink" ? content.replace("/video/1", "/video/999") : content };
+    });
+    const { messageId } = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "web", body });
+    const result = await t.action(internal.agent.converse.run, { creatorId, messageId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(result.ok).toBe(true);
+    expect(user).toContain(body);
+    expect(available).toBe(true);
+    expect(system).toContain("read trends_now and answer only from it");
+    expect(system).toContain("never name a trend");
+    const messages = await t.run(ctx => ctx.db.query("messages").collect());
+    const reply = messages.filter(m => m.direction === "out").map(m => m.body).join(" ");
+    if (state === "fresh") {
+      for (const detail of ["Zany Emote", "seen this week", "people in their lane", "sway / drop: hip roll", "easy, solo",
+        "Open the lunchbox on the drop", "https://www.tiktok.com/@a/video/1"]) expect(evidence).toContain(detail);
+      expect(evidence).not.toMatch(/@b|tracking|picking up fast|new this week/);
+      expect(reply).toContain("lunchbox");
+      const source = "https://www.tiktok.com/@a/video/1";
+      expect(messages.at(-1)?.links).toEqual([source]);
+      const stale = body.includes("sounds");
+      if (stale) await t.run(ctx => ctx.db.patch(trendId!, { lastSeenAt: T0 - 8 * D }));
+      vi.setSystemTime(T0 + 120_000);
+      const follow = await t.mutation(internal.core.messages.recordInbound, { creatorId, surface: "web", body: "show me an example" });
+      const result = await t.action(internal.agent.converse.run, { creatorId, messageId: follow.messageId });
+      const resent = (await t.run(ctx => ctx.db.query("messages").collect())).at(-1);
+      expect(result.reason).toBe(stale ? "expired trend example" : "trend example");
+      if (stale) expect(resent?.body).not.toContain("tiktok.com");
+      else expect(resent?.body).toBe(source);
+    } else if (state === "inventedLink") {
+      expect(reply).not.toContain("tiktok.com");
+      expect(messages.at(-1)?.links).toBeUndefined();
+    } else {
+      expect(evidence).toContain("No verified current match in their shortlist.");
+      expect(reply).toContain("haven't found");
+      expect(reply).not.toMatch(/Zany|tiktok\.com/);
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

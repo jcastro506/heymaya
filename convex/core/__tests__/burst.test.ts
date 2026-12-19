@@ -4,20 +4,22 @@
  * a minute pls". She got ten replies, a review of the wrong videos, and three more after "stop".
  */
 import { convexTest } from "convex-test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "../../schema";
-import { internal } from "../../_generated/api";
+import { api, internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
-import { burstOf, burstTranscript, hushed, HUSH_MS, MAX_HOLD_MS, mightBeHush, SETTLE_MS, superseded, turnDecision } from "../burst";
+import { cleanup, newWorld } from "../../../tests/beta/journeys/world";
+import * as llm from "../llm";
+import { asksForOnDemand, burstOf, burstTranscript, hushed, HUSH_MS, MAX_HOLD_MS, mightBeHush, SETTLE_MS, superseded, turnDecision } from "../burst";
 
 type T = ReturnType<typeof convexTest>;
 const id = (s: string) => s as Id<"messages">;
 const row = (s: string, direction: "in" | "out", ts: number, kind = direction === "in" ? "inbound" : "reply") => ({ _id: id(s), direction, kind, ts });
 
 beforeEach(() => { process.env.BURST_SETTLE_SCALE = "1"; });
-afterEach(() => { process.env.BURST_SETTLE_SCALE = "0"; });
+afterEach(() => { vi.restoreAllMocks(); process.env.BURST_SETTLE_SCALE = "0"; });
 
 describe("what a burst is", () => {
   it("everything they sent since her last text, taps and reactions left out", () => {
@@ -71,6 +73,40 @@ describe("hold on", () => {
     expect(mightBeHush("stop trxtimg for a minute pls", false)).toBe(false);
     expect(mightBeHush("https://www.tiktok.com/@x/video/1", true)).toBe(false);
   });
+  it("still checks ordinary pauses and interruptions mixed with filming instructions", () => {
+    for (const text of [
+      "wait", "one sec", "hold on please", "brb", "shhh", "stop trxtimg for a minute pls",
+      "hold up, no voice", "no talking for five minutes", "wait a sec, no talking",
+      "wait for the reveal. stop texting me for a minute", "no voice, give me 5 mins",
+      "no talking. please don’t reply yet", "wait, should I wait for the drop?",
+    ]) expect(mightBeHush(text, true), text).toBe(true);
+  });
+  it("a filming constraint cannot withdraw a queued reply even if the screener would say yes", async () => {
+    const t = convexTest(schema, modules);
+    const creatorId = await t.run(ctx => seedCreator(ctx, "film"));
+    const now = Date.now();
+    const pending = await t.run(ctx => ctx.db.insert("messages", {
+      creatorId, direction: "out", surface: "imessage", kind: "reply", body: "Try the lid switch.", ts: now - 1000,
+    }));
+    const model = vi.spyOn(llm, "callModel").mockResolvedValue({ ok: true, content: "yes" });
+    const check = async (text: string) => {
+      const messageId = await inbound(t, creatorId, text, now);
+      return t.action(internal.core.burst.checkHush, { creatorId, messageId, text });
+    };
+    for (const text of [
+      "just the first shot for me. no talking, five minutes",
+      "show me an example", "what could i put on screen in 5 words max", "give me the first shot",
+      "give me the opening shot, no voice",
+      "No voice.", "no talking", "no voiceover, just text on screen",
+      "wait for the reveal", "Should I wait for the drop or cut on the beat?",
+    ]) expect(await check(text), text).toEqual({ hush: false });
+    expect(model).not.toHaveBeenCalled();
+    expect((await t.run(ctx => ctx.db.get(creatorId)))?.hushedAt).toBeUndefined();
+    expect(await t.query(internal.core.burst.isWithdrawn, { messageId: pending })).toBe(false);
+    expect(await check("wait for the reveal. hold on, one sec")).toEqual({ hush: true });
+    expect(model).toHaveBeenCalledOnce();
+    expect(await t.query(internal.core.burst.isWithdrawn, { messageId: pending })).toBe(true);
+  });
   it("lasts until they write again, and never past the window", () => {
     expect(hushed({ hushedAt: 100 }, null, 200)).toBe(true);
     expect(hushed({ hushedAt: 100 }, 150, 200)).toBe(false);
@@ -82,6 +118,72 @@ describe("hold on", () => {
 async function inbound(t: T, creatorId: Id<"creators">, body: string, ts: number, kind = "inbound") {
   return await t.run((ctx) => ctx.db.insert("messages", { creatorId, direction: "in", surface: "imessage", body, kind, ts }));
 }
+
+describe("durable texting preferences", () => {
+  it("leaves frequency and quiet hours to settings while keeping temporary stops separate", () => {
+    for (const text of [
+      "only text me when i ask", "Text me only if I ask.", "Can you please only message me when I ask?",
+      "don’t ping me unless i ask", "please only text me when i ask, thanks",
+    ]) {
+      expect(asksForOnDemand(text), text).toBe(true);
+      expect(mightBeHush(text, true), text).toBe(false);
+    }
+    for (const text of ["don't text me before 10am or after 8pm", "text me less often", "message me once a week"]) {
+      expect(asksForOnDemand(text), text).toBe(false);
+      expect(mightBeHush(text, true), text).toBe(false);
+    }
+    for (const text of ["hold on", "don't text me for five minutes", "pause. only text me when i ask", "STOP"]) {
+      expect(mightBeHush(text, true), text).toBe(true);
+    }
+    for (const text of ['caption: "only text me when i ask"', "only text me when i ask for ideas",
+      "only text me when i ask today", "what if I only text you when I ask?", "STOP"]) {
+      expect(asksForOnDemand(text), text).toBe(false);
+    }
+  });
+
+  it("persists an exact signed request without a model, preserves quiet hours, then respects STOP", async () => {
+    const w = newWorld();
+    try {
+      await w.t.mutation(internal.onboarding.beta.configure, { mode: "open" });
+      const c = await w.create(1);
+      await w.admit(c);
+      await c.app.mutation(api.onboarding.starter.create, {
+        format: "routine", camera: "hands", subject: "penny-sized watercolors", minutes: 10,
+      });
+      await w.pairByText(c);
+      await w.settle();
+      const base = llm.callModel;
+      const model = vi.spyOn(llm, "callModel").mockImplementation(async (ctx, q) => {
+        if (q.purpose === "hush_check") return { ok: true, content: "yes" };
+        if (q.purpose === "classify") return { ok: true, content: JSON.stringify({
+          intent: "manage", action: "quiet_hours", start: "20:00", end: "10:00",
+        }) };
+        return base(ctx, q);
+      });
+      const send = async (id: string, body: string) => {
+        vi.setSystemTime(Date.now() + 10_000);
+        expect(await w.incoming(c, id, body)).toBe(200);
+        await w.settle();
+        await w.audit();
+      };
+      const quietHours = { start: "20:00", end: "10:00" };
+      await send("hours", "don't text me before 10am or after 8pm");
+      expect(await c.app.query(api.ui.settings, {})).toMatchObject({ quietHours, attentionPace: "few" });
+      model.mockClear();
+      const before = w.counters().acceptedParts;
+      await send("ask", "only text me when i ask");
+      expect(model).not.toHaveBeenCalled();
+      expect(w.counters().acceptedParts).toBe(before + 1);
+      expect((await w.history(c)).at(-1)?.body).toMatch(/only text when you ask/i);
+      expect(await c.app.query(api.ui.settings, {})).toMatchObject({ quietHours, attentionPace: "asked", paused: false, optedOut: false });
+      expect((await w.t.run(ctx => ctx.db.get(c.creatorId)))?.hushedAt).toBeUndefined();
+      await send("stop", "STOP");
+      expect(await c.app.query(api.ui.settings, {})).toMatchObject({ optedOut: true, attentionPace: "asked" });
+    } finally {
+      cleanup();
+    }
+  }, 20_000);
+});
 
 describe("on the rows (fail-closed)", () => {
   it("a reply is held when they wrote again while it was being written; a fresh one goes", async () => {
