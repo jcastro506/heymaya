@@ -234,6 +234,7 @@ final class DealsJourneyTests: XCTestCase {
     tap("deals.offer.check")
     XCTAssertTrue(find("deals.offer.takeaway").label.contains("permission"))
     XCTAssertFalse((find("deals.offer.reply").value as? String)?.contains("450") == true)
+    XCTAssertTrue((find("deals.offer.reply").value as? String)?.contains("separate fee for any paid ads") == true)
     capture("deals-offer")
     enter("9203", in: "deals.offer.reply", done: "deals.offer.done")
     app.swipeUp()

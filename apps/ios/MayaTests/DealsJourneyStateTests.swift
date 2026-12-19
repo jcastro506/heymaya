@@ -133,14 +133,14 @@ final class DealsJourneyStateTests: XCTestCase {
 
   func testEveryReviewedPageHasAnExactRoundTrip() throws {
     let catalog = PilotDeals.Match.reviewedPages
-    XCTAssertEqual(catalog.count, 20)
+    XCTAssertEqual(catalog.count, 24)
     XCTAssertEqual(Set(catalog.values).count, catalog.count)
     XCTAssertEqual(catalog["wobo"], "https://www.wobo.ai/creators/")
     XCTAssertEqual(catalog["pepper"], "https://partner.peppertheapp.com/")
     for (key, raw) in catalog {
       let host = try XCTUnwrap(URLComponents(string: raw)?.host)
       let source = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-      let route = key == "coody" ? "inquiry" : "application"
+      let route = PilotDeals.Match.reviewedContacts[key] == nil ? "application" : "inquiry"
       let match = reviewedMatch(key, source: source, route: route)
       XCTAssertTrue(match.hasReviewedPage, key)
       XCTAssertEqual(match.officialPage(raw)?.absoluteString, raw, key)

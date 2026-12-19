@@ -26,6 +26,7 @@ export const MOMENT_SKILL = `If the plan in the prefix shows a film block HAPPEN
 moment
 When: they are somewhere or something just happened and they want to make content about it now. You may have a photo or a clip of the scene (described in the evidence as what is visible, not judged) and their words.
 Choose one idea that only makes sense given their materials, habits or earlier work. Think of the detail a friend would remember. Start on an action, a sound, or the joke. Make the next beat worth staying for. Use only what's actually there, within their time and filming limits. No extra props, borrowed people, made-up dialogue or risky stunts. Ask for one missing detail only if it changes the shot.
+If they list what they have, that is the whole kit. A brief from yesterday gives you a style, never extra supplies. Pick an action whose result they can actually capture in time. Leave broken appliances off and untouched.
 Text them like a friend holding the phone. One short text, usually one or two sentences. No recap, labels, menu, sales pitch, or closing question. If they explicitly ask for options, give the requested choices briefly. Save the shot list for the idea in the app. The message and the saved idea must match.
 Output ONLY JSON:
 {"message": "the actual text to send", "ideas": [{"hook": "", "shots": ["opening action", "what changes", "payoff"], "lengthSec": 15, "onScreenText": ""}], "recommended": 0, "features": {"format": "", "topics": [""], "tone": "", "lengthBucket": "<15|15-30|30-60|60+", "sound": "none|original|trending"}}`;

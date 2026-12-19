@@ -1,6 +1,6 @@
 # Deals for the invitation pilot
 
-Reviewed December 18, 2026 UTC. This is the S7d implementation and rehearsal guide. [The beta plan](PLAN.md), [provider decisions](OPERATIONS.md) and [shared cache rules](CACHE.md) cover the rest of the product.
+Reviewed December 19, 2026 UTC. This is the S7d implementation and rehearsal guide. [The beta plan](PLAN.md), [provider decisions](OPERATIONS.md) and [shared cache rules](CACHE.md) cover the rest of the product.
 
 ## What a creator can do
 
@@ -17,7 +17,7 @@ A creator can also text “find food brands,” “find paid video work,” “f
 
 ## How Maya picks a match
 
-The US pilot has [20 reviewed routes](ROUTES.md). There is no universal follower threshold. A beginner can explore portfolio work from the first day. A completed product demo, for example, can support a more specific application. An audience requirement needs fresh evidence for that account. [Fit evidence](FIT_EVIDENCE.md) gives the exact rules. Maya never counts an unsent pitch or an idea as finished work.
+The US pilot has [20 reviewed routes in TestFlight 2111 and 24 in the newer source](ROUTES.md). There is no universal follower threshold. A beginner can explore portfolio work from the first day. A completed product demo, for example, can support a more specific application. An audience requirement needs fresh evidence for that account. [Fit evidence](FIT_EVIDENCE.md) gives the exact rules. Maya never counts an unsent pitch or an idea as finished work.
 
 The creator can optionally text “For Deals, I live in the US” or “For Deals, I live outside the US.” “Forget my region for Deals” clears that preference. A camper with a public example can say “For Deals, I booked through Campspot” or “Forget my Campspot booking.” A booking supplied this way counts for up to 90 days. These are direct statements by the creator. They do not start a search or activate weekly discovery. Neither a time zone nor an audience location is a residence.
 
@@ -28,7 +28,7 @@ The creator can optionally text “For Deals, I live in the US” or “For Deal
 
 ## What counts as evidence
 
-The original nine routes are listed below. The [catalog review](ROUTES.md) includes the eleven additional programs and the conditions attached to each. The general production route is available before the creator has an audience. Applying still requires work samples. A campaign buying distribution needs affirmative evidence of the requested audience. A recent follower count can support a numerical check alone. It cannot establish demographics, reach, eligibility or a job. No prospective rate, deadline or public email is synthesized from a brand name.
+The original nine routes are listed below. The [catalog review](ROUTES.md) includes the eleven additional programs, four newer inboxes and the conditions attached to each. The general production route is available before the creator has an audience. Applying still requires work samples. A campaign buying distribution needs affirmative evidence of the requested audience. A recent follower count can support a numerical check alone. It cannot establish demographics, reach, eligibility or a job. No prospective rate, deadline or public email is synthesized from a brand name.
 
 | Official page | Evidence and boundary |
 | --- | --- |
@@ -55,6 +55,18 @@ A separate **On your watchlist** item may show a public mention from this creato
 - **Control.** The public mutation verifies Clerk identity, expected account, revision, current entitlement and selection. The chat path re-reads eligible owner messages, checks permission generation and rejects withdrawn or superseded messages. The scheduler rechecks due time and the current grant. Results are accepted only for the current request and are checked against the shared receipt inside the write. Revocation invalidates queued and late results. A request already in flight can still complete a public anonymous cache entry.
 - **Gmail.** No pilot Gmail OAuth grant, mailbox connection, scope, read, thread search, send or background sync is required or enabled. [Apple’s mail link format](https://developer.apple.com/library/archive/featuredarticles/iPhoneURLScheme_Reference/MailLinks/MailLinks.html) passes an edited draft to the selected mail handler only after a tap. The Gmail website link carries no recipient or draft text. Browser copies follow the browser and OS clipboard settings. Marking sent remains manual even if a composer opened.
 - **Existing paid accounts.** The older website draft code is time-limited and rechecked before mail handoff. Page previews never launch a composer. Explicit creator reports use `reportedSentAt`, separate from a provider receipt. The optional legacy Gmail grant requests identity and [Gmail send](https://developers.google.com/workspace/gmail/api/auth/scopes) only. Even a broader returned scope never enables reading for a new grant. Disconnect invalidates pending Gmail grants and draft approvals while preserving calendar grants. Older separately authorized legacy accounts remain subject to their own permissions. Pilot membership blocks that path at link, credential, action, scheduler and UI boundaries.
+
+## Published inboxes and app compatibility
+
+The app and backend have to agree on where a draft can go. Build 2111 recognizes Coody’s email route. The newer iPhone source checks each of five exact recipients and its official URL. A new app check or weekly opt-in uses `checkV2` or `weeklyV2` on the existing operation string. This enables the newer catalog for that creator’s subsequent searches, including Messages and any authorized weekly checks. Installing an app alone grants no permission. On a shared account, 2111 may see a newer card it cannot open until its own manual check restores the prior catalog. Switching catalogs invalidates pending results. Preserve the optional `inboxCatalog` field when rolling back a backend that has served the newer app, or migrate those profiles before restoring the old strict parser.
+
+On December 19, three separate rehearsals used fictional creators. No email went out.
+
+1. The [Coody and soona check](../../tests/beta/opportunity.live.ts) re-read the real collaboration and application pages. The creator could take an editable Coody draft through the final permission check. Another owner, an expired check, withdrawn fit evidence and an application without an email route failed the handoff.
+2. The [inbox check](../../tests/beta/inboxes.live.ts) put five owners through selection, review and handoff permission. Four official page reads supplied the four new contacts. Another coffee creator reused the first public observation and kept a separate private record. Application pages were deliberately unavailable during this test. No model, inbox or delivery was involved.
+3. The [choice check](../../tests/beta/ranking.live.ts) included three live pages and two actual GLM 5.3 Flash calls. With a general soona route available, the model selected Nudi for espresso and Suncore for a recipe sample. The reported total was $0.00012288. An unchanged repeat used the saved decision and public checks. Two examples cannot establish general match quality.
+
+These checks establish a published invitation and an editable, correctly addressed draft. A creator still has to choose the example, add their details, review terms and send. Delivery, replies, acceptance and payment remain unverified.
 
 ## Rehearsal and remaining checks
 

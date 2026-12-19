@@ -43,6 +43,7 @@ export function stop(d: Discovery) {
   delete d.dueAt;
   delete d.requestId;
   delete d.epoch;
+  delete d.inboxCatalog;
   delete d.lastChoice;
   d.available = [];
   d.checked = [];

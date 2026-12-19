@@ -7,12 +7,12 @@ const page = (p: Program) => "<body><p>" + p.anchors.join("</p><p>") + "</p></bo
 const replace = (p: Program, before: string, after: string) => page(p).replace(before, after);
 
 describe("public program evidence", () => {
-  it("invalidates older receipts and includes all 20 reviewed routes exactly once", () => {
+  it("keeps existing receipts and includes all 24 reviewed routes exactly once", () => {
     expect(SOURCE_KIND).toBe("creator.program.v2");
-    expect(PROGRAMS).toHaveLength(20);
+    expect(PROGRAMS).toHaveLength(24);
     expect(new Set(PROGRAMS.map((p) => p.key)).size).toBe(PROGRAMS.length);
     expect(new Set(PROGRAMS.map((p) => p.url)).size).toBe(PROGRAMS.length);
-    expect(PROGRAMS.filter((p) => p.route === "inquiry").map((p) => p.key)).toEqual(["coody"]);
+    expect(PROGRAMS.filter((p) => p.route === "inquiry").map((p) => p.key).sort()).toEqual(["coody", "kgn", "nudi", "suncore", "thryfty"]);
   });
 
   for (const p of PROGRAMS) {

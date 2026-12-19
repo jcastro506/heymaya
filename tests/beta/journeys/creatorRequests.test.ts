@@ -93,6 +93,9 @@ describe("creator requests on the phone", () => {
     const copy = await send("can you make that one text i could send back?");
     expect(copy.body).toMatch(/^Thanks for reaching out\./);
     expect(copy.body).not.toMatch(/pans|@|http/i);
+    const hold = await send("dont send anything though");
+    expect(hold.body).toMatch(/haven’t emailed anyone/);
+    expect(hold.body).not.toMatch(/pans|@|http/i);
     const status = await send("did you email them already?");
     expect(status.body).toContain("I haven’t emailed anyone.");
     expect(

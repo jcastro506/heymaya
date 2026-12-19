@@ -37,10 +37,10 @@ export type FitEvidence = {
 // establish resale work. A student profile cannot stand in for study tips.
 const subjects = {
   video: ["product", "career", "study"],
-  food: ["recipe"],
+  food: ["recipe", "coffee"],
   outdoors: ["camping"],
   home: ["interiors"],
-  fashion: ["fashion", "formalwear", "resale"],
+  fashion: ["fashion", "formalwear", "resale", "jewelry"],
   beauty: ["skincare"],
   fitness: ["endurance"],
   gaming: ["gaming"],
@@ -62,6 +62,8 @@ const cues: Record<FitSubject, RegExp> = {
     /\b(?:menswear|men's wear|formal ?wear|tuxedos?|suit (?:fit|styling|tailoring|shopping)|(?:my|a|wearing|tailored|wedding) suit)\b/,
   camping: /\b(?:camping|campgrounds?|campsites?|tent setup|camp setups?)\b/,
   recipe: /\b(?:recipes?|home cooking|meal prep|cook with me|bake with me)\b/,
+  coffee: /\b(?:coffee(?! (?:table|shop decor|table books?)\b)|espresso|lattes?|cappuccino|cold brew|pour over|barista)\b/,
+  jewelry: /\b(?:jewel(?:le)?ry|earrings?|necklaces?|bracelets?|pendants?|ring stacks?)\b/,
   endurance:
     /\b(?:triathlons?|triathletes?|cycling|cyclists?|marathons?|endurance (?:sports?|training)|runners?|running (?:shoes|gear|tips|training|races?)|long run|run with me)\b/,
   gaming: /\b(?:gaming|gamers?|game streaming|esports|gameplay|video games?)\b/,

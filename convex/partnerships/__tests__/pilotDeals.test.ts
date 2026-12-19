@@ -45,7 +45,7 @@ async function setup() {
     if (!current || !("pilot" in current) || !current.pilot) throw new Error("No pilot view");
     return current.pilot;
   }
-  async function update(change: Change, owner = a) {
+  async function update(change: Change | {op: "checkV2" | "weeklyV2"; topic: "food" | "fashion"; feesOnly?: boolean}, owner = a) {
     const rev = (await view(owner)).revision;
     return actor(owner).mutation(deals.update, { ...change, owner, revision: rev });
   }
@@ -287,6 +287,63 @@ describe("Discovery consent, readiness and identity", () => {
 });
 
 describe("Human handoff and outcomes", () => {
+  it.each([
+    ["nudi", "food", "Coffee gear", "quiet coffee recipes", "contact@nudicoffee.com"],
+    ["suncore", "food", "Kitchen tutorials", "My favorite frosting recipe", "connect@suncorefoods.com"],
+    ["thryfty", "fashion", "Styling ideas", "My favorite weekend outfits", "collabs@thryftydetroit.com"],
+    ["kgn", "fashion", "Styling ideas", "Earrings against denim", "contact@kgnonlineshop.com"],
+  ] as const)("only offers %s to a matching creator after the new app checks", async (key, topic, niche, title, email) => {
+    const f = await setup();
+    await f.t.run(ctx => ctx.db.patch(f.a, { niche, laneConfirmedAt: now }));
+    const project = (stage: string, ideaId?: string) => f.t.run(async ctx =>
+      changeProject(ctx, (await ctx.db.get(f.a))!, { title, stage, ideaId }, "chat"),
+    );
+    const sample = await project("ready");
+    const route = PROGRAMS.find(p => p.key === key)!;
+    const legacy = await f.check({ topic });
+    expect(legacy.cards.some(c => c.key === key)).toBe(false);
+    expect(f.fetcher.mock.calls.some(([url]) => url === route.url)).toBe(false);
+    expect((await f.update({ op: "checkV2", topic })).ok).toBe(true);
+    await f.flush();
+    const result = await f.view();
+    expect(result.cards.find(c => c.key === key)).toMatchObject({ valid:true, route: "inquiry" });
+    expect((await f.update({op:"handoff",key})).ok).toBe(false);
+    const draft = (await f.update({op:"draft",key})).draft;
+    expect(draft?.email).toBe(email);
+    if(key === "kgn") expect(draft?.subject).toBe("Collab");
+    expect(draft?.body).not.toContain(title);
+    expect(draft?.body).not.toMatch(/@|https?:|followers|attached/i);
+    expect((await f.update({op:"handoff",key})).draft).toEqual(draft);
+    expect((await f.update({op:"draft",key},f.b)).ok).toBe(false);
+    expect((await f.view()).history).toHaveLength(0);
+    expect((await project("parked",sample.ideaId)).ok).toBe(true);
+    expect((await f.update({op:"handoff",key})).ok).toBe(false);
+    await f.update({op:"checkV2",topic});
+    await f.flush();
+    expect((await f.update({op:"handoff",key})).ok).toBe(false);
+    if(key !== "nudi") expect((await f.view()).cards.some(c=>c.key===key)).toBe(false);
+    await f.update({op:"checkV2",topic,feesOnly:true});
+    await f.flush();
+    expect((await f.view()).cards.some(c=>c.route === "inquiry")).toBe(false);
+  });
+
+  it("keeps catalog selection scoped to the creator and honors a subsequent older app", async () => {
+    const f = await setup();
+    for(const id of [f.a,f.b]) await f.t.run(ctx => ctx.db.patch(id,{niche:"Making espresso",laneConfirmedAt: now}));
+    expect((await f.update({op:"weeklyV2",topic:"food"})).ok).toBe(true);
+    await f.flush();
+    const show = async (id = f.a) => (await f.view(id)).cards.some(c=>c.key === "nudi");
+    expect(await show()).toBe(true);
+    await f.check({topic:"food"},f.b);
+    expect(await show(f.b)).toBe(false);
+    expect(await show()).toBe(true);
+    await f.check({topic:"food"});
+    expect(await show()).toBe(false);
+    expect((await f.update({op:"draft",key:"nudi"})).ok).toBe(false);
+    expect(intent("find me coffee brands")).toMatchObject({op:"check",topic:"food"});
+    expect(intent("find me jewelry brands")).toMatchObject({op:"check",topic:"fashion"});
+  });
+
   it("keeps sample claims private to the creator, and drops stale approval after work is withdrawn", async () => {
     const f = await setup();
     const key = "coody";
@@ -621,6 +678,30 @@ describe("Phone and app share the same private state", () => {
     expect(await f.t.run((ctx) => ctx.db.query("partnershipResearch").collect())).toEqual([]);
     expect(await f.t.run((ctx) => ctx.db.query("costEvents").collect())).toEqual([]);
   });
+  it.each(["perpetual ad rights", "unlimited reuse", "usage in perpetuity"])(
+    "keeps a time limit and separate ad fee in the actual sendable reply for %s",
+    async rights => {
+      const f = await setup();
+      const text = "A brand wants " + rights + " for the secret pans campaign. Reach us at private@example.invalid.";
+      const { answer, msg } = await f.conversation(text);
+      expect(answer?.kind).toBe("offer_review");
+      await f.t.run(ctx => ctx.db.patch(answer!._id, { deliveredAt: Date.now() }));
+      const copy = (await f.conversation("give me just the reply")).answer?.body;
+      expect(copy).toMatch(/^Thanks for reaching out\./);
+      expect(copy).toContain("end date for reuse");
+      expect(copy).toContain("separate fee for any paid ads");
+      expect(copy).not.toMatch(/secret|pans|@|\d|unlimited|perpetu|usage period|\n/i);
+      expect(answer?.body).toContain("“" + copy + "”");
+      expect((await f.t.run(ctx => ctx.db.get(msg.messageId)))?.memoryExcludedAt).toBeDefined();
+      expect(f.fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps fixed-term offers and scam warnings out of the unlimited reuse template", () => {
+    expect(reviewOffer("Brand offer: 30 days of paid ads and unlimited revisions.")).not.toContain("end date for reuse");
+    expect(reviewOffer("Brand offer: unlimited reuse. Pay a registration fee first.")).not.toContain("Thanks for reaching out");
+  });
+
   it("separates scam warnings, brand statements, and genuine help requests", () => {
     const payment = "A brand wants me to cover shipping before we start our collab. Worth it?";
     expect(isOffer(payment)).toBe(true);

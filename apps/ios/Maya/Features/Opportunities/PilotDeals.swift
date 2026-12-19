@@ -16,6 +16,15 @@ struct PilotDeals: Decodable, Equatable {
 
   var weekly: Bool { cadence == "weekly" }
 
+  /// Only the live request opts into the newer set of reviewed pages.
+  static func networkOperation(_ op: String) -> String {
+    switch op {
+    case "check": return "checkV2"
+    case "weekly": return "weeklyV2"
+    default: return op
+    }
+  }
+
   /// A bookmark changes a card's state, but a new source check or route
   /// invalidates the contact and page shown in an open sheet.
   func stillCurrent(_ original: Match) -> Bool {
@@ -60,6 +69,10 @@ struct PilotDeals: Decodable, Equatable {
     static let reviewedPages: [String: String] = [
       "recime": "https://www.recime.app/ambassador-program",
       "coody": "https://coody.us/pages/collaboration",
+      "nudi": "https://nudicoffee.com/pages/partnerships",
+      "thryfty": "https://www.thryftydetroit.com/pages/collab-with-us",
+      "suncore": "https://www.suncorefoods.com/pages/collaborations",
+      "kgn": "https://kgnonlineshop.com/pages/collab-with-kgn",
       "collective": "https://soona.co/collective",
       "tribe": "https://www.12thtribe.com/pages/12th-tribe-community",
       "ulta": "https://www.ulta.com/company/affiliate",
@@ -80,11 +93,19 @@ struct PilotDeals: Decodable, Equatable {
       "nolan": "https://nolaninterior.com/pages/influencer-affiliate",
     ]
 
+    static let reviewedContacts: [String: String] = [
+      "coody": "collaboration@coody.us",
+      "nudi": "contact@nudicoffee.com",
+      "thryfty": "collabs@thryftydetroit.com",
+      "suncore": "connect@suncorefoods.com",
+      "kgn": "contact@kgnonlineshop.com",
+    ]
+
     var hasReviewedPage: Bool { officialPage(Self.reviewedPages[key]) != nil }
 
     func officialPage(_ raw: String?) -> URL? {
       guard let raw, raw == Self.reviewedPages[key],
-            route == (key == "coody" ? "inquiry" : "application"),
+            route == (Self.reviewedContacts[key] == nil ? "application" : "inquiry"),
             let parts = URLComponents(string: raw, encodingInvalidCharacters: false),
             parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil,
             parts.query == nil, parts.fragment == nil, let host = parts.host, PilotDeals.validHost(host),
@@ -98,10 +119,16 @@ struct PilotDeals: Decodable, Equatable {
       return page
     }
 
-    /// Only an inquiry with a current source and the published domain can be
-    /// prepared for email. Application links never turn into guessed contacts.
+    /// Validate the exact published mailbox before review, copy or handoff.
     func accepts(_ pitch: PilotDealResult.Pitch, at date: Date) -> Bool {
-      inquiry && live(at: date) && pitch.validAddress && pitch.email.lowercased().hasSuffix("@" + source)
+      guard inquiry, live(at: date), pitch.validAddress else { return false }
+      #if DEBUG
+      // The isolated practice reducer uses a reserved, non-deliverable address.
+      if key == "pine" && source == "pine.example.invalid" {
+        return pitch.email == "team@pine.example.invalid"
+      }
+      #endif
+      return hasReviewedPage && Self.reviewedContacts[key] == pitch.email.lowercased()
     }
   }
   static func validHost(_ host: String) -> Bool {
@@ -245,7 +272,10 @@ struct OnDeviceOffer: Equatable {
     }
 
     let hasMoney = normalized.range(of: money, options: .regularExpression) != nil || has(#"\b(cash fee|flat fee)\b"#)
-    let usage = has(#"\b(perpetu\w*|buyout|forever|unlimited|all rights|ad rights|paid ads|whitelisting|spark ads|paid usage)\b"#)
+    // Unlimited revisions are a scope question. Only unlimited rights
+    // or reuse should trigger an end-date request, just as in Messages.
+    let indefinite = has(#"\b(perpetu\w*|buyout|forever|infinite|all rights|unlimited (re[- ]?use|usage|(ad |advertising )?rights))\b"#)
+    let usage = indefinite || has(#"\b(ad rights|paid ads|whitelisting|spark ads|paid usage)\b"#)
     let exclusive = has(#"\bexclusiv\w*"#)
     let takeaway = usage ? "Ask where the video can run and when that permission ends."
       : exclusive ? "Find out which other work this could rule out."
@@ -257,7 +287,10 @@ struct OnDeviceOffer: Equatable {
       "Where can the brand reuse the video? Does that include paid ads?"
     ]
     if exclusive { questions.append("Which competitors would be off limits, for how long and for what fee?") }
-    let reply = "Thanks for reaching out. Before I commit, could you confirm the deliverables, revisions, deadlines, fee and payment date? I’d also like to understand the usage period and whether you plan to run paid ads."
+    let rights = indefinite
+      ? " Could we set an end date for reuse and a separate fee for any paid ads?"
+      : " I’d also like to understand the usage period and whether you plan to run paid ads."
+    let reply = "Thanks for reaching out. Before I commit, could you confirm the deliverables, revisions, deadlines, fee and payment date?" + rights
       + (exclusive ? " Could you spell out the categories, length and budget for exclusivity?" : "")
     return Self(takeaway: takeaway, questions: questions, reply: reply)
   }
