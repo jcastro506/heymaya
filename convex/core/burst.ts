@@ -23,8 +23,9 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { callModel } from "./llm";
 import { REGISTRY } from "../agent/registry";
-import { classifyInbound } from "../agent/inbound";
+import { asksForExample, asksForShortReply, classifyInbound } from "../agent/inbound";
 import { firstAnswer } from "../onboarding/firstText";
+import { isOffer } from "../partnerships/pilotChat";
 
 /**
  * An explicit request for silence ends this exchange. It is distinct from STOP or
@@ -190,10 +191,15 @@ export async function replySuperseded(ctx: MutationCtx, answering: Id<"messages"
 /** A queued reply can outlive its input. A new text between bubbles should stop
  * the tail, without interfering with an independent file, menu or command task. */
 export async function interruptedReply(ctx: MutationCtx, row: Doc<"messages">): Promise<boolean> {
-  if (!row.answering || row.kind !== "reply" || row.proactive || row.surface !== "imessage") return false;
+  if (!row.answering || row.proactive || row.surface !== "imessage") return false;
+  // The offer handler intentionally hides the pasted text from recall as
+  // soon as it queues its fixed, redacted review. Still cancel on withdrawal,
+  // ownership changes, or a newer text, exactly like a regular reply.
+  const review = row.kind === "offer_review" && row.dedupeKey === "pilot-deals:" + row.answering;
+  if (row.kind !== "reply" && !review) return false;
   const r = await around(ctx, row.answering);
   if (!r || r.target.creatorId !== row.creatorId || r.target.direction !== "in"
-    || r.target.memoryExcludedAt !== undefined || r.target.withdrawnAt !== undefined) return true;
+    || (!review && r.target.memoryExcludedAt !== undefined) || r.target.withdrawnAt !== undefined) return true;
   if (r.target.kind !== "inbound") return false;
   if (classifyInbound({ text: r.target.body, kind: "inbound", handles: {} }).route === "command") return false;
   // Storage order handles equal vendor timestamps. A long burst already present
@@ -228,13 +234,46 @@ export function burstTranscript(burst: Array<{ kind: string; body: string; fileM
 
 // ------------------------------------------------------------------ hush
 
+/** Only a complete, direct request can change who starts a conversation.
+ * A quote, a temporary limit or a second task needs the normal reader. */
+export function asksForOnDemand(text: string): boolean {
+  if (text.length > 120) return false;
+  const line = text.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ")
+    .replace(/^(?:maya,? )?(?:(?:can|could|would) you )?(?:(?:please|pls) )?/, "")
+    .replace(/(?:,? (?:please|pls|thanks))?[.!?]*$/, "");
+  return /^(?:(?:only (?:text|message|ping) me|(?:text|message|ping) me only) (?:when|if) i ask|(?:don't|dont|do not) (?:text|message|ping) me unless i ask)$/.test(line);
+}
+
+/** A recurring limit belongs to the settings handler, not the temporary hold. */
+function asksForSchedule(text: string): boolean {
+  if (asksForOnDemand(text)) return true;
+  const line = text.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ");
+  if (/\b(?:wait|hold on|stop|pause|brb|one sec|give me)\b/.test(line)) return false;
+  return /\b(?:texts?|messages?|ping|check in)(?: me)? (?:before \d|after \d|between \d|(?:more|less)(?: often)?\b|(?:only )?(?:once|twice) (?:a|per) (?:day|week)\b|daily\b|weekly\b)/.test(line);
+}
+
+/** A creator can ask for silence in a video and still need an answer.
+ * Remove only timing cues for the edit. A separate "wait" or "hold on"
+ * in the same text still gets the normal interruption check. */
+function filmingConstraint(text: string): boolean {
+  const line = text.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ");
+  const rest = line.replace(/\bwait for (?:the |a )?(?:reveal|beat|drop|chorus)\b/g, "");
+  const quietVideo = /\b(?:no|without) (?:voice(?:[ -]?over)?|vo|talking|speaking|dialogue)\b/.test(line);
+  if (rest === line && !quietVideo) return false;
+  if (/\b(?:wait+|stop+|pause|hold (?:on|up)|brb|be right back|sh+|quiet|hush|not now|later|until|one sec(?:ond)?|(?:a|one) min(?:ute)?)\b/.test(rest)) return false;
+  if (/\b(?:texting|messaging|reply|respond|answer|don't|dont|do not|talking to)\b/.test(rest)) return false;
+  if (/\b(?:give me|gimme|need|for) (?:\w+ )?(?:a bit|a moment|\d+|secs?|seconds?|mins?|minutes?)\b/.test(rest)) return false;
+  return true;
+}
+
 /** Pure: worth asking the model? Only a short text, while she's mid-reply or just replied. */
 export function mightBeHush(text: string, busy: boolean): boolean {
   const t = text.trim();
-  return busy && t.length > 0 && t.length <= 80 && !/https?:\/\//i.test(t);
+  return busy && t.length > 0 && t.length <= 80 && !/https?:\/\//i.test(t) &&
+    !asksForSchedule(t) && !filmingConstraint(t) && !asksForExample(t) && !asksForShortReply(t);
 }
 
-export const HUSH_PROMPT = `Someone is texting with their assistant, who is replying right now. Is their new message asking the assistant to stop or pause texting for the moment (e.g. "stop texting for a minute", "hold on", "one sec", "wait", "shh", "brb", "give me a sec", with typos)? A question, an answer, or anything else is no. Answer ONE word: yes or no.`;
+export const HUSH_PROMPT = `A TikTok creator is texting their assistant. Answer yes only if they want the assistant to pause texting them now ("stop texting for a minute", "hold on", "one sec", "wait", "shh", "brb", "give me a sec", including typos). Filming constraints, time budgets, captions and timing a shot are no. "No talking", "no voice", "wait for the reveal" and "first shot only, five minutes" describe the video. If they separately ask you to wait, answer yes. Otherwise or if unsure answer no. Answer ONE word: yes or no.`;
 
 /** Is she writing or sending to them right now (a turn in flight, or a reply in the last few minutes)? */
 export const busyWith = internalQuery({
@@ -289,7 +328,10 @@ export const checkHush = internalAction({
       const point = firstAnswer(a.text);
       if (point && "scene" in point) return { hush: false };
       const busy = await ctx.runQuery(internal.core.burst.busyWith, { creatorId: a.creatorId, now: Date.now() });
-      if (!mightBeHush(a.text, busy)) return { hush: false };
+      if (!mightBeHush(a.text, busy) || isOffer(a.text)) return { hush: false };
+      // A forget command must not send the detail back through a classifier.
+      const route = classifyInbound({ text: a.text, kind: "inbound", handles: {} });
+      if (route.route === "command" && route.command === "forget") return { hush: false };
       const r = await callModel(ctx, { creatorId: a.creatorId, purpose: "hush_check", model: REGISTRY.screener.primary, messages: [{ role: "system", content: HUSH_PROMPT }, { role: "user", content: a.text.slice(0, 200) }], temperature: 0, maxTokens: 3, apiKey: process.env.OPENROUTER_API_KEY ?? "" });
       if (!r.ok || !r.content.trim().toLowerCase().startsWith("yes")) return { hush: false };
       const w = await ctx.runMutation(internal.core.burst.hush, { creatorId: a.creatorId, messageId: a.messageId, now: Date.now() });

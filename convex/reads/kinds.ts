@@ -4,7 +4,7 @@
  * a wrapper; an import-boundary test asserts it.
  */
 
-import { tiktok, extractClipId, soundFacts, postSound } from "../integrations/scrapeCreators/platforms/tiktok";
+import { tiktok, detailVisibility, extractClipId, soundFacts, postSound } from "../integrations/scrapeCreators/platforms/tiktok";
 import { profilesResult, tiktokFollowingProfiles, tiktokPopularProfiles } from "./profiles";
 import { cross } from "../integrations/scrapeCreators/platforms/cross";
 import { commerce } from "../integrations/scrapeCreators/platforms/commerce";
@@ -138,7 +138,9 @@ export const KINDS = {
     call: async (p, deps) => {
       tiktokOnly(p.platform);
       const posts = p.cursor ? (await tiktok.postsPage(p.handle,p.cursor,deps)).posts : await tiktok.lastPosts(p.handle, 0, deps);
-      return posts.map((post) => ({ ...post, clipId: extractClipId(post.raw) }));
+      // Reject restricted rows before the shared cache discards raw privacy flags.
+      return posts.filter(post => detailVisibility(post.raw) !== "restricted")
+        .map((post) => ({ ...post, clipId: extractClipId(post.raw) }));
     },
   }),
   "account.following": spec<{ handle: string }>({

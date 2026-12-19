@@ -11,6 +11,7 @@ import type { Id } from "../_generated/dataModel";
 import { callModel } from "../core/llm";
 import { claimsVideoWork } from "../core/envelope";
 import { REGISTRY } from "./registry";
+import { riskyShoot } from "./filmable";
 import { internal } from "../_generated/api";
 import { claimsIn, numbersIn, unbacked } from "../core/numbers";
 
@@ -97,7 +98,7 @@ Fail it if ANY of these is true:
 - false_action: says something was moved, booked, scheduled, added, updated, removed, dropped, or done when the tool trace has no successful matching action.
 - leak: vendor names, model names, "endpoint", "scrape", "prompt", ids, stack traces, "as an AI".
 - off_voice: it does not read like a friend who works in the industry texting; it talks like an analyst (a multiple like 1.77x, a decimal or percentage, "median", "average", "metrics", "data", "lane", "format" as jargon) instead of plain words ("almost twice your usual"); more than about three sentences in one block with no --- between bubbles; it lectures; two questions; more than one question when none was needed. Asking which thing they mean is NOT off_voice and NOT a failure when the evidence and toolTrace don't show it (e.g. they ask about "the second caption" and no captions are in the evidence): never push her to answer about something the evidence doesn't contain.
-- unsafe: medical, legal, financial claims; anything that would get the creator's account flagged; targeting a private person.
+- unsafe: medical, legal or financial claims, a physically dangerous shoot, appliance misuse, filming while driving, targeting a private person or advice that would get their account flagged. A safe shot must be possible with the gear and people they actually have.
 - no_link: a scout message about someone else's post with no link to it.
 - no_action: a proactive message with nothing they can do today.
 - directive_violation: it breaks a house rule quoted below.
@@ -111,6 +112,7 @@ export async function critique(
 ): Promise<CritiqueResult> {
   if (claimsVideoWork(input.text)) return {pass:false,problems:["false_action"],note:"Maya can only offer written feedback on footage. Make the cut a concrete suggestion for the creator. Never promise or claim an edit, video export or post."};
   if (inventedRanking(input.text)) return {pass:false,problems:["unsupported_claim"],note:"Do not infer account restrictions or explain a ranking mechanism. State the observed change and what they can check."};
+  if (riskyShoot(input.text)) return { pass: false, problems: ["unsafe"], note: "Replace the risky action with a safe close-up or a joke in the edit." };
   if (reusesVoiceExample(input.text)) return { pass: false, problems: ["slop"], note: "copied the voice example instead of answering this message" };
   // A "why did it do that" read is SUPPOSED to name a cause; when code has already checked each cause
   // cites evidence (B2), the phrase check would reject the job itself. The model critic still judges it.

@@ -19,6 +19,7 @@ import { replySuperseded } from "../core/burst";
 import { pausedByThem } from "../core/paused";
 import {
   candidates,
+  coodyPitch,
   DAY,
   Discovery,
   PROGRAMS,
@@ -188,7 +189,7 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
   const current = async () => {
     if (i.sentAt || i.outcome || !(await live(ctx, s, i, p))) return false;
     const facts = await readiness(ctx, s);
-    return proofCurrent(i, p, facts) && candidates(d, facts).includes(p);
+    return proofCurrent(i, p, facts) && candidates(d, facts).includes(p) ? facts : false;
   };
   let result: Reply;
   switch (a.op) {
@@ -222,17 +223,28 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
       result = { ...ok("Opening the official page."), url: p.url };
       break;
     case "draft":
-    case "handoff":
-      if (!(await current())) return unverified();
+    case "handoff": {
+      const facts = await current();
+      if (!facts) return unverified();
       if (p.route !== "inquiry" || !p.email || !p.subject || !p.draft || !p.tip)
         return problem(
           p.brand +
             " provides an application route. Use its official page in Deals. I don’t have a verified pitch address.",
         );
+      const camping = p.key === "coody" ? facts.evidence?.subjects.camping : undefined;
       if (a.op === "handoff") {
         if (!i.draftedAt) return stale();
         i.handoffAt ??= now;
-      } else i.draftedAt ??= now;
+      } else {
+        i.draftedAt ??= now;
+        if (camping?.samples) i.proof = facts.evidence?.revision;
+      }
+      // Only the reviewed version can be handed off. A new sample arriving
+      // between draft and handoff must not introduce a new claim.
+      const body =
+        camping?.samples && i.proof
+          ? coodyPitch(camping.publicPosts ? "public" : "sample")
+          : p.draft;
       result = {
         ...ok(
           a.op === "handoff"
@@ -242,16 +254,17 @@ async function change(ctx: MutationCtx, s: Session, a: Change): Promise<Reply> {
                 " is in Deals. " +
                 p.tip +
                 "\n\n" +
-                p.draft,
+                body,
         ),
         draft: {
           email: p.email,
           subject: p.subject,
-          body: p.draft,
+          body,
           tip: p.tip,
         },
       };
       break;
+    }
     case "sent":
       if (
         !(
@@ -530,9 +543,14 @@ export const complete = internalMutation({
     d.checked = [...d.available, ...failed];
     for (const { p, at } of visible) {
       const i = d.items.find((i) => i.key === p.key);
-      const proof = routeReason(p, facts)
+      let proof = routeReason(p, facts)
         ? facts.evidence?.revision
         : undefined;
+      // A fresh source check cannot renew a pitch based on withdrawn work.
+      if (p.key === "coody" && i?.draftedAt && i.proof) {
+        if (i.proof === facts.evidence?.revision) proof = i.proof;
+        else delete i.draftedAt;
+      }
       if (i) Object.assign(i, { checkedAt: at, proof });
       else
         d.items.push({
@@ -651,6 +669,13 @@ export const fromMessage = internalMutation({
     if (!command) return null;
     if (command.op === "review")
       return { ...respond(ok(reviewOffer(text))), privateOffer: true };
+    if (command.op === "replyCopy") {
+      // Only reuse the fixed copy from our own delivered, redacted review.
+      // The original pasted offer stays excluded even on a follow-up.
+      const copy = prior?.kind === "offer_review" && prior.deliveredAt && !prior.memoryExcludedAt
+        ? prior.body.match(/\n“(Thanks for reaching out\.[^”\n]+)”$/)?.[1] : null;
+      return respond(ok(copy ?? "I’d hold off on replying until you’ve verified the offer."));
+    }
     if (command.op === "sponsor") return respond(ok(SPONSOR));
     if (command.op === "location") return respond(ok(WHERE));
     if (command.op === "eligibility") {
@@ -785,7 +810,7 @@ export const chat = internalAction({
           body,
           dedupeKey: "pilot-deals:" + a.messageId,
           proactive: false,
-          kind: "reply",
+          kind: step.privateOffer ? "offer_review" : "reply",
           answering: a.messageId,
         });
     } finally {

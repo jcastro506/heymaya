@@ -4,6 +4,7 @@ import schema from "../../schema";
 import { api, internal } from "../../_generated/api";
 import { modules } from "../../../tests/_modules";
 import { seedCreator } from "../../../tests/lib/creatorRow";
+import { changeProject } from "../../core/projects";
 import { DAY, PROGRAM_TTL, PROGRAMS, SOURCE_KIND, RETRY_AFTER, type Program } from "../programs";
 import { confirms } from "../verification";
 import { intent, isOffer, reviewOffer, type Change } from "../pilotChat";
@@ -286,6 +287,66 @@ describe("Discovery consent, readiness and identity", () => {
 });
 
 describe("Human handoff and outcomes", () => {
+  it("keeps sample claims private to the creator, and drops stale approval after work is withdrawn", async () => {
+    const f = await setup();
+    const key = "coody";
+    const project = (stage: string, ideaId?: string) => f.t.run(async (ctx) =>
+      changeProject(ctx, (await ctx.db.get(f.a))!, { title: "My tent setup on Moonbeam Bluff", stage, ideaId }, "chat"),
+    );
+    const sample = await project("filmed");
+    expect(sample.ideaId).toBeDefined();
+    await f.check({ topic: "outdoors" });
+    const first = (await f.update({ op: "draft", key })).draft;
+    expect(first?.body).toContain("first-time campers arriving just before dark");
+    expect(first?.body).not.toMatch(/I’ve made|sample|my audience|followers/i);
+    expect((await project("ready", sample.ideaId)).ok).toBe(true);
+    // Completing work cannot retroactively change the reviewed pitch.
+    expect((await f.update({ op: "handoff", key })).draft).toEqual(first);
+    const next = (await f.update({ op: "draft", key })).draft;
+    expect(next?.body).toContain("I’ve made a camping video.");
+    expect(next?.body).not.toMatch(/share a sample|I can share|Moonbeam|tt_pilot|@|https?:|TikTok/i);
+    await f.check({ topic: "outdoors" }, f.b);
+    expect((await f.update({ op: "draft", key }, f.b)).draft).toEqual(first);
+    await f.check({ topic: "outdoors" });
+    expect((await f.update({ op: "handoff", key })).draft).toEqual(next);
+    expect((await project("parked", sample.ideaId)).ok).toBe(true);
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    await f.check({ topic: "outdoors" });
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    expect((await f.update({ op: "draft", key })).draft).toEqual(first);
+    expect((await f.view()).history).toEqual([]);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers an example only for recent public camping work and never includes the post itself", async () => {
+    const f = await setup();
+    const key = "coody";
+    const post = await f.t.run(async (ctx) => {
+      await ctx.db.patch(f.a, { ownership: "verified" });
+      await ctx.db.insert("connections", {
+        creatorId: f.a, provider: "zernio", status: "connected", updatedAt: now,
+        zernioGeneration: now - 20 * DAY, zernioAccountId: "camp-account",
+        zernioAccounts: [{ accountId: "camp-account", username: "tt_pilot_a", platform: "tiktok",
+          canFetchAnalytics: true, needsReconnect: false }],
+      });
+      return ctx.db.insert("ownPosts", {
+        creatorId: f.a, platform: "tiktok", postId: "123", contentType: "video", source: "scrape",
+        url: "https://www.tiktok.com/@tt_pilot_a/video/123", caption: "Camping at Juniper Hollow", hashtags: [],
+        metrics: { views: 87, likes: 4, shares: 0, comments: 0 }, metricsAsOf: now, createTime: now - DAY,
+      });
+    });
+    await f.check({ topic: "outdoors" });
+    const draft = (await f.update({ op: "draft", key })).draft;
+    expect(draft?.body).toContain("I have a camping sample I can share.");
+    expect(draft?.body).not.toMatch(/Juniper|tt_pilot|https?:|@|87|views|followers/i);
+    expect((await f.update({ op: "handoff", key })).draft).toEqual(draft);
+    await f.t.run((ctx) => ctx.db.delete(post));
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    await f.check({ topic: "outdoors" });
+    expect((await f.update({ op: "handoff", key })).ok).toBe(false);
+    expect((await f.update({ op: "draft", key })).draft?.body).toEqual(coody.draft);
+  });
+
   it("requires a current official address and draft, never treats opening or copying as a send", async () => {
     const f = await setup();
     const key = "coody";

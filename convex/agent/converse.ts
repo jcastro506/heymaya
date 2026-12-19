@@ -20,7 +20,7 @@ import { callModel } from "../core/llm";
 import { REGISTRY } from "./registry";
 import { buildPrefix, buildSuffix, producedStamp } from "./context";
 import { deliverNow } from "../core/scheduler";
-import { asksToChangeVideo, classifyInbound, looksMultiPart, type Route } from "./inbound";
+import { asksForExample, asksForShortReply, asksToChangeVideo, classifyInbound, looksMultiPart, type Route } from "./inbound";
 import { classifyText } from "./classify";
 import { investigate } from "./investigate";
 import { internalQuery } from "../_generated/server";
@@ -36,7 +36,7 @@ import { filmingRequest, searchRequest } from "../core/preferences";
 import { BOOST_ASK, disclosedBoost, reachConcern } from "../core/learning";
 import { draftFollowup } from "../lib/cutList";
 import { soundPlan } from "./finish";
-import { burstTranscript, HUSH_REPLY, isVideo } from "../core/burst";
+import { asksForOnDemand, burstTranscript, HUSH_REPLY, isVideo } from "../core/burst";
 
 /** K1: the kit, in one line of her skill. The tool result says what (if anything) to ask next. */
 const KIT_LINE = "Media kit: when they ask about theirs, or a pitch or a brand needs it, read media_kit and follow its `next:` (one question, asked once). A photo for it or their TikTok Studio audience screenshot can simply be texted to you. Turn the public link on only on their yes (media_kit_link). Never offer to make, generate or edit a photo of them.";
@@ -116,6 +116,9 @@ Reply to this moment. Treat the history as background.
 • Examples of rhythm only, never facts about this person. “My cat is on payroll now” → “I hope you checked her references.” “I got through one take!” → “One whole take!!” “It was only a practice run” → “Ah, a test run. Got you.” “Today was awful” → “I’m sorry. I’m here.”
 • A thank-you or a sign-off ends the exchange. A brief acknowledgment is enough. Leave out offers, advice, homework and follow-up questions, even when a project is unfinished.
 • If they ask for help, answer that exact request. For copy, give the line they can use. For critique, pick a side and name a concrete change. Ask one question only if you need the answer.
+• When they ask for one opening shot or words to put on screen, text the shot or the words directly. Use the object and people they have with them now. A question about what to put there isn't permission to change a saved idea. If they give a word limit, count the words and leave out the introduction.
+• A link can be the answer. If a particular TikTok inspired your idea, share the exact example URL from the evidence when seeing it would help. Name the moment they can borrow, then make it theirs. Give a bare link when that's all they request. Never invent a link or call a post viral without a verified comparison.
+• For “what’s trending?” check trends_now. Present one current fit, with its example when available. If you have no fresh match, say what you couldn’t verify. Don't turn a missing match into a claim about all of TikTok or a city. Label any idea of your own as such.
 • Write one text with no separators. A few words can be plenty. Ordinary creative advice usually fits in two short sentences. Give details, options or a full script when requested.`;
 
 export const CONVERSE_SKILL = `converse
@@ -269,12 +272,63 @@ export const run = internalAction({
     // §15.3: code decides the route. Commands never reach a model; links and files go
     // to the opinion path; a voice note or screenshot is read first and then answered here.
     const route: Route = args.rerouted ? { route: "text" } : classifyInbound({ text: target.body, kind: target.kind ?? "inbound", mime: target.fileMime, handles: creator.handles });
+    const burstText = burst.length > 1 ? burstTranscript(burst) : target.body;
+    const lastOut = [...recent].reverse().find((m) => m.direction === "out" && m._id !== target._id);
+    const plainRequest = !args.rerouted && !args.handledNote && target.kind === "inbound" && route.route !== "command" &&
+      !target.fileId && !target.fileMime && !burst.some(item => item.hasFile);
+    const shortReply = plainRequest && asksForShortReply(burstText);
+    const videoRequest = plainRequest && asksToChangeVideo(burstText);
+    const offersAccess = videoRequest && /\b(?:password|passcode|login|log in|verification code|credentials)\b/i.test(burstText);
+    const videoAdvice = async () => {
+      const body = offersAccess ? "Please don’t share your password or login codes. I can’t log in or post for you. I can help you plan the upload."
+        : VIDEO_ADVICE_ONLY + " Send a clip here and I’ll suggest a place to start.";
+      await ctx.runMutation(internal.core.messages.send, {
+        creatorId: creator._id, surface: creator.channel.kind ?? "imessage", kind: "reply", proactive: false,
+        answering: target._id, body, dedupeKey: "video-advice:" + target._id,
+      });
+      await deliverNow(ctx as never);
+      return { ok: true, reason: "video advice only" };
+    };
+    // Direct execution isn't a request to shorten a project. Only a previous
+    // draft may supply grounded cut suggestions instead of the generic boundary.
+    if (videoRequest && (offersAccess || !creator.beta || !lastOut?.dedupeKey?.startsWith("finish:") || !draftFollowup(burstText)))
+      return videoAdvice();
     // Keep pasted offers out of tools, memory extraction and link previews.
     // Commands and a mid-burst hold continue to take precedence.
     if (creator.beta && !args.rerouted && route.route !== "command" && target.kind === "inbound" &&
         !target.fileId && !target.fileMime && !burst.some(item => item.hasFile)) {
       const words = burst.length > 1 ? burst.map(item => item.body).join("\n") : target.body;
       const prior = recent.filter(m => m.direction === "out" && !m.withdrawnAt).at(-1);
+      // A second ask for an example gets the source from the immediately
+      // preceding researched reply, if it is still in this creator's shortlist.
+      if (plainRequest && route.route === "text" && burst.length <= 1 && asksForExample(words) &&
+          recent.at(-1)?._id === target._id && recent.at(-2)?._id === prior?._id &&
+          prior?.dedupeKey?.startsWith("reply:") && prior.links?.length === 1 &&
+          (prior.contactEpoch ?? 0) === (target.contactEpoch ?? 0)) {
+        const url = prior.links[0];
+        const fresh = target.ts >= prior.ts && target.ts - prior.ts <= 30 * 60_000 && prior.body.includes(url) &&
+          (await ctx.runQuery(internal.scout.trends.forChat, { creatorId: creator._id, now: Date.now() }))
+            .some(item => item.examples.some(example => example.url === url));
+        await ctx.runMutation(internal.core.messages.send, {
+          creatorId: creator._id, surface: creator.channel.kind ?? "imessage", proactive: false, kind: "reply",
+          dedupeKey: "example:" + target._id, answering: target._id, links: fresh ? [url] : undefined,
+          body: fresh ? url : "I can’t verify that example anymore. Want me to check for something fresh?",
+        });
+        await deliverNow(ctx as never);
+        return { ok: true, reason: fresh ? "trend example" : "expired trend example" };
+      }
+      if (route.route === "text" && burst.length <= 1 && !args.handledNote && asksForOnDemand(words)) {
+        const saved = await ctx.runMutation(internal.core.routines.setPace, {
+          creatorId: creator._id, sourceMessageId: target._id, pace: "asked",
+        });
+        await ctx.runMutation(internal.core.messages.send, {
+          creatorId: creator._id, surface: creator.channel.kind ?? "imessage", proactive: false, kind: "reply",
+          answering: target._id, dedupeKey: "pace-asked:" + target._id,
+          body: saved.ok ? "I’ll only text when you ask. Your reminders and routines are unchanged." : "I couldn’t save that texting preference.",
+        });
+        await deliverNow(ctx as never);
+        return { ok: true, reason: saved.ok ? "only when asked" : "pace not saved" };
+      }
       if (burst.length <= 1 && !args.handledNote && closesReply(words, target.ts, prior)) {
         return { ok: true, reason: "closing thanks" };
       }
@@ -285,7 +339,7 @@ export const run = internalAction({
         if (handled) await deliverNow(ctx as never);
         return {ok:handled,reason:"pilot deals"};
       }
-      if (route.route === "text" && !args.handledNote &&
+      if (route.route === "text" && !shortReply && !args.handledNote &&
           (prior?.kind === "hello" || prior?.dedupeKey?.startsWith("first-shot:"))) {
         const handled = await tryOpening(ctx, { creatorId: creator._id, messageId: target._id }, words);
         if (handled) {
@@ -634,7 +688,7 @@ export const run = internalAction({
         return { ok: true };
       }
       // "stop watching @x?" (§13.9): their answer is a row on the tracked account.
-      const w = target.body.match(/^watch:([a-z0-9]+):(stop|keep)$/);
+      const w = target.body.match(/^watch:([a-zA-Z0-9]+):(stop|keep)$/);
       if (w) {
         const r = await ctx.runMutation(internal.agent.converse.setWatch, { creatorId: creator._id, trackedAccountId: w[1] as Id<"trackedAccounts">, keep: w[2] === "keep" });
         await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body: r.ok ? (w[2] === "keep" ? "kept. i'll only bring theirs when it's clearly a fit." : "done, off the list. add them back any time.") : "couldn't find that account on your list.", dedupeKey: `btn:${target._id}`, proactive: false, kind: "reply" });
@@ -722,8 +776,7 @@ export const run = internalAction({
     }
 
     // Their first reply to an idea is read once, by the screener, as warm or cold (§13.10 reply_pos/neg).
-    const lastOut = [...recent].reverse().find((m) => m.direction === "out" && m._id !== target._id);
-    if (target.kind === "inbound" && lastOut?.ideaId && !recent.some((m) => m.direction === "in" && m._id !== target._id && m.ts > lastOut.ts)) {
+    if (!shortReply && target.kind === "inbound" && lastOut?.ideaId && !recent.some((m) => m.direction === "in" && m._id !== target._id && m.ts > lastOut.ts)) {
       const screen = await callModel(ctx, { creatorId: creator._id, purpose: "taste_reply", model: REGISTRY.screener.primary, messages: [{ role: "system", content: `A creator was just sent a content idea. Read their reply and answer ONE word: warm (they like it, they're in, they're building on it), cold (they're passing, unconvinced, annoyed), or neutral (a question, a logistics detail, unclear).` }, { role: "user", content: `Idea message: ${clip(lastOut.body, 600)}\n\nTheir reply: ${clip(target.body, 400)}` }], temperature: 0, maxTokens: 5, apiKey: process.env.OPENROUTER_API_KEY ?? "" });
       const w = screen.ok ? screen.content.trim().toLowerCase() : "";
       if (w.startsWith("warm") || w.startsWith("cold")) await ctx.runMutation(internal.taste.events.record, { creatorId: creator._id, kind: w.startsWith("warm") ? "reply_pos" : "reply_neg", ideaId: lastOut.ideaId, messageId: target._id });
@@ -742,9 +795,7 @@ export const run = internalAction({
     }
 
     // §15.3: what do they want? The model decides (one cheap call); code has already taken commands, links and files.
-    const lastOutbound = [...recent].reverse().find((m) => m.direction === "out")?.body;
-    const burstText = burst.length > 1 ? burstTranscript(burst) : target.body;
-    const intent = target.kind === "inbound" && !args.rerouted ? await classifyText(ctx, { creatorId: creator._id, text: burstText, ownHandles: creator.handles, lastOutbound, quietHours: creator.quietHours }) : ({ intent: "text" } as const);
+    const intent = target.kind === "inbound" && !args.rerouted && !shortReply && !videoRequest ? await classifyText(ctx, { creatorId: creator._id, text: burstText, ownHandles: creator.handles, lastOutbound: lastOut?.body, quietHours: creator.quietHours }) : ({ intent: "text" } as const);
     // B4: someone who may not be okay gets care, not content. The classifier judged it; care.ts keeps the promises.
     if (intent.intent === "distress") {
       await ctx.runAction(internal.agent.care.respond, { creatorId: creator._id, messageId: target._id });
@@ -790,15 +841,7 @@ export const run = internalAction({
         });
       }
     }
-    if (!args.rerouted && !args.handledNote && target.kind==="inbound" && !target.fileId && !target.fileMime &&
-        !burst.some(item=>item.hasFile) && asksToChangeVideo(burstText)) {
-      await ctx.runMutation(internal.core.messages.send,{
-        creatorId:creator._id,surface:creator.channel.kind??"imessage",kind:"reply",proactive:false,answering:target._id,
-        body:VIDEO_ADVICE_ONLY+" Send a clip here and I’ll suggest a place to start.",dedupeKey:"video-advice:"+target._id,
-      });
-      await deliverNow(ctx as never);
-      return {ok:true,reason:"video advice only"};
-    }
+    if (videoRequest) return videoAdvice();
     // §1 chat is complete: the same rows the Settings controls write, from a sentence.
     if (intent.intent === "manage") {
       let out: { ok: boolean; body: string; buttons?: Array<{ id: string; label: string }> };
@@ -843,7 +886,7 @@ export const run = internalAction({
       } else {
         const r = await ctx.runMutation(internal.agent.moment.editIdea, { creatorId: creator._id, ideaId: latest.id, field: intent.field, value: intent.value });
         if (r.ok) await ctx.runAction(internal.calendar.blocks.refreshForIdea, { creatorId: creator._id, ideaId: latest.id }); // the event says the new words
-        body = r.ok ? `changed. ${intent.field === "lengthSec" ? `${intent.value.replace(/[^\d]/g, "")}s it is.` : `${intent.field === "hook" ? "hook" : intent.field === "onScreenText" ? "on-screen text" : intent.field === "shotList" ? "shots" : intent.field} updated.`} it's in ideas.` : "couldn't change that one.";
+        body = r.ok ? `changed. ${intent.field === "lengthSec" ? `${r.lengthSec}s it is.` : `${intent.field === "hook" ? "hook" : intent.field === "onScreenText" ? "on-screen text" : intent.field === "shotList" ? "shots" : intent.field} updated.`} it's in ideas.` : "couldn't change that one.";
       }
       await ctx.runMutation(internal.core.messages.send, { creatorId: creator._id, surface: "telegram", body, dedupeKey: `edit:${target._id}`, proactive: false, kind: "reply" });
       await deliverNow(ctx as never);
@@ -905,7 +948,9 @@ export const run = internalAction({
     // refusal ("extract the official page") needs a retry. Six calls ran out every time; she told them "it didn't go
     // through on my end" instead of doing what the refusal said.
     const partnershipTurn = partnerships && /brand|partnership|sponsor|collab|pitch|email|application|follow.?up|deliverable|rate|paid deal/i.test([target.body, ...recent.slice(-4).map(m => m.body)].join(" "));
-    const inv = await investigate(ctx, { creatorId: creator._id, sourceMessageId: target._id, purpose: "converse", prefix, user: suffix, partnerships, budget: { calls: partnershipTurn ? DEALS_TURN.calls : 3, credits: 10, deadlineAt: Date.now() + (partnershipTurn ? DEALS_TURN.ms : 40_000) }, temperature: spec.temperature, maxTokens: spec.maxTokens });
+    // A request to condense the previous reply is read-only. Withhold the
+    // mutation source even if a model returns a tool outside the offered menu.
+    const inv = await investigate(ctx, { creatorId: creator._id, sourceMessageId: shortReply ? undefined : target._id, purpose: "converse", prefix, user: suffix, partnerships, budget: { calls: shortReply ? 0 : partnershipTurn ? DEALS_TURN.calls : 3, credits: 10, deadlineAt: Date.now() + (partnershipTurn ? DEALS_TURN.ms : 40_000) }, temperature: spec.temperature, maxTokens: spec.maxTokens });
     if (process.env.EVAL_FAKES === "1" && creator.clerkUserId.startsWith("eval:partnership:")) {
       await ctx.runMutation(internal.eval.partnershipGauntlet.saveReport, { key: `eval:partnership_trace:${target._id}`, value: JSON.stringify({ ended: inv.ended, turns: inv.turns, trace: inv.trace }) });
     }
@@ -971,6 +1016,17 @@ export const run = internalAction({
     text = repaired.text;
     text = respectEmojiHabit(text, gathered.voice);
 
+    // A model can mistype a post ID. Only vouch for the exact example in a
+    // current pick, never an arbitrary link copied out of chat history.
+    let links: string[] | undefined;
+    if (creator.beta && toolsUsed.includes("trends_now") && /https?:\/\//i.test(text)) {
+      const picks = await ctx.runQuery(internal.scout.trends.forChat, { creatorId: creator._id, now: Date.now() });
+      const urls = text.match(/https?:\/\/[^\s]+/gi) ?? [];
+      const verified = urls.filter(url => picks.some(pick => pick.examples[0]?.url === url));
+      if (urls.length === 1 && verified.length === 1) links = verified;
+      else if (verified.length !== urls.length) text = "I can’t verify a link for that trend right now.";
+    }
+
     // First week: one thing they haven't found yet, after the answer, when the moment has room (onboarding/lessons).
     let taught = false;
     if (!creator.beta && gathered.lesson && !carriesLesson(text, gathered.lesson.text) && (await lessonFits(ctx, creator._id, burstText, text))) {
@@ -984,6 +1040,7 @@ export const run = internalAction({
       surface: "telegram",
       body: text,
       dedupeKey: replyKey,
+      links,
       proactive: false,
       kind: "reply",
       produced: producedStamp(spec.primary),

@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { query, type MutationCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../lib/functions";
-import { camera, minutes, type Camera } from "../onboarding/starter";
+import { camera, minutes, type Camera } from "../lib/filming";
 import { MARKET_NAMES, REGIONS, regionFor } from "../lib/discovery";
 import { recordAction } from "./act";
 import { creatorForIdentity } from "./identity";

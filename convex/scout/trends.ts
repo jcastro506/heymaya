@@ -28,6 +28,8 @@ import { callModel } from "../core/llm";
 import { delayFor, eligible, regionFor, topicsOf, discoveryTopic } from "../lib/discovery";
 import { scheduleFor } from "./discovery";
 import { HOURLY_SPREAD_MS } from "../core/fanout";
+import { FRESHNESS_WINDOW_MS } from "../core/quality";
+import { normalizeHandle, permalink } from "../reads/key";
 import { coverKey, rememberMedia } from "../media";
 import { clip } from "../lib/clip";
 import { risingSounds, weekSoundObservations, type SoundObservation } from "./sounds";
@@ -54,6 +56,7 @@ export const TREND = {
 } as const;
 
 const DAY = 86_400_000;
+const thisWeek = (at: number, now: number) => at > now - FRESHNESS_WINDOW_MS.trend && at <= now;
 
 /* ------------------------------------------------------------------ pure */
 
@@ -73,7 +76,8 @@ export function candidates(posts: SeenPost[]): Candidate[] {
     const p = raw.url ? { ...raw, url: canonicalLink(raw.url) } : raw;
     if (!p.sound?.clipId || !p.authorHandle || !p.url) continue;
     const c = by.get(p.sound.clipId) ?? { clipId: p.sound.clipId, title: p.sound.title ?? "original sound", author: p.sound.author, accounts: [], sources: [], niche: [], uses: null, original: p.sound.original, examples: [] };
-    const handle = p.authorHandle.replace(/^@/, "");
+    const handle = normalizeHandle(p.authorHandle);
+    if (!handle) continue;
     if (!c.accounts.includes(handle)) c.accounts.push(handle);
     if (!c.sources.includes(p.source)) c.sources.push(p.source);
     for (const k of p.keywords) if (!c.niche.includes(k)) c.niche.push(k);
@@ -89,7 +93,7 @@ export function candidates(posts: SeenPost[]): Candidate[] {
 
 /** Pure: median age in days of a sound's top videos (TikTok returns its most popular, any age). */
 export function topAgeDays(postedAt: number[], now: number): number | null {
-  const ages = postedAt.filter((t) => t > 0).map((t) => (now - toMs(t)) / DAY).sort((a, b) => a - b);
+  const ages = postedAt.filter((t) => t > 0 && toMs(t) <= now).map((t) => (now - toMs(t)) / DAY).sort((a, b) => a - b);
   return ages.length ? Math.round(ages[Math.floor(ages.length / 2)] * 10) / 10 : null;
 }
 
@@ -130,7 +134,7 @@ export function momentumWords(m: Momentum, firstSeenAt: number, now: number): st
   if (m === "rising") return days <= 2 ? "just starting to take off" : "still picking up fast";
   if (m === "fading") return "slowing down: last call";
   if (m === "steady") return "steady this week";
-  return "new this week";
+  return days < 7 ? "new this week" : "seen this week";
 }
 
 export interface Recipe { kind: string; what: string; beats: string[]; onScreenText: string; difficulty: string; solo: boolean }
@@ -244,15 +248,17 @@ export const upsert = internalMutation({
   handler: async (ctx, a): Promise<{ id: Id<"trends">; isNew: boolean }> => {
     const have = (await ctx.db.query("trends").withIndex("by_clip", (q) => q.eq("clipId", a.c.clipId)).first()) as Doc<"trends"> | null;
     await rememberMedia(ctx, a.examples.filter((e) => e.thumb).map((e) => ({ platform: "tiktok" as const, kind: "cover" as const, key: coverKey("tiktok", e.url) ?? e.url, url: e.thumb! })));
-    const examples = a.examples.slice(0, 3).map(({ thumb: _t, ...e }) => ({ ...e, postedAt: toMs(e.postedAt) }));
+    const examples = a.examples.slice(0, 3).map(({ url, handle, views, postedAt }) => ({ url, handle, views, postedAt: toMs(postedAt) }));
     const merge = (x: string[], y: string[]) => [...new Set([...x, ...y])].slice(0, 12);
     if (have) {
       await ctx.db.patch(have._id, {
         title: have.title === "original sound" ? a.c.title : have.title,
         status: have.status === "faded" ? have.status : a.status, // today's check wins; over is over
-        accounts: merge(have.accounts, a.c.accounts), sources: merge(have.sources, a.c.sources), niche: merge(have.niche, a.c.niche),
+        // Each sweep already combines all current markets and topics. A new
+        // appearance elsewhere cannot renew yesterday's lane attribution.
+        accounts: merge(have.accounts, a.c.accounts), sources: a.c.sources, niche: a.c.niche,
         uses: a.uses ? [...have.uses, { at: a.now, n: a.uses }].slice(-14) : have.uses,
-        ...(a.topAgeDays !== null ? { topAgeDays: a.topAgeDays } : {}),
+        topAgeDays: a.topAgeDays ?? undefined,
         examples: [...examples, ...have.examples.map((e) => ({ ...e, url: canonicalLink(e.url) })).filter((e) => !examples.some((x) => x.url === e.url))].slice(0, 3),
         lastSeenAt: a.now, checkedAt: a.now,
       });
@@ -273,7 +279,9 @@ export const recount = internalMutation({
   handler: async (ctx, a): Promise<{ status: string }> => {
     const t = (await ctx.db.get(a.id)) as Doc<"trends"> | null;
     if (!t) return { status: "gone" };
-    const uses = a.n ? [...t.uses, { at: a.now, n: a.n }].slice(-14) : t.uses;
+    // A failed lookup cannot renew the previous evidence.
+    if (a.n === null || !Number.isSafeInteger(a.n) || a.n < 0) return { status: t.status };
+    const uses = [...t.uses, { at: a.now, n: a.n }].slice(-14);
     const m = momentum(uses);
     // Over: slowing two counts running, or past its life and not climbing.
     const prevFading = momentum(uses.slice(0, -1)) === "fading";
@@ -287,7 +295,7 @@ export const toRecount = internalQuery({
   args: { now: v.number(), skip: v.array(v.string()) },
   handler: async (ctx, a): Promise<Array<{ id: Id<"trends">; clipId: string }>> =>
     ((await ctx.db.query("trends").withIndex("by_status", (q) => q.eq("status", "live")).order("desc").take(60)) as Doc<"trends">[])
-      .filter((t) => !a.skip.includes(t.clipId) && a.now - t.checkedAt > 18 * 3_600_000)
+      .filter((t) => !a.skip.includes(t.clipId) && a.now - t.checkedAt > 18 * 3_600_000 && currentExamples(t, a.now).length)
       .slice(0, TREND.recountPerDay)
       .map((t) => ({ id: t._id, clipId: t.clipId })),
 });
@@ -296,7 +304,8 @@ export const toWatch = internalQuery({
   args: { now: v.number() },
   handler: async (ctx, a): Promise<Array<{ id: Id<"trends">; clipId: string }>> =>
     ((await ctx.db.query("trends").withIndex("by_status", (q) => q.eq("status", "live")).order("desc").take(60)) as Doc<"trends">[])
-      .filter((t) => !t.recipe && (!t.watchedAt || a.now - t.watchedAt > 20 * 3_600_000))
+      .filter((t) => (!t.watchedAt || a.now - t.watchedAt > 20 * 3_600_000) &&
+        (!t.recipe || t.watchFailed || !thisWeek(t.watchedAt ?? t.firstSeenAt, a.now)) && currentExamples(t, a.now).length)
       // The most accounts on it first: that's the one people will see everywhere.
       .sort((x, y) => y.accounts.length - x.accounts.length || Number(y.niche.length > 0) - Number(x.niche.length > 0))
       .slice(0, TREND.watchPerDay)
@@ -314,9 +323,29 @@ export const setRecipe = internalMutation({
   },
 });
 
+/** A missed sweep can leave the stored status live. A sound count alone
+ * cannot establish that people still use this format or supply a link. */
+function currentExamples(t: Doc<"trends">, now: number) {
+  if (!thisWeek(t.lastSeenAt, now) || t.firstSeenAt > now) return [];
+  return t.examples.flatMap(e => {
+    if (!thisWeek(e.postedAt, now)) return [];
+    const url = permalink(e.url);
+    return url.startsWith("https://www.tiktok.com/@" + normalizeHandle(e.handle) + "/video/") ? [{ ...e, url }] : [];
+  });
+}
+
+function currentTrend(t: Doc<"trends">, now: number) {
+  if (t.status !== "live" || !t.recipe || t.watchFailed || !thisWeek(t.checkedAt, now) ||
+      !thisWeek(t.watchedAt ?? t.firstSeenAt, now)) return null;
+  const examples = currentExamples(t, now);
+  if (!examples.length) return null;
+  return { ...t, recipe: t.recipe, examples, uses: t.uses.filter(u => thisWeek(u.at, now)) };
+}
+
 /** Live, watched trends, newest first: the list she judges and the app shows. */
-async function liveTrends(ctx: QueryCtx): Promise<Doc<"trends">[]> {
-  return ((await ctx.db.query("trends").withIndex("by_status", (q) => q.eq("status", "live")).order("desc").take(40)) as Doc<"trends">[]).filter((t) => t.recipe);
+async function liveTrends(ctx: QueryCtx, now: number): Promise<Doc<"trends">[]> {
+  const rows = await ctx.db.query("trends").withIndex("by_status", q => q.eq("status", "live")).order("desc").take(40);
+  return rows.flatMap(t => currentTrend(t, now) ?? []);
 }
 
 function matches(t:Doc<"trends">,region:string,keywords:string[]) {
@@ -333,11 +362,13 @@ function creatorTopics(c:Doc<"creators">) {
   return topicsOf({keywords:Array.isArray(raw)?raw.filter(k=>typeof k==="string"):[]});
 }
 function relevant(t:Doc<"trends">,matched:string[]) {
-  return !t.sources.includes("lane") || t.sources.some(s=>s!=="lane") || matched.length>0;
+  if (!t.sources.includes("lane") || matched.length) return true;
+  // A second source cannot turn a local revival of an old song into a general trend.
+  return t.sources.some(s => s !== "lane") && liveOrNot({ topAgeDays: t.topAgeDays ?? null, niche: false }) === "live";
 }
 
 export const forJudging = internalQuery({
-  args: { creatorId: v.id("creators") },
+  args: { creatorId: v.id("creators"), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ fresh: Doc<"trends">[]; keywords: string[] } | null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
@@ -345,7 +376,7 @@ export const forJudging = internalQuery({
     const keywords=creatorTopics(c);
     const market=regionFor(c.timezone,c.discoveryRegion);
     if(!eligible(await scheduleFor(ctx,c._id))) return null;
-    const live=(await liveTrends(ctx)).map(t=>({...t,niche:matches(t,market,keywords)})).filter(t=>relevant(t,t.niche));
+    const live=(await liveTrends(ctx, a.now ?? Date.now())).map(t=>({...t,niche:matches(t,market,keywords)})).filter(t=>relevant(t,t.niche));
     // Their lane first, then the rest; only what she hasn't judged for them yet.
     const mine = (t: Doc<"trends">) => t.niche.some((k) => keywords.includes(k.toLowerCase()));
     const fresh = live.filter((t) => !judged.has(String(t._id))).sort((x, y) => Number(mine(y)) - Number(mine(x))).slice(0, TREND.perPerson);
@@ -358,7 +389,7 @@ export const savePicks = internalMutation({
   handler: async (ctx, a): Promise<null> => {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
     if (!c) return null;
-    const live = new Set((await liveTrends(ctx)).map((t) => String(t._id)));
+    const live = new Set((await liveTrends(ctx, a.now)).map((t) => String(t._id)));
     const kept = (c.trendPicks ?? []).filter((p) => live.has(String(p.trendId)) && !a.picks.some((n) => n.trendId === p.trendId));
     await ctx.db.patch(c._id, { trendPicks: [...a.picks.map((p) => ({ ...p, at: a.now })), ...kept].slice(0, 30) });
     return null;
@@ -372,8 +403,9 @@ export async function trendsFor(ctx: QueryCtx, c: Doc<"creators">, now: number) 
     const market=regionFor(c.timezone,c.discoveryRegion);
   for (const p of c.trendPicks ?? []) {
     if (p.verdict === "skip") continue;
-    const t = (await ctx.db.get(p.trendId)) as Doc<"trends"> | null;
-    if (!t || t.status !== "live" || !t.recipe) continue;
+    const row = await ctx.db.get(p.trendId);
+    const t = row && currentTrend(row, now);
+    if (!t) continue;
     const matched=matches(t,market,keywords);
     if(!relevant(t,matched)) continue;
     out.push({
@@ -389,10 +421,12 @@ export async function trendsFor(ctx: QueryCtx, c: Doc<"creators">, now: number) 
 /** "Save it" on a trend: it becomes one of their ideas (and can go on their week), once. */
 export async function saveTrendIdea(ctx: MutationCtx, a: { creatorId: Id<"creators">; trendId: Id<"trends">; now: number }): Promise<{ ok: boolean; ideaId?: Id<"ideas"> }> {
     const c = (await ctx.db.get(a.creatorId)) as Doc<"creators"> | null;
-    const t = (await ctx.db.get(a.trendId)) as Doc<"trends"> | null;
+    const row = await ctx.db.get(a.trendId);
     const p = c?.trendPicks?.find((x) => x.trendId === a.trendId);
-    if (!c || !t || !p || p.verdict === "skip") return { ok: false };
+    if (!c || !row || !p || p.verdict === "skip") return { ok: false };
     if (p.ideaId && (await ctx.db.get(p.ideaId))) return { ok: true, ideaId: p.ideaId };
+    const t = currentTrend(row, a.now);
+    if (!t || !relevant(t, matches(t, regionFor(c.timezone, c.discoveryRegion), creatorTopics(c)))) return { ok: false };
     const ideaId = await ctx.db.insert("ideas", {
       creatorId: c._id,
       evidenceLinks: t.examples.slice(0, 1).map((e) => e.url),
@@ -465,7 +499,7 @@ export const run = internalAction({
       catch (e) { failed.push(`#${hashtag}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 160)); }
     }
     // A hashtag page is any age; only this week's posts count toward "right now".
-    const recent = posts.filter((p) => !p.postedAt || now - toMs(p.postedAt) < 7 * DAY);
+    const recent = posts.filter((p) => p.postedAt && thisWeek(toMs(p.postedAt), now));
     const lane = laneSounds(await weekSoundObservations(ctx, now));
     const found = candidates([...recent, ...lane]).slice(0,120);
     const known = new Map((await ctx.runQuery(internal.scout.trends.byClip, { clipIds: found.map((c) => c.clipId) })).map((k) => [k.clipId, k]));
@@ -482,12 +516,12 @@ export const run = internalAction({
         // accounts they admire used is checked like any other, so a years-old song doesn't count as new.
         const niche = c.sources.includes("lane") && c.niche.length > 0;
         // The examples people see: this week's, biggest first, from what we read and the sound's own top list.
-        const fromTop = top.filter((p) => p.url && p.authorHandle && p.postedAt && now - toMs(p.postedAt) < 14 * DAY).map((p) => ({ url: canonicalLink(p.url!), handle: p.authorHandle!, views: p.metrics?.viewCount ?? 0, postedAt: p.postedAt!, videoUrl: p.videoUrl ?? null, thumb: p.thumbnailUrl ?? null }));
+        const fromTop = top.filter((p) => p.url && p.authorHandle && p.postedAt && thisWeek(toMs(p.postedAt), now)).map((p) => ({ url: canonicalLink(p.url!), handle: p.authorHandle!, views: p.metrics?.viewCount ?? 0, postedAt: p.postedAt!, videoUrl: p.videoUrl ?? null, thumb: p.thumbnailUrl ?? null }));
         const examples = [...c.examples, ...fromTop].filter((e, i, all) => all.findIndex((x) => x.url === e.url) === i).sort((x, y) => y.views - x.views);
         await ctx.runMutation(internal.scout.trends.upsert, {
           c: { clipId: c.clipId, title, author: c.author, accounts: c.accounts, sources: c.sources, niche: niche ? c.niche : [] },
           uses, topAgeDays: age, status: liveOrNot({ topAgeDays: age, niche }),
-          examples: examples.slice(0, 3).map(({ videoUrl: _v, ...e }) => e), now,
+          examples: examples.slice(0, 3).map(({ url, handle, views, postedAt, thumb }) => ({ url, handle, views, postedAt, thumb })), now,
         });
         checked++;
       } catch (e) {
@@ -529,7 +563,7 @@ async function watchNew(ctx: ActionCtx, found: Candidate[], now: number, failed:
     if (videos.length < 2) {
       try {
         const top = postsOf(await ctx.runAction(internal.reads.read.read, { kind: "sound.tiktokVideos", params: { clipId: t.clipId } }));
-        videos = [...videos, ...top.filter((p) => p.videoUrl && p.postedAt && now - toMs(p.postedAt) < 21 * DAY).map((p) => p.videoUrl!)];
+        videos = [...videos, ...top.filter((p) => p.videoUrl && p.postedAt && thisWeek(toMs(p.postedAt), now)).map((p) => p.videoUrl!)];
       } catch { /* the read's failure is named on its own row; watching what we have is still worth it */ }
     }
     let recipe: Recipe | null = null;
@@ -559,7 +593,7 @@ export const judge = internalAction({
   args: { creatorId: v.id("creators"), now: v.optional(v.number()) },
   handler: async (ctx, a): Promise<{ judged: number; picked: number; noticed: boolean; reason?: string }> => {
     const now = a.now ?? Date.now();
-    const j = await ctx.runQuery(internal.scout.trends.forJudging, { creatorId: a.creatorId });
+    const j = await ctx.runQuery(internal.scout.trends.forJudging, { creatorId: a.creatorId, now });
     if (!j || !j.fresh.length) return { judged: 0, picked: 0, noticed: false, reason: "nothing new to judge" };
     const g = await ctx.runQuery(internal.agent.context.gather, { creatorId: a.creatorId });
     if (!g) return { judged: 0, picked: 0, noticed: false, reason: "creator not found" };

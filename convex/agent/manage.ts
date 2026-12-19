@@ -131,7 +131,7 @@ export const addAdmired = internalMutation({
     const r = await addTracked(ctx as never, a.creatorId, a.platform, a.handle, existing);
     if (r.ok) await ctx.scheduler.runAfter(0, internal.media.refreshAvatars, { creatorId: a.creatorId });
     if (!r.ok) return { ok: false, body: r.error === "ten is the most she can watch closely" ? "you're at ten, which is the most i can watch closely. tell me who to drop and i'll swap." : `couldn't add that one: ${r.error}.` };
-    return { ok: true, body: `watching @${a.handle.replace(/^@/, "").toLowerCase()} on ${a.platform} now. i'll know their normal in a day or two.` };
+    return { ok: true, body: `Added @${a.handle.replace(/^@/, "").toLowerCase()} to your watchlist.` };
   },
 });
 
@@ -156,7 +156,7 @@ export const stopWatchingButtons = internalMutation({
     const rows = (await ctx.db.query("trackedAccounts").withIndex("by_creator", (q) => q.eq("creatorId", a.creatorId)).collect()) as Doc<"trackedAccounts">[];
     const t = rows.find((r) => r.handle === handle && r.status !== "removed");
     if (!t) return { ok: false, body: `@${handle} isn't on your list. ${rows.filter((r) => r.status !== "removed").length ? `you're watching ${rows.filter((r) => r.status !== "removed").map((r) => "@" + r.handle).join(", ")}.` : "you're not watching anyone yet."}` };
-    return { ok: true, body: `drop @${handle}? one tap and they're off; add them back any time.`, buttons: [{ id: `watch:${t._id}:stop`, label: "yes, stop watching" }, { id: `watch:${t._id}:keep`, label: "keep" }] };
+    return { ok: true, body: `Stop watching @${handle}?`, buttons: [{ id: `watch:${t._id}:stop`, label: "remove" }, { id: `watch:${t._id}:keep`, label: "keep" }] };
   },
 });
 

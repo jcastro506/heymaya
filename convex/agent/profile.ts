@@ -19,6 +19,7 @@ import { deliverNow } from "../core/scheduler";
 import { investigate } from "./investigate";
 import { LOOKUPS } from "./playbooks";
 import { clip } from "../lib/clip";
+import { latestPermalink, latestReply, latestRequest } from "./latestPost";
 
 export const PROFILE_SKILL =
   `profile-creator
@@ -179,21 +180,35 @@ export const run = internalAction({
     if (!g || !g.target) return { ok: false, reason: "message not found" };
     const { creator, directives, target } = g;
     const handle = a.handle.replace(/^@/, "").toLowerCase();
+    const latest = latestRequest(target.body, g.recent.filter(m => m.direction === "out").at(-1)?.body);
     const reply = async (
       body: string,
-      extra: { produced?: ReturnType<typeof producedStamp>; criticSkipped?: boolean } = {},
+      extra: { produced?: ReturnType<typeof producedStamp>; criticSkipped?: boolean; links?: string[] } = {},
     ) => {
       await ctx.runMutation(internal.core.messages.send, {
         creatorId: creator._id,
         surface: "telegram",
         body,
         dedupeKey: `profile:${a.messageId}`,
+        answering: latest ? target._id : undefined,
         proactive: false,
         kind: "reply",
         ...extra,
       });
       await deliverNow(ctx as never);
     };
+
+    if (latest?.resend) {
+      // Resend the exact post, even if the account has uploaded again. Never
+      // infer permission from a URL in free-form chat or search older turns.
+      const prior = g.recent.at(-2);
+      const verified = g.recent.at(-1)?._id === target._id && prior?.direction === "out" &&
+        prior.dedupeKey?.startsWith("profile:") && prior.links?.length === 1 && prior.links[0] === latest.resend &&
+        (prior.contactEpoch ?? 0) === (target.contactEpoch ?? 0) &&
+        target.ts >= prior.ts && target.ts - prior.ts <= 30 * 60_000;
+      await reply(verified ? latest.resend : "Which TikTok did you mean? Can you send me the @handle?");
+      return { ok: true, reason: verified ? "resent latest public post" : "ambiguous post reference" };
+    }
 
     let posts: PostIn[] = [];
     try {
@@ -205,10 +220,14 @@ export const run = internalAction({
       posts = (Array.isArray(r.value) ? r.value : []) as PostIn[];
     } catch (e) {
       console.error(`[profile] read of @${handle} failed: ${e instanceof Error ? clip(e.message, 200) : String(e)}`);
-      await reply(
-        `couldn't read @${handle} just now. private account, a typo, or the platform being slow on my side; try again in a bit.`,
-      );
+      await reply(`I couldn’t check @${handle} right now. Can you send the TikTok link?`);
       return { ok: true, reason: "read failed" };
+    }
+    if (a.platform === "tiktok" && latest?.handle === handle) {
+      const body = latestReply(handle, posts, Date.now(), creator.timezone, latest.videoOnly);
+      const link = latestPermalink(body);
+      await reply(body, link ? { links: [link.url] } : {});
+      return { ok: true, reason: "latest public post lookup" };
     }
     if (posts.length === 0) {
       await reply(`@${handle} came back empty. private, brand new, or not the handle you meant?`);
